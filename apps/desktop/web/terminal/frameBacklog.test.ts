@@ -3,10 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { MAX_PENDING_TERMINAL_FRAMES, terminalFrameBacklogAction } from './frameBacklog';
 
 describe('terminal frame backlog', () => {
-  it('requests a resync instead of queueing frames while the page is inactive', () => {
+  it('requests a resync instead of queueing frames while the terminal cannot paint', () => {
     expect(
       terminalFrameBacklogAction({
-        pageActive: false,
+        canPaint: false,
         awaitingFull: false,
         isFull: false,
         pendingCount: 0,
@@ -17,7 +17,7 @@ describe('terminal frame backlog', () => {
   it('bounds the pending rAF queue', () => {
     expect(
       terminalFrameBacklogAction({
-        pageActive: true,
+        canPaint: true,
         awaitingFull: false,
         isFull: false,
         pendingCount: MAX_PENDING_TERMINAL_FRAMES,
@@ -28,7 +28,7 @@ describe('terminal frame backlog', () => {
   it('drops diffs until a full seed restores a safe baseline', () => {
     expect(
       terminalFrameBacklogAction({
-        pageActive: true,
+        canPaint: true,
         awaitingFull: true,
         isFull: false,
         pendingCount: 0,
@@ -36,7 +36,7 @@ describe('terminal frame backlog', () => {
     ).toBe('drop');
     expect(
       terminalFrameBacklogAction({
-        pageActive: true,
+        canPaint: true,
         awaitingFull: true,
         isFull: true,
         pendingCount: 0,
@@ -44,10 +44,10 @@ describe('terminal frame backlog', () => {
     ).toBe('accept_full');
   });
 
-  it('accepts the foreground seed before WebKit reports document focus', () => {
+  it('accepts a full seed before WebKit reports visibility', () => {
     expect(
       terminalFrameBacklogAction({
-        pageActive: false,
+        canPaint: false,
         awaitingFull: true,
         isFull: true,
         pendingCount: 0,
@@ -58,7 +58,7 @@ describe('terminal frame backlog', () => {
   it('preserves a queued full seed when another burst reaches the limit', () => {
     expect(
       terminalFrameBacklogAction({
-        pageActive: true,
+        canPaint: true,
         awaitingFull: false,
         isFull: false,
         hasPendingFull: true,
@@ -67,10 +67,10 @@ describe('terminal frame backlog', () => {
     ).toBe('resync_preserve_full');
   });
 
-  it('never replaces a queued full seed with an inactive-page resync', () => {
+  it('never replaces a queued full seed with a resync while the terminal cannot paint', () => {
     expect(
       terminalFrameBacklogAction({
-        pageActive: false,
+        canPaint: false,
         awaitingFull: false,
         isFull: false,
         hasPendingFull: true,
@@ -83,9 +83,9 @@ describe('terminal frame backlog', () => {
     let awaitingFull = true;
     let pending: Array<'full' | 'diff'> = [];
 
-    const receive = (kind: 'full' | 'diff', pageActive = true) => {
+    const receive = (kind: 'full' | 'diff', canPaint = true) => {
       const action = terminalFrameBacklogAction({
-        pageActive,
+        canPaint,
         awaitingFull,
         isFull: kind === 'full',
         hasPendingFull: pending.includes('full'),

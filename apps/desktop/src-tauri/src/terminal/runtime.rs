@@ -73,11 +73,10 @@ pub struct TerminalSessionRuntime {
     // frontend's `set_frontend_active`. The idle-session reaper reads this so it
     // never reaps the session on screen, even when that session is idle.
     foreground_terminal: Arc<Mutex<Option<TerminalId>>>,
-    // Native window focus, kept separately from `foreground_terminal`. The
-    // selected session must remain protected from the reaper while the app is
-    // backgrounded, but no terminal frames should cross into a throttled
-    // WKWebView until the main window returns.
-    app_foreground: Arc<AtomicBool>,
+    // Native window visibility gates frame delivery independently of session
+    // selection. The selected session stays protected from the reaper while
+    // the window is hidden.
+    window_visible: Arc<AtomicBool>,
 }
 
 impl Default for TerminalSessionRuntime {
@@ -89,7 +88,7 @@ impl Default for TerminalSessionRuntime {
             current_terminal_by_session: Arc::default(),
             default_colors: Arc::new(Mutex::new(TerminalThemeColors::default())),
             foreground_terminal: Arc::default(),
-            app_foreground: Arc::new(AtomicBool::new(true)),
+            window_visible: Arc::new(AtomicBool::new(true)),
         }
     }
 }
@@ -122,7 +121,7 @@ enum TerminalRuntimeCommand {
         background: TerminalColor,
     },
     SetFrontendActive(bool),
-    SetAppForeground(bool),
+    SetWindowVisible(bool),
 }
 
 #[derive(Debug)]
@@ -145,13 +144,12 @@ enum DeferredPtyReadEvent {
 
 // Worker-side view state. The backend no longer tracks follow-tail: scrolling is
 // frontend-driven (decisions.md D6), so the worker always keeps the VT pinned to
-// the active tail. It emits frames only while both the terminal and main app
-// window are foreground. Inactive sessions keep parsing PTY output and send a
-// fresh full seed on return.
+// the active tail. It emits frames for the selected terminal while the main
+// window is visible. PTY output is parsed even while frame delivery is paused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct TerminalViewportState {
     frontend_active: bool,
-    app_foreground: bool,
+    window_visible: bool,
 }
 
 // No `Debug` derive: `tauri::ipc::Channel` is not `Debug`, and the request is
@@ -447,20 +445,19 @@ impl TerminalSessionRuntime {
             .context("failed to queue terminal frontend-priority command")
     }
 
-    /// Suspend frame delivery to the main WKWebView while the app is not in the
-    /// foreground. PTY output still drains and libghostty remains authoritative.
-    /// Returning to the app forces one Full seed for the selected terminal, so
-    /// the frontend never needs to replay frames accumulated while WebKit was
-    /// timer-throttled or suspended.
-    pub fn set_app_foreground(&self, foreground: bool) {
-        self.app_foreground.store(foreground, Ordering::SeqCst);
+    /// Pause frame delivery while the main window is hidden. The selected
+    /// terminal sends a fresh Full frame when the window becomes visible again.
+    pub fn set_window_visible(&self, visible: bool) {
+        if self.window_visible.swap(visible, Ordering::SeqCst) == visible {
+            return;
+        }
         let senders = self
             .command_senders
             .lock()
             .map(|senders| senders.values().cloned().collect::<Vec<_>>())
             .unwrap_or_default();
         for sender in senders {
-            let _ = sender.send(TerminalRuntimeCommand::SetAppForeground(foreground));
+            let _ = sender.send(TerminalRuntimeCommand::SetWindowVisible(visible));
         }
     }
 
@@ -655,7 +652,7 @@ impl TerminalSessionRuntime {
         let mut sync_output_started_at = None;
         let mut viewport_state = TerminalViewportState {
             frontend_active: true,
-            app_foreground: self.app_foreground.load(Ordering::SeqCst),
+            window_visible: self.window_visible.load(Ordering::SeqCst),
         };
         // Live session title: apply this CLI's OSC-title rule and push label
         // changes up to the frontend. Only for real product sessions with a
@@ -767,9 +764,9 @@ impl TerminalSessionRuntime {
                     }
                     // Always keep the pin on the active tail before the next live
                     // extract: scrolling is frontend-driven (D6), so the live
-                    // stream emits the tail while foreground and seeds on
-                    // reactivation; the frontend decides whether the tail is on
-                    // screen. A `read_rows` serve restores the pin too, so this
+                    // stream emits the tail while visible and seeds when
+                    // delivery resumes. The frontend decides whether the tail
+                    // is on screen. A `read_rows` serve restores the pin too, so this
                     // stays correct after a serve.
                     terminal.scroll_bottom();
                     pending_frame = true;
@@ -1249,14 +1246,14 @@ fn apply_terminal_command(
         }
         TerminalRuntimeCommand::SetFrontendActive(active) => {
             viewport_state.frontend_active = active;
-            if active && viewport_state.app_foreground {
+            if active && viewport_state.window_visible {
                 terminal.force_next_full_frame();
                 applied.needs_frame = true;
             }
         }
-        TerminalRuntimeCommand::SetAppForeground(foreground) => {
-            viewport_state.app_foreground = foreground;
-            if foreground && viewport_state.frontend_active {
+        TerminalRuntimeCommand::SetWindowVisible(visible) => {
+            viewport_state.window_visible = visible;
+            if visible && viewport_state.frontend_active {
                 terminal.force_next_full_frame();
                 applied.needs_frame = true;
             }
@@ -1292,7 +1289,7 @@ fn wait_for_terminal_worker_event(
 }
 
 fn terminal_frame_interval(state: &TerminalViewportState) -> Option<Duration> {
-    if state.frontend_active && state.app_foreground {
+    if state.frontend_active && state.window_visible {
         Some(TERMINAL_FRAME_INTERVAL)
     } else {
         None
@@ -1990,7 +1987,7 @@ mod tests {
         let mut terminal = GhosttyTerminalState::new(10, 3).unwrap();
         let mut viewport_state = TerminalViewportState {
             frontend_active: true,
-            app_foreground: true,
+            window_visible: true,
         };
         let mut generation: u32 = 1;
 
@@ -2046,7 +2043,7 @@ mod tests {
         let mut terminal = GhosttyTerminalState::new(10, 3).unwrap();
         let mut viewport_state = TerminalViewportState {
             frontend_active: true,
-            app_foreground: true,
+            window_visible: true,
         };
         // The live generation is 2, but the request carries the stale 1.
         let mut generation: u32 = 2;
@@ -2095,7 +2092,7 @@ mod tests {
         let mut terminal = GhosttyTerminalState::new(10, 3).unwrap();
         let mut viewport_state = TerminalViewportState {
             frontend_active: true,
-            app_foreground: true,
+            window_visible: true,
         };
         let mut generation: u32 = 1;
 
@@ -2150,7 +2147,7 @@ mod tests {
         let mut terminal = GhosttyTerminalState::new(10, 3).unwrap();
         let mut viewport_state = TerminalViewportState {
             frontend_active: true,
-            app_foreground: true,
+            window_visible: true,
         };
         let mut generation: u32 = 1;
 
@@ -2198,7 +2195,7 @@ mod tests {
         let mut terminal = GhosttyTerminalState::new(10, 3).unwrap();
         let mut viewport_state = TerminalViewportState {
             frontend_active: true,
-            app_foreground: true,
+            window_visible: true,
         };
         let mut generation: u32 = 1;
 
@@ -2248,20 +2245,20 @@ mod tests {
     }
 
     #[test]
-    fn app_background_suspends_frames_and_foreground_forces_a_full_seed() {
+    fn hidden_window_suspends_frames_and_showing_it_forces_a_full_seed() {
         let (sender, receiver) = unbounded();
         let mut terminal = GhosttyTerminalState::new(10, 3).unwrap();
         let mut viewport_state = TerminalViewportState {
             frontend_active: true,
-            app_foreground: true,
+            window_visible: true,
         };
         let mut generation: u32 = 1;
 
         let _ = terminal.frame().unwrap();
         sender
-            .send(TerminalRuntimeCommand::SetAppForeground(false))
+            .send(TerminalRuntimeCommand::SetWindowVisible(false))
             .unwrap();
-        let backgrounded = apply_terminal_commands(
+        let hidden = apply_terminal_commands(
             TerminalId::new_v4(),
             &receiver,
             &mut terminal,
@@ -2270,14 +2267,14 @@ mod tests {
             &mut generation,
         )
         .unwrap();
-        assert!(!backgrounded.needs_frame);
+        assert!(!hidden.needs_frame);
         assert_eq!(terminal_frame_interval(&viewport_state), None);
 
-        terminal.write(b"output while backgrounded\r\n");
+        terminal.write(b"hidden output\r\n");
         sender
-            .send(TerminalRuntimeCommand::SetAppForeground(true))
+            .send(TerminalRuntimeCommand::SetWindowVisible(true))
             .unwrap();
-        let foregrounded = apply_terminal_commands(
+        let shown = apply_terminal_commands(
             TerminalId::new_v4(),
             &receiver,
             &mut terminal,
@@ -2286,7 +2283,7 @@ mod tests {
             &mut generation,
         )
         .unwrap();
-        assert!(foregrounded.needs_frame);
+        assert!(shown.needs_frame);
         assert_eq!(
             terminal_frame_interval(&viewport_state),
             Some(TERMINAL_FRAME_INTERVAL)
@@ -2347,7 +2344,7 @@ mod tests {
         let last_frame_emit = start;
         let mut viewport_state = TerminalViewportState {
             frontend_active: false,
-            app_foreground: true,
+            window_visible: true,
         };
         let pending_frame = true;
         let next_tick = start + Duration::from_millis(80);
@@ -2400,7 +2397,7 @@ mod tests {
         let start = Instant::now();
         let viewport_state = TerminalViewportState {
             frontend_active: true,
-            app_foreground: true,
+            window_visible: true,
         };
 
         assert!(terminal_frame_wait_timeout(false, start, &viewport_state, None, start).is_none());
@@ -2431,7 +2428,7 @@ mod tests {
         let mut terminal = GhosttyTerminalState::new(10, 3).unwrap();
         let viewport_state = TerminalViewportState {
             frontend_active: true,
-            app_foreground: true,
+            window_visible: true,
         };
         let now = Instant::now();
         let last_frame_emit = now.checked_sub(TERMINAL_FRAME_INTERVAL).unwrap_or(now);
@@ -2484,7 +2481,7 @@ mod tests {
         let mut last_frame_emit = start.checked_sub(TERMINAL_FRAME_INTERVAL).unwrap_or(start);
         let viewport_state = TerminalViewportState {
             frontend_active: active,
-            app_foreground: true,
+            window_visible: true,
         };
         let mut frames = 0_usize;
         let ticks = duration_ms / tick_ms;

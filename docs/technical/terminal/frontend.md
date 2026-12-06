@@ -22,6 +22,7 @@ The mirror is a copy of the rows near the viewport: seeded by the snapshot, kept
 - **Glyph atlas.** Each unique character-and-style is rasterized once into a texture and reused forever. Common ASCII is pre-warmed. A new glyph is rasterized on first sight and added.
 - **Two instanced passes.** One pass fills every visible cell's background; one pass stamps every visible cell's glyph sampled from the atlas. Each pass is essentially one GPU draw call over all visible cells.
 - **Dirty redraw.** Repaint only on a viewport move or a visible-row change. Do not spin the paint loop when nothing changed, so an idle or background session costs near zero.
+- The selected terminal receives updates while AppKit reports the main window visible, even when another window has keyboard focus. While hidden, the PTY keeps running and the backend pauses frame delivery. Showing the window again sends a fresh full frame. The frontend also caps pending frames at eight and requests a fresh full frame if the paint queue overflows.
 - **Backends.** WebGL2 is primary. Canvas 2D is the fallback. WebGPU stays behind the same renderer contract until the WebView runtime supports it reliably.
 - **Hard guardrail.** Never render terminal cells as DOM. The terminal is an imperative canvas island.
 

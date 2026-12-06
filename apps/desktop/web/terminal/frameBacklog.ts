@@ -12,7 +12,7 @@ export type TerminalFrameBacklogAction =
   | 'resync_preserve_full';
 
 export function terminalFrameBacklogAction(options: {
-  pageActive: boolean;
+  canPaint: boolean;
   awaitingFull: boolean;
   isFull: boolean;
   hasPendingFull?: boolean;
@@ -20,12 +20,11 @@ export function terminalFrameBacklogAction(options: {
   limit?: number;
 }): TerminalFrameBacklogAction {
   // A Full frame is an authoritative recovery point. Accept it even during the
-  // brief native-focus/WebKit-focus ordering gap, and even if the queue is
-  // already at its limit. Dropping that one seed can leave the frontend waiting
-  // forever because the backend already considers the app foregrounded.
+  // brief AppKit/WebKit visibility ordering gap or when the queue is full.
+  // That seed can be the only frame the backend sends before going idle.
   if (options.isFull) return 'accept_full';
   if (options.awaitingFull) return 'drop';
-  if (!options.pageActive) {
+  if (!options.canPaint) {
     return options.hasPendingFull ? 'resync_preserve_full' : 'resync';
   }
   const limit = Math.max(1, options.limit ?? MAX_PENDING_TERMINAL_FRAMES);

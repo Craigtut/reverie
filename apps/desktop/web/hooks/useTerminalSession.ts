@@ -1047,13 +1047,11 @@ export function useTerminalSession(params: {
         applyViewportSizeRef.current(node.clientWidth, node.clientHeight);
       });
     };
-    const recoverForegroundTerminal = () => {
-      if (document.visibilityState === 'hidden' || !document.hasFocus()) return;
+    const recoverVisibleTerminal = () => {
+      if (document.visibilityState === 'hidden') return;
       const activeTerminalId = useTerminalStore.getState().activeTerminalId;
-      // Reasserting the active terminal asks the native runtime for an
-      // authoritative Full seed. This closes the ordering gap where the native
-      // window-focus event can emit its seed just before WebKit starts reporting
-      // document focus.
+      // Ask for a Full seed in case AppKit resumed delivery before WebKit
+      // reported the page visible and the frontend discarded intervening diffs.
       syncTerminalFrontendActivity(activeTerminalId);
       requestAnimationFrame(() => {
         const selectedSessionId = useNavigationStore.getState().selectedSessionId;
@@ -1065,12 +1063,12 @@ export function useTerminalSession(params: {
     };
     const onFocus = () => {
       reconcileViewport();
-      recoverForegroundTerminal();
+      recoverVisibleTerminal();
     };
     const onVisibilityChange = () => {
       if (document.visibilityState !== 'visible') return;
       reconcileViewport();
-      recoverForegroundTerminal();
+      recoverVisibleTerminal();
     };
     window.addEventListener('focus', onFocus);
     window.addEventListener('resize', reconcileViewport);
@@ -1199,10 +1197,8 @@ export function useTerminalSession(params: {
       if (pendingFull && !terminalFrameRaf) {
         terminalFrameRaf = requestAnimationFrame(paintPendingTerminalFrames);
       }
-      // Native focus and terminal activation already force a Full seed. Only
-      // send an extra command for a true overflow while this terminal and page
-      // are active. This avoids accidentally promoting a stale background
-      // terminal during a session switch.
+      // Becoming visible and terminal activation already force a Full seed.
+      // Request one for overflow only when this terminal is still on screen.
       if (!requestBackend || resyncRequested) return;
       resyncRequested = true;
       void setTerminalFrontendActive(terminalId, true).catch(error => {
@@ -1300,9 +1296,9 @@ export function useTerminalSession(params: {
       terminalEventDebugRef.current.lastFrameTerminalId = terminalId;
 
       const terminalActive = useTerminalStore.getState().activeTerminalId === terminalId;
-      const pageActive = document.visibilityState !== 'hidden' && document.hasFocus();
+      const canPaint = terminalActive && document.visibilityState !== 'hidden';
       const backlogAction = terminalFrameBacklogAction({
-        pageActive: pageActive && terminalActive,
+        canPaint,
         awaitingFull: awaitingFullFrame,
         isFull: decoded.dirty === 'full',
         hasPendingFull: pendingTerminalFramePayloads.some(
@@ -1314,18 +1310,11 @@ export function useTerminalSession(params: {
         // The triggering diff and every queued diff are unsafe to skip across,
         // but the queued Full frame is self-contained and must still get its
         // scheduled paint. Ask for a newer seed without cancelling that paint.
-        requestTerminalFrameResync(
-          pendingTerminalFramePayloads.length,
-          pageActive && terminalActive,
-          true,
-        );
+        requestTerminalFrameResync(pendingTerminalFramePayloads.length, canPaint, true);
         return;
       }
       if (backlogAction === 'resync') {
-        requestTerminalFrameResync(
-          pendingTerminalFramePayloads.length + 1,
-          pageActive && terminalActive,
-        );
+        requestTerminalFrameResync(pendingTerminalFramePayloads.length + 1, canPaint);
         return;
       }
       if (backlogAction === 'drop') {

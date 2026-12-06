@@ -33,6 +33,8 @@ mod terminal;
 mod webview_health;
 #[cfg(target_os = "macos")]
 mod window_chrome;
+#[cfg(target_os = "macos")]
+mod window_visibility;
 
 use crate::correlator::ActivityIngestion;
 use reverie_core::WorkspaceService;
@@ -208,11 +210,12 @@ fn main() {
                 if let Some(control) = window.app_handle().try_state::<SessionLogControl>() {
                     control.set_foreground(*focused);
                 }
+                #[cfg(not(target_os = "macos"))]
                 if let Some(runtime) = window
                     .app_handle()
                     .try_state::<TerminalSessionRuntime>()
                 {
-                    runtime.set_app_foreground(*focused);
+                    runtime.set_window_visible(*focused);
                 }
                 if *focused {
                     webview_health::schedule_recovery_check(
@@ -299,6 +302,9 @@ fn main() {
 
             #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
+                if let Err(error) = window_visibility::observe(&window, app.state()) {
+                    eprintln!("[reverie] could not observe main window visibility: {error}");
+                }
                 // Dark is the shell's default; the React side corrects this on
                 // mount and on every theme flip via set_window_chrome_theme.
                 set_window_chrome_theme(window.clone(), true);
@@ -701,6 +707,8 @@ fn main() {
             // agent process tree outlives it, even if the graceful path never
             // ran (e.g. a wedged or closed webview).
             tauri::RunEvent::Exit => {
+                #[cfg(target_os = "macos")]
+                window_visibility::stop_observing();
                 app_handle.state::<TerminalSessionRuntime>().kill_all_now();
                 app_handle.state::<KeepAwakeManager>().release_all();
                 // We reached the runtime's exit event, so this is a graceful stop
@@ -714,9 +722,10 @@ fn main() {
                     .get_webview_window("main")
                     .and_then(|window| window.is_focused().ok())
                     .unwrap_or(false);
+                #[cfg(not(target_os = "macos"))]
                 app_handle
                     .state::<TerminalSessionRuntime>()
-                    .set_app_foreground(focused);
+                    .set_window_visible(focused);
                 if focused {
                     webview_health::schedule_recovery_check(app_handle.clone(), "app_resumed");
                 }
