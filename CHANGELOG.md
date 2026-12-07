@@ -7,6 +7,27 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-06
+
+### Added
+- Choose Ask, Auto, or Bypass for Cortex Code, Claude Code, and Codex, and set
+  sandboxing separately. Set workspace defaults in Settings or onboarding and
+  override either choice for a topic or session.
+- Cortex Code has a fullscreen rendering toggle in Settings → Agents. With
+  fullscreen off, Cortex uses Reverie's terminal scrollback.
+
+### Changed
+- Existing YOLO choices carry over as Bypass. Codex Auto reviews eligible
+  approval requests. Disabling the sandbox removes sandbox escalation requests
+  from that review.
+- Cortex sandbox overrides require an interactive Cortex build that lists
+  `--sandbox` in `cortex --help`.
+
+### Fixed
+- New and resumed Cortex sessions use `--permission-mode bypass` when Bypass is
+  selected. The previous `--yolo` flag caused current Cortex builds to exit at
+  startup.
+
 ## [0.6.15] - 2026-12-05
 
 ### Fixed
@@ -415,7 +436,8 @@ Targets macOS (Apple Silicon).
 - Pre-commit linting/formatting (Biome, rustfmt) and Conventional Commit
   validation (commitlint) via Husky.
 
-[Unreleased]: https://github.com/Craigtut/reverie/compare/v0.6.15...HEAD
+[Unreleased]: https://github.com/Craigtut/reverie/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/Craigtut/reverie/compare/v0.6.15...v0.7.0
 [0.6.15]: https://github.com/Craigtut/reverie/compare/v0.6.14...v0.6.15
 [0.6.12]: https://github.com/Craigtut/reverie/compare/v0.6.11...v0.6.12
 [0.5.1]: https://github.com/Craigtut/reverie/compare/v0.4.0...v0.5.1
