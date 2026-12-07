@@ -1,28 +1,30 @@
 import { motion } from 'motion/react';
-import { Coffee, GearSix, Plus, ShieldWarning, Sparkle } from '@phosphor-icons/react';
+import { Coffee, GearSix, Plus, Sparkle } from '@phosphor-icons/react';
 
+import type { LaunchPolicy } from '../../domain';
 import { css } from '../../styled-system/css';
 import { ReverieGlyph } from '../brand';
+import { LaunchPolicyFields } from '../primitives/LaunchPolicyFields';
 import { Typography } from '../primitives/Typography';
 
 // First-run panel, shown only when the workspace has no sessions yet. It keeps
 // the few things that belong here: a way to start a session in General, create
-// a project, open settings, and set the auto-approve default. No per-step boxes
+// a project, open settings, and set launch defaults. No per-step boxes
 // and no CLI roster (session creation surfaces the real CLI choices).
 export function EmptyState({
   createProject,
   createGeneralSession,
   openSettings,
-  workspaceDefaultDangerousMode,
-  onSetWorkspaceDefaultDangerousMode,
+  workspaceDefaultLaunchPolicy,
+  onSetWorkspaceDefaultLaunchPolicy,
   keepAwakeEnabled,
   onSetKeepAwakeEnabled,
 }: {
   createProject: () => void;
   createGeneralSession: () => void;
   openSettings: () => void;
-  workspaceDefaultDangerousMode: boolean;
-  onSetWorkspaceDefaultDangerousMode: (next: boolean) => void;
+  workspaceDefaultLaunchPolicy: LaunchPolicy;
+  onSetWorkspaceDefaultLaunchPolicy: (next: LaunchPolicy) => void;
   // Keep-awake primary opt-in (the screen-on sub-toggle lives in Settings only).
   // On keeps the Mac awake while sessions run so a walk-away task survives.
   keepAwakeEnabled: boolean;
@@ -88,39 +90,16 @@ export function EmptyState({
         <div className={safetyCardClass} data-testid="onboarding-safety-step">
           <div className={safetyCopyClass}>
             <Typography as="strong" variant="smallBodyAlt" tone="default">
-              <Sparkle size={12} weight="fill" /> Auto-approve default
+              <Sparkle size={12} weight="fill" /> Session launch defaults
             </Typography>
             <Typography as="span" variant="caption" tone="faint" style={{ lineHeight: 1.55 }}>
-              When off, agents ask before running a command or editing a file.
+              Choose how new sessions handle approvals and sandboxing.
             </Typography>
           </div>
-          <div className={safetyToggleClass} role="radiogroup" aria-label="Auto-approve default">
-            <button
-              type="button"
-              role="radio"
-              aria-checked={!workspaceDefaultDangerousMode}
-              data-active={!workspaceDefaultDangerousMode}
-              data-testid="onboarding-safety-off"
-              onClick={() => onSetWorkspaceDefaultDangerousMode(false)}
-            >
-              <Typography as="span" variant="caption" tone="inherit">
-                Off
-              </Typography>
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={workspaceDefaultDangerousMode}
-              data-active={workspaceDefaultDangerousMode}
-              data-testid="onboarding-safety-on"
-              onClick={() => onSetWorkspaceDefaultDangerousMode(true)}
-            >
-              <ShieldWarning size={11} />{' '}
-              <Typography as="span" variant="caption" tone="inherit">
-                Auto-approve
-              </Typography>
-            </button>
-          </div>
+          <LaunchPolicyFields
+            value={workspaceDefaultLaunchPolicy ?? {}}
+            onChange={onSetWorkspaceDefaultLaunchPolicy}
+          />
         </div>
 
         <div className={safetyCardClass} data-testid="onboarding-keep-awake-step">
@@ -272,8 +251,4 @@ const safetyToggleClass = css({
     color: 'var(--text)',
   },
   '& button:hover': { color: 'var(--text)' },
-  '& button[data-testid="onboarding-safety-on"][data-active="true"]': {
-    background: 'color-mix(in srgb, var(--warn) 18%, var(--surface-hi) 82%)',
-    color: 'var(--warn)',
-  },
 });

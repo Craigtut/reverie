@@ -1,10 +1,16 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { Plus, ShieldWarning } from '@phosphor-icons/react';
+import { Plus } from '@phosphor-icons/react';
 import { css } from '../../styled-system/css';
 import { activityForSession, agentTabLabel, cellStateFor } from '../../domain';
-import type { ActivityState, SessionTerminalBinding, ShellSession } from '../../domain';
+import type {
+  ActivityState,
+  LaunchPolicy,
+  SessionTerminalBinding,
+  ShellSession,
+} from '../../domain';
 import { TERMINAL_TAB_DROP_ZONE } from '../../hooks';
 import { AgentGlyph, CloseGlyph, StateCell } from '../glyphs';
+import { SessionLaunchPolicy } from './SessionLaunchPolicy';
 import { Typography } from '../primitives/Typography';
 
 export interface SessionTabsBarProps {
@@ -17,19 +23,17 @@ export interface SessionTabsBarProps {
   busy: boolean;
   canUseAppServices: boolean;
   canCreateSession: boolean;
-  hasSelectedSession: boolean;
   hasTerminalBinding: boolean;
-  effectiveDangerousMode: boolean;
-  // Locks the auto-approve chip while the selected session's agent is thinking:
-  // toggling resumes the session, which would interrupt it.
-  dangerousToggleLocked: boolean;
+  launchPolicy: LaunchPolicy | null;
+  inheritedLaunchPolicy: LaunchPolicy;
+  launchPolicyLocked: boolean;
   // The session whose tab the cursor is hovering during a file drag, so it
   // lights up as a "file this here" target. Null when no drag is over a tab.
   dropTargetSessionId?: string | null;
   onSelectSession: (session: ShellSession) => void;
   onCloseSession: (event: { stopPropagation: () => void }, session: ShellSession) => void;
   onCreateSession: () => void;
-  onToggleDangerousMode: () => void;
+  onSetLaunchPolicy: (next: LaunchPolicy) => void;
 }
 
 // Roughly how wide a comfortable labeled inactive tab and the active tab want to
@@ -47,7 +51,7 @@ function wantsCompact(available: number, count: number): boolean {
 }
 
 // The band above the terminal: the session tabs for the active focus plus the
-// auto-approve toggle. Presentational; the shell owns selection and lifecycle.
+// launch settings. Presentational; the shell owns selection and lifecycle.
 //
 // Tabs compress to fit rather than scroll. A ResizeObserver compares the room the
 // strip has against the tab count: with space, tabs are content-width and the
@@ -62,15 +66,15 @@ export function SessionTabsBar({
   busy,
   canUseAppServices,
   canCreateSession,
-  hasSelectedSession,
   hasTerminalBinding,
-  effectiveDangerousMode,
-  dangerousToggleLocked,
+  launchPolicy,
+  inheritedLaunchPolicy,
+  launchPolicyLocked,
   dropTargetSessionId,
   onSelectSession,
   onCloseSession,
   onCreateSession,
-  onToggleDangerousMode,
+  onSetLaunchPolicy,
 }: SessionTabsBarProps) {
   // The invisible flex slot the pill lives in; its width is the room the strip
   // actually has (the band minus the right-side controls), independent of how the
@@ -184,28 +188,16 @@ export function SessionTabsBar({
       </div>
 
       <div className={topControlsClass} data-testid="terminal-controls">
-        <button
-          type="button"
-          className={autoApproveChipClass({ warn: effectiveDangerousMode })}
-          data-testid="auto-approve-chip"
-          aria-pressed={effectiveDangerousMode}
-          disabled={!hasSelectedSession || busy || dangerousToggleLocked}
-          title={
-            dangerousToggleLocked
-              ? "Auto-approve can't change while the agent is working. Wait until it's idle."
-              : hasTerminalBinding
-                ? `Click to restart this session with auto-approve ${effectiveDangerousMode ? 'off' : 'on'}.`
-                : `Click to set auto-approve ${effectiveDangerousMode ? 'off' : 'on'} for the next launch.`
-          }
-          onClick={onToggleDangerousMode}
-        >
-          <ShieldWarning size={14} weight={effectiveDangerousMode ? 'fill' : 'regular'} />
-          {/* State is carried by the pill's fill and color, not a word: an outline
-              chip reads "off", the warn-filled chip reads "on". */}
-          <Typography as="span" variant="caption" tone="inherit">
-            Auto-approve
-          </Typography>
-        </button>
+        {launchPolicy ? (
+          <SessionLaunchPolicy
+            key={selectedSessionId}
+            value={launchPolicy}
+            inherited={inheritedLaunchPolicy}
+            live={hasTerminalBinding}
+            locked={busy || launchPolicyLocked}
+            onApply={onSetLaunchPolicy}
+          />
+        ) : null}
       </div>
     </div>
   );
@@ -405,23 +397,3 @@ const topControlsClass = css({
   gap: '10px',
   flexShrink: 0,
 });
-
-function autoApproveChipClass({ warn }: { warn: boolean }) {
-  return css({
-    height: '28px',
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: '6px',
-    padding: '0 11px 0 9px',
-    borderRadius: '999px',
-    // The fill and color are the state: an outline chip reads "off", the
-    // warn-tinted fill reads "on" (and stays unmistakable, per the YOLO guardrail).
-    border: `1px solid ${warn ? 'color-mix(in srgb, var(--warn) 45%, transparent)' : 'var(--line)'}`,
-    color: warn ? 'var(--warn)' : 'var(--text-2)',
-    background: warn ? 'color-mix(in srgb, var(--warn) 14%, var(--surface-1))' : 'var(--surface-1)',
-    boxShadow: 'var(--shadow)',
-    whiteSpace: 'nowrap',
-    transition: 'background 140ms ease, border-color 140ms ease, color 140ms ease',
-    _disabled: { opacity: 0.55, cursor: 'not-allowed' },
-  });
-}

@@ -99,7 +99,7 @@ A session has:
 - created/updated timestamps
 - terminal status
 - restore status
-- dangerous-mode override
+- permission and sandbox overrides
 
 ## First-run experience
 
@@ -109,7 +109,7 @@ Recommended onboarding flow:
 
 1. Welcome: explain Reverie as a place to organize and resume agent sessions.
 2. CLI detection: show installed/available CLIs and missing CLIs.
-3. Safety preference: choose whether dangerous / YOLO mode is enabled by default. Default is off.
+3. Safety preference: choose the launch defaults for permissions and sandboxing. New workspaces start with Ask and the agent’s sandbox default.
 4. Starting point:
    - Start a general workspace session
    - Add/open a project folder
@@ -156,22 +156,20 @@ Projects are introduced as useful context, not as a gate.
 
 ### Cortex Code
 
-Known behavior from `Cortex-Mono`:
+Interactive CLI:
 
 ```sh
 cortex
 cortex --resume [session-id]
 cortex --model <model>
-cortex --compaction <observational|classic>
-cortex --yolo
+cortex --permission-mode bypass
 ```
 
 Persistence:
 
 ```text
-~/.cortex/sessions/{sessionId}/history.json
 ~/.cortex/sessions/{sessionId}/meta.json
-~/.cortex/sessions/{sessionId}/observations.json
+~/.cortex/sessions/{sessionId}/state.json
 ```
 
 Reverie should store the Cortex UUID as the native session ref and restore with:
@@ -187,7 +185,7 @@ Needs dedicated adapter research for:
 - executable name/path detection
 - new session command
 - resume command and native session ID behavior
-- dangerous-mode flag behavior
+- permission modes and sandbox settings
 - how to discover the native session identifier after launch
 
 ### Codex CLI
@@ -197,7 +195,7 @@ Needs dedicated adapter research for:
 - executable name/path detection
 - new session command
 - resume command and native session ID behavior
-- dangerous-mode flag behavior
+- permission modes and sandbox settings
 - how to discover the native session identifier after launch
 
 ## V1 requirements
@@ -215,8 +213,8 @@ Needs dedicated adapter research for:
 - CLI adapter model for launching new sessions and restoring sessions.
 - Per-session terminal process lifecycle.
 - Persistent mapping from Reverie sessions to native CLI session refs.
-- Onboarding with dangerous-mode opt-in, default off.
-- Per-session dangerous-mode override.
+- Onboarding with permission and sandbox defaults. Bypass is opt-in.
+- Per-session permission and sandbox overrides.
 - Basic terminal UX: input, output, resize, copy/paste, restart/restore affordances.
 
 ### Should have
@@ -224,7 +222,7 @@ Needs dedicated adapter research for:
 - Recent sessions/topics view on launch.
 - Clear unavailable-CLI setup messages.
 - Restore failure states with understandable recovery options.
-- App-level settings for default workspace path, default dangerous mode, and CLI paths.
+- App-level settings for default workspace path, default launch settings, and CLI paths.
 - Session status indicators: running, exited, restorable, restore failed.
 
 ### Could have after core v1

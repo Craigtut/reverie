@@ -152,13 +152,19 @@ export interface WorkspaceShellSnapshot {
   sessions: ShellSession[];
 }
 
+export type PermissionMode = 'ask' | 'auto' | 'bypass';
+export type SandboxMode = 'agent_default' | 'on' | 'off';
+
+export interface LaunchPolicy {
+  permission?: PermissionMode | undefined;
+  sandbox?: SandboxMode | undefined;
+}
+
 export interface ShellWorkspace {
   id: string;
   name: string;
   generalLabel: string;
-  // The single workspace-wide auto-approve (YOLO) default: topics inherit it
-  // and sessions fall back to it when they carry no override of their own.
-  defaultDangerousMode: boolean;
+  defaultLaunchPolicy: LaunchPolicy;
   // Agent CLIs the user has switched off. Absent/empty means all enabled.
   disabledAgentKinds?: AgentKind[];
   // Persisted light/dark appearance. The renderer seeds the live uiStore theme
@@ -289,10 +295,8 @@ export interface ShellFocus {
   description?: string | null;
   sortOrder: number;
   archived: boolean;
-  // Topic-wide default dangerous (auto-approve) mode. Sessions in this focus
-  // inherit it unless they carry their own override; null/undefined falls
-  // through to the workspace default.
-  defaultDangerousMode?: boolean | null;
+  // Topic-specific overrides of the workspace launch defaults.
+  defaultLaunchPolicy?: LaunchPolicy | null;
 }
 
 export interface NativeSessionRef {
@@ -319,7 +323,7 @@ export interface ShellSession {
   sortOrder?: number;
   nativeSessionRef?: NativeSessionRef | null;
   launchMode: 'new' | 'resume';
-  dangerousModeOverride?: boolean | null;
+  launchPolicyOverride?: LaunchPolicy | null;
   status: 'not_started' | 'running' | 'exited' | 'restorable' | 'restore_failed';
   lastExitCode?: number | null;
   // Whether the user archived this session. Archived sessions leave Home and the
@@ -517,7 +521,7 @@ export interface CreateFocusRequest {
   projectId: string | null;
   title: string;
   description?: string | null;
-  defaultDangerousMode?: boolean | null;
+  defaultLaunchPolicy?: LaunchPolicy | null;
 }
 
 export interface CreateSessionRecordRequest {
@@ -525,7 +529,7 @@ export interface CreateSessionRecordRequest {
   title: string;
   agentKind: AgentKind;
   cwd: string;
-  dangerousModeOverride?: boolean | null;
+  launchPolicyOverride?: LaunchPolicy | null;
 }
 
 export interface AgentCliDetection {

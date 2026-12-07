@@ -3,6 +3,7 @@ import type { TerminalFrame } from '../terminalTypes';
 import type {
   AgentCliDetection,
   AgentKind,
+  LaunchPolicy,
   RenderMetrics,
   WorkspaceShellSnapshot,
 } from '../domain';
@@ -63,6 +64,33 @@ export async function invokeBrowserFixture<T>(
       return createFixtureFocus(args) as T;
     case 'create_session':
       return createFixtureSession(args) as T;
+    case 'set_workspace_default_launch_policy': {
+      const { defaultLaunchPolicy } = readRequest<{ defaultLaunchPolicy: LaunchPolicy }>(args);
+      fixtureShell.workspace = { ...fixtureShell.workspace, defaultLaunchPolicy };
+      persistFixtureShellSnapshot();
+      return clone(fixtureShell) as T;
+    }
+    case 'set_session_launch_policy': {
+      const { sessionId, launchPolicyOverride } = readRequest<{
+        sessionId: string;
+        launchPolicyOverride: LaunchPolicy;
+      }>(args);
+      fixtureShell.sessions = fixtureShell.sessions.map(session =>
+        session.id === sessionId ? { ...session, launchPolicyOverride } : session,
+      );
+      persistFixtureShellSnapshot();
+      return clone(fixtureShell) as T;
+    }
+    case 'set_agent_fullscreen_enabled': {
+      const { kind, enabled } = readRequest<{ kind: AgentKind; enabled: boolean }>(args);
+      const fullscreenAgentKinds = (fixtureShell.workspace.fullscreenAgentKinds ?? []).filter(
+        agentKind => agentKind !== kind,
+      );
+      if (enabled) fullscreenAgentKinds.push(kind);
+      fixtureShell.workspace = { ...fixtureShell.workspace, fullscreenAgentKinds };
+      persistFixtureShellSnapshot();
+      return clone(fixtureShell) as T;
+    }
     case 'set_session_archived':
       return updateFixtureSessionArchived(args) as T;
     case 'mark_session_viewed':
@@ -226,7 +254,7 @@ function createFixtureFocus(args?: Record<string, unknown>) {
     projectId: string | null;
     title: string;
     description?: string | null;
-    defaultDangerousMode?: boolean | null;
+    defaultLaunchPolicy?: LaunchPolicy | null;
   }>(args);
   const projectFocuses = fixtureShell.focuses.filter(
     focus => focus.projectId === request.projectId,
@@ -238,7 +266,7 @@ function createFixtureFocus(args?: Record<string, unknown>) {
     description: request.description ?? null,
     sortOrder: projectFocuses.length * 10,
     archived: false,
-    defaultDangerousMode: request.defaultDangerousMode ?? null,
+    defaultLaunchPolicy: request.defaultLaunchPolicy ?? null,
   };
 
   fixtureShell = {
@@ -256,7 +284,7 @@ function createFixtureSession(args?: Record<string, unknown>) {
     title: string;
     agentKind: AgentKind;
     cwd: string;
-    dangerousModeOverride?: boolean | null;
+    launchPolicyOverride?: LaunchPolicy | null;
   }>(args);
   const session = {
     id: makeId('session'),
@@ -266,9 +294,7 @@ function createFixtureSession(args?: Record<string, unknown>) {
     cwd: request.cwd,
     nativeSessionRef: null,
     launchMode: 'new' as const,
-    // Null means "inherit" (topic default, then workspace default); only an
-    // explicit boolean is a per-session override.
-    dangerousModeOverride: request.dangerousModeOverride ?? null,
+    launchPolicyOverride: request.launchPolicyOverride ?? null,
     status: 'not_started' as const,
     lastExitCode: null,
     archived: false,
@@ -860,7 +886,7 @@ function makeFixtureShellSnapshot(): WorkspaceShellSnapshot {
     id: 'fixture-workspace',
     name: 'Browser fixture workspace',
     generalLabel: 'General',
-    defaultDangerousMode: false,
+    defaultLaunchPolicy: {},
     theme: 'dark',
     defaultAgentKind: 'cortex_code',
     terminalFontSize: 14,
@@ -930,7 +956,7 @@ function makePopulatedFixtureSnapshot(
     cwd: project.path,
     nativeSessionRef: null,
     launchMode: 'new',
-    dangerousModeOverride: false,
+    launchPolicyOverride: null,
     status: 'not_started',
     lastExitCode: null,
     archived: false,

@@ -34,7 +34,7 @@ function makeSession(overrides: Partial<ShellSession> = {}): ShellSession {
     cwd: '/code/reverie',
     nativeSessionRef: null,
     launchMode: 'new',
-    dangerousModeOverride: null,
+    launchPolicyOverride: null,
     status: 'not_started',
     ...overrides,
   };
@@ -46,7 +46,7 @@ function makeShell(overrides: Partial<WorkspaceShellSnapshot> = {}): WorkspaceSh
       id: 'workspace-1',
       name: 'Local',
       generalLabel: 'General',
-      defaultDangerousMode: false,
+      defaultLaunchPolicy: {},
       theme: 'dark',
       defaultAgentKind: 'cortex_code',
     },

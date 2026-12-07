@@ -1,6 +1,7 @@
 import { motion } from 'motion/react';
 import { CheckCircle, Plus } from '@phosphor-icons/react';
 
+import type { LaunchPolicy } from '../../domain';
 import { css } from '../../styled-system/css';
 import { activeWorkspaceSessions, groupSessionsByState } from '../../domain';
 import type {
@@ -30,7 +31,7 @@ export function DashboardSurface({
   onCreateProject,
   onCreateGeneralSession,
   onOpenSettings,
-  onSetWorkspaceDefaultDangerousMode,
+  onSetWorkspaceDefaultLaunchPolicy,
   keepAwakeEnabled,
   onSetKeepAwakeEnabled,
 }: {
@@ -43,7 +44,7 @@ export function DashboardSurface({
   onCreateProject: () => void;
   onCreateGeneralSession: () => void;
   onOpenSettings: () => void;
-  onSetWorkspaceDefaultDangerousMode: (next: boolean) => void;
+  onSetWorkspaceDefaultLaunchPolicy: (next: LaunchPolicy) => void;
   keepAwakeEnabled: boolean;
   onSetKeepAwakeEnabled: (next: boolean) => void;
 }) {
@@ -86,8 +87,8 @@ export function DashboardSurface({
         createProject={onCreateProject}
         createGeneralSession={onCreateGeneralSession}
         openSettings={onOpenSettings}
-        workspaceDefaultDangerousMode={shell.workspace.defaultDangerousMode}
-        onSetWorkspaceDefaultDangerousMode={onSetWorkspaceDefaultDangerousMode}
+        workspaceDefaultLaunchPolicy={shell.workspace.defaultLaunchPolicy}
+        onSetWorkspaceDefaultLaunchPolicy={onSetWorkspaceDefaultLaunchPolicy}
         keepAwakeEnabled={keepAwakeEnabled}
         onSetKeepAwakeEnabled={onSetKeepAwakeEnabled}
       />

@@ -12,6 +12,11 @@ const CHROME_POLL_MS = 100;
 
 const allScenarios = [
   {
+    name: 'launch-settings',
+    query: 'fixture=empty&resetFixture=1&harnessSmoke=launch-settings',
+    profileGroup: 'launch-settings',
+  },
+  {
     name: 'empty-onboarding',
     query: 'fixture=empty&resetFixture=1&harnessSmoke=empty-onboarding',
     profileGroup: 'persisted-empty',

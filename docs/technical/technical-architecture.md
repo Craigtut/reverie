@@ -47,7 +47,7 @@ Fields:
 - id
 - name
 - general_label
-- default_dangerous_mode (the single workspace-wide auto-approve default)
+- default_launch_policy (permission and sandbox defaults)
 - disabled_agent_kinds (CLIs the user switched off in settings)
 - theme (persisted light/dark appearance)
 - default_agent_kind (seeds the new-session composer's agent picker)
@@ -83,7 +83,7 @@ Fields:
 - description nullable
 - sort_order
 - archived (curation bit; see [Curation lifecycle](#curation-lifecycle-archive--restore--delete))
-- default_dangerous_mode nullable (topic-wide auto-approve default; falls through to the workspace default when unset)
+- default_launch_policy nullable (topic overrides of workspace launch defaults)
 
 A null `project_id` means the focus belongs to the general workspace.
 
@@ -100,7 +100,7 @@ Fields:
 - cwd
 - native_session_ref nullable
 - launch_mode: `new` or `resume`
-- dangerous_mode_override nullable
+- launch_policy_override nullable
 - status: `not_started`, `running`, `exited`, `restorable`, `restore_failed`
 - last_exit_code nullable
 - archived (curation bit; see [Curation lifecycle](#curation-lifecycle-archive--restore--delete))
@@ -177,10 +177,10 @@ Migrations are an ordered list keyed on `PRAGMA user_version`: entry `i` migrate
 Current schema (abbreviated; the migration list in `reverie-persistence/src/lib.rs` is authoritative):
 
 ```sql
-workspace(id text primary key, name text not null, general_label text not null, default_dangerous_mode integer not null, disabled_agent_kinds text not null default '[]', theme text, default_agent_kind text, ...);
+workspace(id text primary key, name text not null, general_label text not null, default_launch_policy text not null, disabled_agent_kinds text not null default '[]', theme text, default_agent_kind text, ...);
 projects(id text primary key, name text not null, path text not null, archived integer not null);
 focuses(id text primary key, project_id text references projects(id) on delete set null, title text not null, description text, sort_order integer not null, archived integer not null);
-sessions(id text primary key, focus_id text not null references focuses(id) on delete cascade, title text not null, agent_kind text not null, cwd text not null, native_session_ref_json text, launch_mode text not null, dangerous_mode_override integer, status text not null, last_exit_code integer, tab_visible integer not null default 1, latest_activity_json text, archived integer not null default 0);
+sessions(id text primary key, focus_id text not null references focuses(id) on delete cascade, title text not null, agent_kind text not null, cwd text not null, native_session_ref_json text, launch_mode text not null, launch_policy_override text, status text not null, last_exit_code integer, tab_visible integer not null default 1, latest_activity_json text, archived integer not null default 0);
 ```
 
 Note the table is `focuses` (not `foci`), and curation is a boolean `archived` column (not an `archived_at` timestamp). The connection tables (`connections`, `connection_messages`) back inter-agent connections; see [`inter-agent-connections.md`](inter-agent-connections.md). Migration discipline matters from the beginning because session persistence is Reverie's core promise.
@@ -205,8 +205,6 @@ pub trait AgentAdapter: Send + Sync {
         ctx: &LaunchContext,
         native: &NativeSessionRef,
     ) -> anyhow::Result<CommandSpec>;
-
-    fn dangerous_mode_arg(&self) -> Option<&'static str> { None }
 
     // Whether the adapter accepts a Reverie-minted session id at spawn
     // (Claude's `--session-id`) instead of capturing it from disk afterward.
@@ -238,13 +236,25 @@ pub struct CommandSpec {
 pub struct LaunchContext {
     pub session_id: SessionId,
     pub cwd: PathBuf,
-    pub dangerous_mode: bool,
+    pub launch_policy: LaunchPolicy,
     pub model: Option<String>,
     pub executable_path: Option<PathBuf>,
     // Set only for new launches of adapters that mint their own session id.
     pub new_session_id: Option<String>,
 }
 ```
+
+## Session launch settings
+
+Permission and sandbox settings inherit independently from the workspace to the topic and then the session. New workspaces default to Ask with the CLI's sandbox default. The migration carries over previous explicit YOLO choices as Bypass and previous Off choices as Ask.
+
+| CLI | Ask / Auto / Bypass | Explicit sandbox choice |
+| --- | --- | --- |
+| Cortex Code | `--permission-mode ask\|auto\|bypass` | `--sandbox workspace\|off` in interactive builds with sandbox override support |
+| Claude Code | `--permission-mode manual\|auto\|bypassPermissions` | Per-launch `sandbox.enabled` in the same settings file as Reverie's hooks |
+| Codex CLI | `--ask-for-approval on-request` with `approvals_reviewer=user\|auto_review`. Bypass uses `never`. | `--sandbox workspace-write\|danger-full-access`. The default for Bypass preserves the full-access launch. |
+
+Codex Auto routes eligible approval requests through its reviewer. Turning off the sandbox removes sandbox escalation requests from that review. Claude and Cortex apply their own permission and containment policies.
 
 ## Initial adapters
 
@@ -266,7 +276,7 @@ cortex
 Dangerous mode:
 
 ```sh
-cortex --yolo
+cortex --permission-mode bypass
 ```
 
 Resume:
@@ -279,8 +289,7 @@ Known storage:
 
 ```text
 ~/.cortex/sessions/{sessionId}/meta.json
-~/.cortex/sessions/{sessionId}/history.json
-~/.cortex/sessions/{sessionId}/observations.json
+~/.cortex/sessions/{sessionId}/state.json
 ```
 
 Capture strategy options:
@@ -337,7 +346,7 @@ This is the current consolidation point for v1 adapter behavior. The common prod
 
 | Adapter | Launch / resume mechanics | Local session evidence | Current implementation state | Main risks | Next proof gate |
 | --- | --- | --- | --- | --- | --- |
-| Cortex Code | `cortex`, `cortex --resume <session-id>`, optional `--model`, optional `--yolo` | `~/.cortex/sessions/{sessionId}/meta.json` plus history/observations files | Hardened first: executable detection, command building, explicit capture command, launch-time latest-metadata discovery by cwd/timestamp, runtime status normalization, and real desktop click-through for resume/input/resize/terminate | CLI-version drift around flags; ambiguous latest-session capture if multiple Cortex launches happen in the same cwd/window; non-zero exits must still read as resume-preserved when a native ref exists | Longer real-use Cortex run with launch, input, scrollback, terminate, relaunch/resume, and status review |
+| Cortex Code | `cortex`, `cortex --resume <session-id>`, optional `--model`, optional `--permission-mode bypass` | `~/.cortex/sessions/{sessionId}/meta.json` and `state.json` | Hardened first: executable detection, command building, explicit capture command, launch-time latest-metadata discovery by cwd/timestamp, runtime status normalization, and real desktop click-through for resume/input/resize/terminate | CLI-version drift around flags; ambiguous latest-session capture if multiple Cortex launches happen in the same cwd/window; non-zero exits must still read as resume-preserved when a native ref exists | Longer real-use Cortex run with launch, input, scrollback, terminate, relaunch/resume, and status review |
 | Claude Code | `claude`, `claude --resume <session-id>`, `claude --continue`, optional `--model`, optional `--dangerously-skip-permissions`, optional fork via `--fork-session --resume <session-id>` | `~/.claude/projects/{escaped-cwd}/{session-id}.jsonl`; filename is the native id and records carry envelope fields such as `sessionId`, `cwd`, `timestamp`, `version`, `gitBranch`, `entrypoint`, and permission mode | Landed: launch attaches HTTP hooks via a per-session `--settings` file (no `CLAUDE_CONFIG_DIR` redirect, so login is untouched), and native id is captured from the SessionStart hook payload via `record_session_activity_by_id`. A hook-independent fallback (`ClaudeCodeAdapter::discover_native_session`) scans `~/.claude/projects/{escaped-cwd}/{session-id}.jsonl`, validating cwd from the in-file envelope | The escaped-cwd dir name is lossy (`/` and a literal `-` both map to `-`), so the scanner must validate via the in-file `cwd`, never the dir name; `--session-id` is unreliable in the interactive TUI, so we capture from the hook rather than minting; `--continue`/fork semantics still unmapped | Live click-through with installed `claude`: confirm hooks POST, the glyph moves working/awaiting_input/awaiting_permission, credentials stay intact, and resume uses the captured id |
 | Codex CLI | `codex --cd <cwd>`, `codex resume <session-id> --cd <cwd>`, optional `--model`, optional `--dangerously-bypass-approvals-and-sandbox` | `~/.codex/sessions/YYYY/MM/DD/rollout-<timestamp>-<session-id>.jsonl`; first record is `type=session_meta` with `payload.id`, `payload.cwd`, `payload.cli_version`, originator/model/provider fields | Landed: rollout reader + launch-time native-id capture, append watcher for live tool and interruption detail, trusted per-run lifecycle hooks for start and approval, `agent-turn-complete` notifier for definitive clean readiness, and a dual-source reconciler | Codex command hooks are trust-gated by hash. `Stop` is a continuation gate and is never treated as ready. `task_complete` remains working until the notifier because a long-running goal can automatically start another turn. Turn ids are opaque and matched for equality, not lexically ordered | Live click-through with installed `codex`: confirm start, approval, ordinary completion, goal continuation, interruption, and resume status transitions |
 
@@ -398,11 +407,11 @@ The fallback must not leak into product/domain architecture.
 
 The actual registered handlers live in `apps/desktop/src-tauri/src/main.rs` (the `generate_handler!` list), split between `commands` and `connection_commands`. There is no per-entity `list_*` command: the whole graph is read once via `workspace_shell`, and onboarding state is derived from `workspace_shell` + `list_agent_clis` rather than a dedicated command. Key commands, grouped:
 
-- Workspace / graph: `workspace_shell`, `app_status`, `set_workspace_default_dangerous_mode`, `set_workspace_theme`, `set_workspace_default_agent_kind`, `set_workspace_nav_state`, `set_terminal_font_size`.
+- Workspace / graph: `workspace_shell`, `app_status`, `set_workspace_default_launch_policy`, `set_workspace_theme`, `set_workspace_default_agent_kind`, `set_workspace_nav_state`, `set_terminal_font_size`.
 - CLIs: `list_agent_clis`, `set_agent_cli_enabled` (detection is folded into `list_agent_clis`, not a `detect_agent_clis`).
 - Projects: `create_project`, `create_project_from_folder` (re-add reconnects an archived project), `choose_project_folder`, `resolve_project_folder`, `archive_project`, `delete_project`, `reorder_projects`.
 - Focuses (Topics in the UI): `create_focus`, `archive_focus`, `restore_focus`, `delete_focus`, `reorder_focuses`.
-- Sessions: `create_session`, `start_session` (resume is folded in via the session's launch mode / native ref, there is no separate `resume_session`), `set_session_archived`, `remove_session`, `set_session_dangerous_mode`, `mark_session_viewed`, `move_session`, `reorder_sessions`, `capture_cortex_session`, `terminate_session`.
+- Sessions: `create_session`, `start_session` (resume is folded in via the session's launch mode / native ref, there is no separate `resume_session`), `set_session_archived`, `remove_session`, `set_session_launch_policy`, `mark_session_viewed`, `move_session`, `reorder_sessions`, `capture_cortex_session`, `terminate_session`.
 - Terminal: `list_terminal_sessions`, `write_terminal_input`, `resize_terminal`, `read_terminal_rows`, `set_terminal_frontend_active`, `set_terminal_theme`, plus `hook_server_port`, `record_render_metrics`, `record_terminal_diagnostics`.
 - Connections (`connection_commands::*`): `bridge_installation_status`, `install_/uninstall_{cortex,codex,claude}_bridge_command`, `list_pending_connection_requests`, `accept_/deny_connection_request`, `list_session_connections`, `user_open_connection`, `close_connection_command`, `connection_transcript`, `connection_policy`, `set_connection_policy`, and the focus-policy/pair-block helpers. See [`inter-agent-connections.md`](inter-agent-connections.md).
 

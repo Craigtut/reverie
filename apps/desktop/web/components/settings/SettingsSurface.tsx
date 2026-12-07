@@ -3,12 +3,18 @@ import { CaretRight, Minus, Moon, Plus, Sun } from '@phosphor-icons/react';
 
 import { css } from '../../styled-system/css';
 import { AGENT_KIND_TO_BRIDGE_CLI } from '../../domain';
-import type { AgentKind, CreateSessionRecordRequest, ShellProject } from '../../domain';
+import type {
+  AgentKind,
+  CreateSessionRecordRequest,
+  LaunchPolicy,
+  ShellProject,
+} from '../../domain';
 import { useAgentCliEnablement } from '../../hooks/useAgentClis';
 import { useBridgeInstallationStatus } from '../../hooks/useConnectionsState';
 import { useShellStore } from '../../store';
 import { MAX_TERMINAL_FONT_SIZE, MIN_TERMINAL_FONT_SIZE } from '../../terminal/terminalMetrics';
 import { SegmentedTabs, type SegmentedTabItem } from '../primitives/SegmentedTabs';
+import { LaunchPolicyFields } from '../primitives/LaunchPolicyFields';
 import { Switch } from '../primitives/Switch';
 import { Typography } from '../primitives/Typography';
 import { AboutSection } from './AboutSection';
@@ -31,8 +37,8 @@ export function SettingsSurface({
   onSetTheme,
   defaultAgentKind,
   onSetDefaultAgentKind,
-  defaultDangerousMode,
-  onSetDefaultDangerousMode,
+  defaultLaunchPolicy,
+  onSetDefaultLaunchPolicy,
   keepAwakeEnabled,
   keepDisplayAwake,
   onSetKeepAwake,
@@ -56,12 +62,8 @@ export function SettingsSurface({
   // reflects and writes this, then seeds the live composer.
   defaultAgentKind: CreateSessionRecordRequest['agentKind'];
   onSetDefaultAgentKind: (value: CreateSessionRecordRequest['agentKind']) => void;
-  // The persisted workspace auto-approve (YOLO) default. This is the single
-  // workspace-wide dangerous-mode default that topics inherit and sessions fall
-  // back to, so the toggle here reflects and controls the same value the
-  // dashboard and topic/session composers use.
-  defaultDangerousMode: boolean;
-  onSetDefaultDangerousMode: (value: boolean) => void;
+  defaultLaunchPolicy: LaunchPolicy;
+  onSetDefaultLaunchPolicy: (value: LaunchPolicy) => void;
   // The persisted "keep my Mac awake while tasks run" toggles. `keepAwakeEnabled`
   // is the primary opt-in; `keepDisplayAwake` is the secondary screen-on
   // sub-toggle (only meaningful when the primary is on). The handler persists
@@ -466,7 +468,7 @@ export function SettingsSurface({
                       tone="default"
                       style={{ letterSpacing: '-0.005em' }}
                     >
-                      Auto-approve new sessions (YOLO)
+                      Session launch defaults
                     </Typography>
                     <Typography
                       as="span"
@@ -474,15 +476,14 @@ export function SettingsSurface({
                       tone="faint"
                       style={{ lineHeight: 1.5 }}
                     >
-                      New topics and sessions skip per-tool approvals by default. Override any topic
-                      or session.
+                      New topics and sessions inherit these choices. Auto reviews eligible approval
+                      requests. Bypass skips them. Codex starts with its sandbox off in Bypass
+                      unless you turn it on here.
                     </Typography>
                   </div>
-                  <Switch
-                    checked={defaultDangerousMode}
-                    onChange={onSetDefaultDangerousMode}
-                    ariaLabel="Auto-approve new sessions"
-                    testId="settings-yolo-toggle"
+                  <LaunchPolicyFields
+                    value={defaultLaunchPolicy ?? {}}
+                    onChange={onSetDefaultLaunchPolicy}
                   />
                 </li>
               </ul>

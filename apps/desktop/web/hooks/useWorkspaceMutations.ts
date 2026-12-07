@@ -14,6 +14,7 @@ import type {
   ShellFocus,
   ShellProject,
   ShellSession,
+  LaunchPolicy,
   ShellWorkspace,
   WorkspaceShellSnapshot,
 } from '../domain';
@@ -38,8 +39,7 @@ interface WorkspaceMutationsOptions {
 }
 
 // Workspace-record mutations that persist a change and reconcile the navigation
-// selection: the workspace auto-approve default, per-session auto-approve
-// (terminate + relaunch), tab show/hide, session deletion, and focus/project
+// selection: launch defaults and overrides, tab show/hide, session deletion, and focus/project
 // archival (terminating any bound CLIs first). Each reads the live terminal
 // bindings via getState so it sees processes started after this render.
 // How long a restart waits for the old process's exit before detaching it anyway.
@@ -63,19 +63,15 @@ export function useWorkspaceMutations({
   const setBusy = useUiStore(s => s.setBusy);
   const appendLog = useUiStore(s => s.appendLog);
 
-  async function setWorkspaceDefaultDangerousMode(next: boolean) {
-    if (shell.workspace.defaultDangerousMode === next) return;
+  async function setWorkspaceDefaultLaunchPolicy(next: LaunchPolicy) {
     try {
-      const snapshot = await invoke<WorkspaceShellSnapshot>(
-        'set_workspace_default_dangerous_mode',
-        {
-          request: { defaultDangerousMode: next },
-        },
-      );
+      const snapshot = await invoke<WorkspaceShellSnapshot>('set_workspace_default_launch_policy', {
+        request: { defaultLaunchPolicy: next },
+      });
       setShell(snapshot);
-      appendLog(`Default auto-approve set to ${next ? 'on' : 'off'} for this workspace.`);
+      appendLog('Updated workspace launch defaults.');
     } catch (error) {
-      appendLog(`Update workspace default auto-approve failed: ${errorMessage(error)}`);
+      appendLog(`Update workspace launch defaults failed: ${errorMessage(error)}`);
     }
   }
 
@@ -308,21 +304,12 @@ export function useWorkspaceMutations({
     }
   }
 
-  async function toggleSelectedSessionYolo() {
-    // The CLIs read their auto-approve flag at process start, so changing the
-    // setting on a live session means terminate + relaunch with --resume +
-    // the new flag. The adapter contract handles the right flag per CLI
-    // (Cortex `--yolo`, Claude `--dangerously-skip-permissions`, Codex
-    // `--dangerously-bypass-approvals-and-sandbox`). If the session has no
-    // live binding we just update the override and the next launch picks it
-    // up.
-    if (!selectedSession) return;
-    const current = selectedSession.dangerousModeOverride ?? shell.workspace.defaultDangerousMode;
-    const next = !current;
+  async function setSelectedSessionLaunchPolicy(next: LaunchPolicy) {
+    if (!selectedSession || model.launchPolicyLocked) return;
     const binding = useTerminalStore.getState().sessionTerminalBindings[selectedSession.id];
     if (binding) {
       const confirmed = window.confirm(
-        `Restart this session with auto-approve ${next ? 'on' : 'off'}? The current ${agentLabel(selectedSession.agentKind)} process will terminate and resume with the new mode.`,
+        `Restart this ${agentLabel(selectedSession.agentKind)} session with the new launch settings?`,
       );
       if (!confirmed) return;
     }
@@ -330,22 +317,14 @@ export function useWorkspaceMutations({
     setBusy(true);
     try {
       if (binding) await stopSessionForRelaunch(selectedSession);
-      const snapshot = await invoke<WorkspaceShellSnapshot>('set_session_dangerous_mode', {
-        request: { sessionId: selectedSession.id, dangerousModeOverride: next },
+      const snapshot = await invoke<WorkspaceShellSnapshot>('set_session_launch_policy', {
+        request: { sessionId: selectedSession.id, launchPolicyOverride: next },
       });
       setShell(snapshot);
       const updated = snapshot.sessions.find(s => s.id === selectedSession.id);
-      appendLog(`Auto-approve ${next ? 'on' : 'off'} for ${selectedSession.title}.`);
-      if (updated && binding) {
-        // Relaunch through the same path as a tab-click: launchSession rebuilds
-        // the spawn spec from the persisted session, which now sees the updated
-        // override and will include the right dangerous flag.
-        void terminal.launchSession(updated).catch(error => {
-          appendLog(`Restart with new auto-approve failed: ${errorMessage(error)}`);
-        });
-      }
+      if (updated && binding) await terminal.launchSession(updated);
     } catch (error) {
-      appendLog(`Toggle auto-approve failed: ${errorMessage(error)}`);
+      appendLog(`Update session launch settings failed: ${errorMessage(error)}`);
     } finally {
       setBusy(false);
     }
@@ -822,7 +801,7 @@ export function useWorkspaceMutations({
   }
 
   return {
-    setWorkspaceDefaultDangerousMode,
+    setWorkspaceDefaultLaunchPolicy,
     setWorkspaceTheme,
     setWorkspaceKeepAwake,
     setCrtEnabled,
@@ -831,7 +810,7 @@ export function useWorkspaceMutations({
     setWorkspaceDefaultAgentKind,
     setWorkspaceTerminalFontSize,
     setWorkspaceSidebarWidth,
-    toggleSelectedSessionYolo,
+    setSelectedSessionLaunchPolicy,
     addProjectsFromDroppedFolders,
     renameSession,
     resetSessionTitleToAuto,

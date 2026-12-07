@@ -15,7 +15,7 @@ use reverie_core::agents::{
     ensure_claude_transcript_under_cwd,
 };
 use reverie_core::approval::ApprovalDecision;
-use reverie_core::domain::{AgentKind, FocusId, ProjectId, SessionId, ThemeMode};
+use reverie_core::domain::{AgentKind, FocusId, LaunchPolicy, ProjectId, SessionId, ThemeMode};
 use reverie_core::hook_config::{hook_url, write_claude_settings};
 use reverie_core::hook_server::{HookServerControl, HookSource};
 use reverie_core::terminal::{TerminalFrame, TerminalId};
@@ -99,7 +99,7 @@ pub(crate) struct CreateFocusRequest {
     project_id: Option<ProjectId>,
     title: String,
     description: Option<String>,
-    default_dangerous_mode: Option<bool>,
+    default_launch_policy: Option<LaunchPolicy>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -108,7 +108,7 @@ pub(crate) struct CreateSessionRequest {
     focus_id: FocusId,
     title: String,
     agent_kind: AgentKind,
-    dangerous_mode_override: Option<bool>,
+    launch_policy_override: Option<LaunchPolicy>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -128,9 +128,9 @@ pub(crate) struct CaptureCortexSessionRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct SetSessionDangerousModeRequest {
+pub(crate) struct SetSessionLaunchPolicyRequest {
     session_id: SessionId,
-    dangerous_mode_override: Option<bool>,
+    launch_policy_override: Option<LaunchPolicy>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -170,8 +170,8 @@ pub(crate) struct ResolvePermissionRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct SetWorkspaceDefaultDangerousModeRequest {
-    default_dangerous_mode: bool,
+pub(crate) struct SetWorkspaceDefaultLaunchPolicyRequest {
+    default_launch_policy: LaunchPolicy,
 }
 
 #[derive(Debug, Deserialize)]
@@ -562,7 +562,7 @@ pub(crate) fn create_focus(
             request.project_id,
             request.title,
             request.description,
-            request.default_dangerous_mode,
+            request.default_launch_policy,
         )
         .map_err(|err| err.to_string())
 }
@@ -619,7 +619,7 @@ pub(crate) fn create_session(
             request.title,
             request.agent_kind,
             cwd,
-            request.dangerous_mode_override,
+            request.launch_policy_override,
         )
         .map_err(|err| err.to_string())
 }
@@ -969,12 +969,12 @@ pub(crate) fn sweep_orphan_general_sessions(app: &AppHandle, service: &Workspace
 }
 
 #[tauri::command]
-pub(crate) fn set_session_dangerous_mode(
+pub(crate) fn set_session_launch_policy(
     service: State<'_, WorkspaceService>,
-    request: SetSessionDangerousModeRequest,
+    request: SetSessionLaunchPolicyRequest,
 ) -> Result<WorkspaceSnapshot, String> {
     service
-        .set_session_dangerous_mode(request.session_id, request.dangerous_mode_override)
+        .set_session_launch_policy(request.session_id, request.launch_policy_override)
         .map_err(|err| err.to_string())
 }
 
@@ -1130,12 +1130,12 @@ pub(crate) fn reveal_path(app: AppHandle, path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub(crate) fn set_workspace_default_dangerous_mode(
+pub(crate) fn set_workspace_default_launch_policy(
     service: State<'_, WorkspaceService>,
-    request: SetWorkspaceDefaultDangerousModeRequest,
+    request: SetWorkspaceDefaultLaunchPolicyRequest,
 ) -> Result<WorkspaceSnapshot, String> {
     service
-        .set_workspace_default_dangerous_mode(request.default_dangerous_mode)
+        .set_workspace_default_launch_policy(request.default_launch_policy)
         .map_err(|err| err.to_string())
 }
 
@@ -2062,7 +2062,16 @@ fn attach_claude_hooks(
     // no hook integration at all.
     let token = uuid::Uuid::new_v4().to_string();
     let url = hook_url(HookSource::ClaudeCode, control.port, &token);
-    let written = match write_claude_settings(&config_dir, &url) {
+    let inline_settings = spawn_spec
+        .command
+        .args
+        .windows(2)
+        .position(|pair| pair[0] == "--settings" && pair[1].starts_with('{'));
+    let written = match write_claude_settings(
+        &config_dir,
+        &url,
+        inline_settings.map(|index| spawn_spec.command.args[index + 1].as_str()),
+    ) {
         Ok(written) => written,
         Err(err) => {
             eprintln!("[reverie-hooks] failed writing Claude settings.json: {err}");
@@ -2080,6 +2089,9 @@ fn attach_claude_hooks(
     }
     control.register_session(HookSource::ClaudeCode, token, shell_session_id);
 
+    if let Some(index) = inline_settings {
+        spawn_spec.command.args.drain(index..index + 2);
+    }
     // The adapter owns the `--settings` flag; the shell owns the file + token.
     spawn_spec
         .command

@@ -9,7 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::approval::ApprovalCapability;
-use crate::domain::{AgentKind, LaunchMode, NativeSessionRef, Session, SessionId};
+use crate::domain::{
+    AgentKind, LaunchMode, LaunchPolicy, NativeSessionRef, PermissionMode, SandboxMode, Session,
+    SessionId,
+};
 use crate::reentry_context::{ReentryBudget, ReentryContext, ReentryEntry, ReentryRole};
 use crate::terminal::TerminalSpawnSpec;
 
@@ -46,7 +49,7 @@ impl CommandSpec {
 pub struct LaunchContext {
     pub session_id: SessionId,
     pub cwd: PathBuf,
-    pub dangerous_mode: bool,
+    pub launch_policy: LaunchPolicy,
     pub model: Option<String>,
     pub executable_path: Option<PathBuf>,
     /// A native session id Reverie minted for a brand-new launch, to be passed
@@ -121,10 +124,6 @@ pub trait AgentAdapter: Send + Sync {
         ctx: &LaunchContext,
         native: &NativeSessionRef,
     ) -> Result<CommandSpec>;
-
-    fn dangerous_mode_arg(&self) -> Option<&'static str> {
-        None
-    }
 
     /// Whether this adapter can be told to use a Reverie-minted session id for a
     /// brand-new session, so the pairing is injected at spawn instead of guessed
@@ -440,6 +439,25 @@ impl CortexSessionMetadata {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CortexAdapter;
 
+impl CortexAdapter {
+    fn apply_launch_policy(command: &mut CommandSpec, policy: LaunchPolicy) {
+        let mode = match policy.permission.unwrap_or_default() {
+            PermissionMode::Ask => "ask",
+            PermissionMode::Auto => "auto",
+            PermissionMode::Bypass => "bypass",
+        };
+        command
+            .args
+            .extend(["--permission-mode".to_owned(), mode.to_owned()]);
+        if let Some(sandbox) = policy.sandbox.and_then(workspace_sandbox_enabled) {
+            let rung = if sandbox { "workspace" } else { "off" };
+            command
+                .args
+                .extend(["--sandbox".to_owned(), rung.to_owned()]);
+        }
+    }
+}
+
 impl AgentAdapter for CortexAdapter {
     fn kind(&self) -> AgentKind {
         AgentKind::CortexCode
@@ -459,12 +477,25 @@ impl AgentAdapter for CortexAdapter {
         &["cortex", "cortex-code"]
     }
 
+    fn supports_fullscreen_toggle(&self) -> bool {
+        true
+    }
+
+    fn apply_fullscreen_preference(&self, command: &mut CommandSpec, fullscreen: bool) {
+        command.args.push(
+            if fullscreen {
+                "--fullscreen"
+            } else {
+                "--inline"
+            }
+            .to_owned(),
+        );
+    }
+
     fn build_new_command(&self, ctx: &LaunchContext) -> Result<CommandSpec> {
         let mut command = CommandSpec::new(program_or_default(ctx, "cortex"), &ctx.cwd);
 
-        if ctx.dangerous_mode {
-            command.args.push("--yolo".to_owned());
-        }
+        Self::apply_launch_policy(&mut command, ctx.launch_policy);
 
         if let Some(model) = &ctx.model {
             command.args.extend(["--model".to_owned(), model.clone()]);
@@ -493,15 +524,9 @@ impl AgentAdapter for CortexAdapter {
         let mut command = CommandSpec::new(program_or_default(ctx, "cortex"), &ctx.cwd)
             .with_args(["--resume", session_id]);
 
-        if ctx.dangerous_mode {
-            command.args.push("--yolo".to_owned());
-        }
+        Self::apply_launch_policy(&mut command, ctx.launch_policy);
 
         Ok(command)
-    }
-
-    fn dangerous_mode_arg(&self) -> Option<&'static str> {
-        Some("--yolo")
     }
 
     fn discover_native_session(&self, ctx: &DiscoveryContext) -> Result<Option<NativeSessionRef>> {
@@ -522,12 +547,39 @@ impl AgentAdapter for CortexAdapter {
     }
 }
 
+fn workspace_sandbox_enabled(mode: SandboxMode) -> Option<bool> {
+    match mode {
+        SandboxMode::AgentDefault => None,
+        SandboxMode::On => Some(true),
+        SandboxMode::Off => Some(false),
+    }
+}
+
 /// Claude Code adapter command semantics from the public CLI reference, with
 /// local transcript evidence under `~/.claude/projects/{escaped-cwd}/*.jsonl`.
 /// Native session capture still needs a JSONL scanner, but command construction
 /// can already use the documented `--resume <session-id>` path.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ClaudeCodeAdapter;
+
+impl ClaudeCodeAdapter {
+    fn apply_launch_policy(command: &mut CommandSpec, policy: LaunchPolicy) {
+        let mode = match policy.permission.unwrap_or_default() {
+            PermissionMode::Ask => "manual",
+            PermissionMode::Auto => "auto",
+            PermissionMode::Bypass => "bypassPermissions",
+        };
+        command
+            .args
+            .extend(["--permission-mode".to_owned(), mode.to_owned()]);
+        if let Some(enabled) = policy.sandbox.and_then(workspace_sandbox_enabled) {
+            command.args.extend([
+                "--settings".to_owned(),
+                serde_json::json!({"sandbox": {"enabled": enabled}}).to_string(),
+            ]);
+        }
+    }
+}
 
 impl AgentAdapter for ClaudeCodeAdapter {
     fn kind(&self) -> AgentKind {
@@ -579,11 +631,7 @@ impl AgentAdapter for ClaudeCodeAdapter {
                 .extend(["--session-id".to_owned(), new_session_id.clone()]);
         }
 
-        if ctx.dangerous_mode {
-            command
-                .args
-                .push("--dangerously-skip-permissions".to_owned());
-        }
+        Self::apply_launch_policy(&mut command, ctx.launch_policy);
 
         if let Some(model) = &ctx.model {
             command.args.extend(["--model".to_owned(), model.clone()]);
@@ -621,21 +669,13 @@ impl AgentAdapter for ClaudeCodeAdapter {
         let mut command = CommandSpec::new(program_or_default(ctx, "claude"), &ctx.cwd)
             .with_args(["--resume", session_id]);
 
-        if ctx.dangerous_mode {
-            command
-                .args
-                .push("--dangerously-skip-permissions".to_owned());
-        }
+        Self::apply_launch_policy(&mut command, ctx.launch_policy);
 
         if let Some(model) = &ctx.model {
             command.args.extend(["--model".to_owned(), model.clone()]);
         }
 
         Ok(command)
-    }
-
-    fn dangerous_mode_arg(&self) -> Option<&'static str> {
-        Some("--dangerously-skip-permissions")
     }
 
     /// Attach Reverie's per-session hook settings with `--settings <file>`.
@@ -668,6 +708,45 @@ impl AgentAdapter for ClaudeCodeAdapter {
 /// `~/.codex/sessions/YYYY/MM/DD/...`, unlike Cortex's simple `meta.json` layout.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CodexCliAdapter;
+
+impl CodexCliAdapter {
+    fn apply_launch_policy(command: &mut CommandSpec, policy: LaunchPolicy) {
+        let permission = policy.permission.unwrap_or_default();
+        let sandbox = policy.sandbox.and_then(workspace_sandbox_enabled);
+        if permission == PermissionMode::Bypass && sandbox != Some(true) {
+            command
+                .args
+                .push("--dangerously-bypass-approvals-and-sandbox".to_owned());
+            return;
+        }
+        if let Some(enabled) = sandbox {
+            let mode = if enabled {
+                "workspace-write"
+            } else {
+                "danger-full-access"
+            };
+            command
+                .args
+                .extend(["--sandbox".to_owned(), mode.to_owned()]);
+        }
+        let approval = if permission == PermissionMode::Bypass {
+            "never"
+        } else {
+            "on-request"
+        };
+        let reviewer = if permission == PermissionMode::Auto {
+            "auto_review"
+        } else {
+            "user"
+        };
+        command.args.extend([
+            "--ask-for-approval".to_owned(),
+            approval.to_owned(),
+            "-c".to_owned(),
+            format!("approvals_reviewer={reviewer}"),
+        ]);
+    }
+}
 
 impl AgentAdapter for CodexCliAdapter {
     fn kind(&self) -> AgentKind {
@@ -718,11 +797,7 @@ impl AgentAdapter for CodexCliAdapter {
             .args
             .extend(["--cd".to_owned(), ctx.cwd.display().to_string()]);
 
-        if ctx.dangerous_mode {
-            command
-                .args
-                .push("--dangerously-bypass-approvals-and-sandbox".to_owned());
-        }
+        Self::apply_launch_policy(&mut command, ctx.launch_policy);
 
         if let Some(model) = &ctx.model {
             command.args.extend(["--model".to_owned(), model.clone()]);
@@ -775,21 +850,13 @@ impl AgentAdapter for CodexCliAdapter {
             .with_args(["resume", session_id, "--cd"])
             .with_arg(ctx.cwd.display().to_string());
 
-        if ctx.dangerous_mode {
-            command
-                .args
-                .push("--dangerously-bypass-approvals-and-sandbox".to_owned());
-        }
+        Self::apply_launch_policy(&mut command, ctx.launch_policy);
 
         if let Some(model) = &ctx.model {
             command.args.extend(["--model".to_owned(), model.clone()]);
         }
 
         Ok(command)
-    }
-
-    fn dangerous_mode_arg(&self) -> Option<&'static str> {
-        Some("--dangerously-bypass-approvals-and-sandbox")
     }
 
     /// Codex identity is captured only from the launch's token-bound
@@ -831,7 +898,7 @@ pub(crate) fn session_should_resume(session: &Session) -> bool {
 /// path and ignored on resume.
 pub fn build_spawn_spec(
     session: &Session,
-    workspace_default_dangerous_mode: bool,
+    inherited_policy: LaunchPolicy,
     cols: u16,
     rows: u16,
     executable_path: PathBuf,
@@ -854,9 +921,10 @@ pub fn build_spawn_spec(
     let context = LaunchContext {
         session_id: session.id,
         cwd: session.cwd.clone(),
-        dangerous_mode: session
-            .dangerous_mode_override
-            .unwrap_or(workspace_default_dangerous_mode),
+        launch_policy: session
+            .launch_policy_override
+            .unwrap_or_default()
+            .inherit(inherited_policy),
         model: None,
         executable_path: Some(executable_path),
         new_session_id: if should_resume { None } else { new_session_id },
@@ -1398,18 +1466,25 @@ mod tests {
     use super::*;
     use uuid::Uuid;
 
+    fn with_permission(permission: PermissionMode) -> LaunchPolicy {
+        LaunchPolicy {
+            permission: Some(permission),
+            sandbox: None,
+        }
+    }
+
     /// No sibling has claimed a native id in these scanner tests.
     fn claimed() -> BTreeSet<String> {
         BTreeSet::new()
     }
 
     #[test]
-    fn cortex_new_command_applies_yolo_and_model() {
+    fn cortex_new_command_applies_bypass_and_model() {
         let adapter = CortexAdapter;
         let ctx = LaunchContext {
             session_id: Uuid::new_v4(),
             cwd: PathBuf::from("/tmp/reverie"),
-            dangerous_mode: true,
+            launch_policy: with_permission(PermissionMode::Bypass),
             model: Some("gpt-test".to_owned()),
             executable_path: Some(PathBuf::from("/bin/cortex")),
             new_session_id: None,
@@ -1418,8 +1493,21 @@ mod tests {
         let command = adapter.build_new_command(&ctx).unwrap();
 
         assert_eq!(command.program, PathBuf::from("/bin/cortex"));
-        assert_eq!(command.args, vec!["--yolo", "--model", "gpt-test"]);
+        assert_eq!(
+            command.args,
+            vec!["--permission-mode", "bypass", "--model", "gpt-test"]
+        );
         assert_eq!(command.cwd, PathBuf::from("/tmp/reverie"));
+
+        let standard_context = LaunchContext {
+            launch_policy: LaunchPolicy::default(),
+            ..ctx
+        };
+        let command = adapter.build_new_command(&standard_context).unwrap();
+        assert_eq!(
+            command.args,
+            vec!["--permission-mode", "ask", "--model", "gpt-test"]
+        );
     }
 
     #[test]
@@ -1428,7 +1516,7 @@ mod tests {
         let ctx = LaunchContext {
             session_id: Uuid::new_v4(),
             cwd: PathBuf::from("/tmp/reverie"),
-            dangerous_mode: false,
+            launch_policy: LaunchPolicy::default(),
             model: None,
             executable_path: None,
             new_session_id: None,
@@ -1438,7 +1526,98 @@ mod tests {
         let command = adapter.build_resume_command(&ctx, &native).unwrap();
 
         assert_eq!(command.program, PathBuf::from("cortex"));
-        assert_eq!(command.args, vec!["--resume", "session-123"]);
+        assert_eq!(
+            command.args,
+            vec!["--resume", "session-123", "--permission-mode", "ask"]
+        );
+
+        let bypass_context = LaunchContext {
+            launch_policy: with_permission(PermissionMode::Bypass),
+            ..ctx
+        };
+        let command = adapter
+            .build_resume_command(&bypass_context, &native)
+            .unwrap();
+        assert_eq!(
+            command.args,
+            vec!["--resume", "session-123", "--permission-mode", "bypass"]
+        );
+    }
+
+    #[test]
+    fn auto_review_and_sandbox_are_applied_on_new_and_resumed_sessions() {
+        let ctx = LaunchContext {
+            session_id: Uuid::new_v4(),
+            cwd: PathBuf::from("/tmp/reverie"),
+            launch_policy: LaunchPolicy {
+                permission: Some(PermissionMode::Auto),
+                sandbox: Some(SandboxMode::Off),
+            },
+            model: None,
+            executable_path: None,
+            new_session_id: None,
+        };
+        for (adapter, native, flags) in [
+            (
+                &CortexAdapter as &dyn AgentAdapter,
+                NativeSessionRef::cortex("native", None),
+                &["--permission-mode", "auto", "--sandbox", "off"][..],
+            ),
+            (
+                &ClaudeCodeAdapter as &dyn AgentAdapter,
+                NativeSessionRef::claude("native", None),
+                &[
+                    "--permission-mode",
+                    "auto",
+                    "--settings",
+                    r#"{"sandbox":{"enabled":false}}"#,
+                ][..],
+            ),
+            (
+                &CodexCliAdapter as &dyn AgentAdapter,
+                NativeSessionRef::codex("native", None),
+                &[
+                    "--sandbox",
+                    "danger-full-access",
+                    "--ask-for-approval",
+                    "on-request",
+                    "-c",
+                    "approvals_reviewer=auto_review",
+                ][..],
+            ),
+        ] {
+            let fresh = adapter.build_new_command(&ctx).unwrap();
+            let resumed = adapter.build_resume_command(&ctx, &native).unwrap();
+            assert_eq!(&fresh.args[fresh.args.len() - flags.len()..], flags);
+            assert_eq!(&resumed.args[resumed.args.len() - flags.len()..], flags);
+        }
+    }
+
+    #[test]
+    fn codex_bypass_can_keep_the_workspace_sandbox_enabled() {
+        let ctx = LaunchContext {
+            session_id: Uuid::new_v4(),
+            cwd: PathBuf::from("/tmp/reverie"),
+            launch_policy: LaunchPolicy {
+                permission: Some(PermissionMode::Bypass),
+                sandbox: Some(SandboxMode::On),
+            },
+            model: None,
+            executable_path: None,
+            new_session_id: None,
+        };
+        let command = CodexCliAdapter.build_new_command(&ctx).unwrap();
+        assert_eq!(
+            &command.args[2..],
+            [
+                "--sandbox",
+                "workspace-write",
+                "--ask-for-approval",
+                "never",
+                "-c",
+                "approvals_reviewer=user"
+            ]
+        );
     }
 
     #[test]
@@ -1447,7 +1626,7 @@ mod tests {
         let ctx = LaunchContext {
             session_id: Uuid::new_v4(),
             cwd: PathBuf::from("/tmp/reverie"),
-            dangerous_mode: true,
+            launch_policy: with_permission(PermissionMode::Bypass),
             model: Some("sonnet".to_owned()),
             executable_path: Some(PathBuf::from("/bin/claude")),
             new_session_id: None,
@@ -1457,7 +1636,12 @@ mod tests {
         assert_eq!(new_command.program, PathBuf::from("/bin/claude"));
         assert_eq!(
             new_command.args,
-            vec!["--dangerously-skip-permissions", "--model", "sonnet"]
+            vec![
+                "--permission-mode",
+                "bypassPermissions",
+                "--model",
+                "sonnet"
+            ]
         );
 
         let native = NativeSessionRef {
@@ -1476,7 +1660,8 @@ mod tests {
             vec![
                 "--resume",
                 "37c6ba0c-e8a8-4cd3-8129-aa8ac289a9ca",
-                "--dangerously-skip-permissions",
+                "--permission-mode",
+                "bypassPermissions",
                 "--model",
                 "sonnet"
             ]
@@ -1489,7 +1674,7 @@ mod tests {
         let ctx = LaunchContext {
             session_id: Uuid::new_v4(),
             cwd: PathBuf::from("/tmp/reverie"),
-            dangerous_mode: true,
+            launch_policy: with_permission(PermissionMode::Bypass),
             model: Some("sonnet".to_owned()),
             executable_path: Some(PathBuf::from("/bin/claude")),
             new_session_id: Some("11111111-2222-4333-8444-555555555555".to_owned()),
@@ -1503,7 +1688,8 @@ mod tests {
             vec![
                 "--session-id",
                 "11111111-2222-4333-8444-555555555555",
-                "--dangerously-skip-permissions",
+                "--permission-mode",
+                "bypassPermissions",
                 "--model",
                 "sonnet",
             ]
@@ -1521,7 +1707,7 @@ mod tests {
         let ctx = LaunchContext {
             session_id: Uuid::new_v4(),
             cwd: PathBuf::from("/tmp/reverie"),
-            dangerous_mode: false,
+            launch_policy: LaunchPolicy::default(),
             model: None,
             executable_path: Some(PathBuf::from("/bin/codex")),
             new_session_id: Some("should-be-ignored".to_owned()),
@@ -1586,7 +1772,7 @@ mod tests {
         let ctx = LaunchContext {
             session_id: Uuid::new_v4(),
             cwd: PathBuf::from("/tmp/reverie"),
-            dangerous_mode: false,
+            launch_policy: LaunchPolicy::default(),
             model: None,
             executable_path: Some(PathBuf::from("/bin/codex")),
             new_session_id: None,
@@ -1602,24 +1788,38 @@ mod tests {
             assert_eq!(resume.args[0], "resume");
             assert_eq!(
                 &resume.args[resume.args.len() - 2..],
-                &["-c".to_owned(), format!("tui.fullscreen_transcript={fullscreen}")]
+                &[
+                    "-c".to_owned(),
+                    format!("tui.fullscreen_transcript={fullscreen}")
+                ]
             );
         }
 
         // Claude: an env var either way, so Claude's own saved setting never wins.
         let mut claude = ClaudeCodeAdapter.build_new_command(&ctx).unwrap();
         ClaudeCodeAdapter.apply_fullscreen_preference(&mut claude, true);
-        assert_eq!(claude.env.get("CLAUDE_CODE_NO_FLICKER").map(String::as_str), Some("1"));
+        assert_eq!(
+            claude.env.get("CLAUDE_CODE_NO_FLICKER").map(String::as_str),
+            Some("1")
+        );
         let mut claude = ClaudeCodeAdapter.build_new_command(&ctx).unwrap();
         ClaudeCodeAdapter.apply_fullscreen_preference(&mut claude, false);
         assert_eq!(
-            claude.env.get("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN").map(String::as_str),
+            claude
+                .env
+                .get("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN")
+                .map(String::as_str),
             Some("1")
         );
 
         assert!(ClaudeCodeAdapter.supports_fullscreen_toggle());
         assert!(CodexCliAdapter.supports_fullscreen_toggle());
-        assert!(!CortexAdapter.supports_fullscreen_toggle());
+        assert!(CortexAdapter.supports_fullscreen_toggle());
+        for (fullscreen, flag) in [(true, "--fullscreen"), (false, "--inline")] {
+            let mut cortex = CortexAdapter.build_new_command(&ctx).unwrap();
+            CortexAdapter.apply_fullscreen_preference(&mut cortex, fullscreen);
+            assert_eq!(cortex.args.last().map(String::as_str), Some(flag));
+        }
     }
 
     #[test]
@@ -1636,7 +1836,7 @@ mod tests {
         let ctx = LaunchContext {
             session_id: Uuid::new_v4(),
             cwd: PathBuf::from("/tmp/reverie"),
-            dangerous_mode: false,
+            launch_policy: LaunchPolicy::default(),
             model: None,
             executable_path: Some(PathBuf::from("/bin/codex")),
             new_session_id: None,
@@ -1663,7 +1863,7 @@ mod tests {
         let ctx = LaunchContext {
             session_id: Uuid::new_v4(),
             cwd: PathBuf::from("/tmp/reverie"),
-            dangerous_mode: false,
+            launch_policy: LaunchPolicy::default(),
             model: None,
             executable_path: Some(PathBuf::from("/bin/codex")),
             new_session_id: None,
@@ -1675,7 +1875,16 @@ mod tests {
             .expect("root refs remain resumable");
         assert_eq!(
             command.args,
-            vec!["resume", "root-native", "--cd", "/tmp/reverie"]
+            vec![
+                "resume",
+                "root-native",
+                "--cd",
+                "/tmp/reverie",
+                "--ask-for-approval",
+                "on-request",
+                "-c",
+                "approvals_reviewer=user"
+            ]
         );
     }
 

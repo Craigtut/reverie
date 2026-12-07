@@ -2003,7 +2003,7 @@ export function useTerminalSession(params: {
       title: preview ? `Ask: ${preview}` : 'Ask an agent',
       agentKind,
       cwd,
-      dangerousModeOverride: false,
+      launchPolicyOverride: null,
     };
     try {
       const snapshot = await createSession(request);

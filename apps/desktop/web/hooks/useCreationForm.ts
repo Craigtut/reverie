@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 
 import { invoke } from '../services/runtime';
 import {
@@ -14,6 +14,7 @@ import type {
   CreateProjectRequest,
   CreateSessionRecordRequest,
   CreationMode,
+  LaunchPolicy,
   DispatchLaunchPayload,
   ProjectFolderSelection,
   ShellFocus,
@@ -30,13 +31,6 @@ interface CreationFormOptions {
   terminal: TerminalSession;
 }
 
-// The dangerous (auto-approve) mode a brand-new session in `focus` inherits when
-// it carries no override of its own: the topic default, else the workspace
-// default.
-function inheritedDangerousMode(focus: ShellFocus | null, shell: WorkspaceShellSnapshot): boolean {
-  return focus?.defaultDangerousMode ?? shell.workspace.defaultDangerousMode;
-}
-
 // Owns the new-project / new-topic / new-session form state and the actions that
 // open the composer and submit it. Creating a topic now starts its first session
 // in the same step: the user picks an agent and we create the focus, create a
@@ -51,21 +45,11 @@ export function useCreationForm({ model, terminal }: CreationFormOptions) {
   // reopens.
   const [projectDropError, setProjectDropError] = useState<string | null>(null);
   const [newFocusTitle, setNewFocusTitle] = useState('');
-  // Topic-wide auto-approve, seeded from the workspace default and persisted onto
-  // the focus so every session in the topic inherits it.
-  const [newFocusDangerousMode, setNewFocusDangerousMode] = useState(
-    model.shell.workspace.defaultDangerousMode,
-  );
+  const [newFocusLaunchPolicy, setNewFocusLaunchPolicy] = useState<LaunchPolicy>({});
   const [newSessionAgentKind, setNewSessionAgentKind] = useState<AgentKind>(
     model.shell.workspace.defaultAgentKind,
   );
-  // The per-session auto-approve shown in the session composer's Options. Seeded
-  // to the inherited default, so leaving it untouched inherits and changing it
-  // sends an explicit override. (Re-seeded from the selected topic on every
-  // composer open; this initial value covers the first render before then.)
-  const [newSessionDangerousMode, setNewSessionDangerousMode] = useState(
-    model.shell.workspace.defaultDangerousMode,
-  );
+  const [newSessionLaunchPolicy, setNewSessionLaunchPolicy] = useState<LaunchPolicy>({});
 
   const setShell = useShellStore(s => s.setShell);
   const selectedProjectId = useNavigationStore(s => s.selectedProjectId);
@@ -79,14 +63,6 @@ export function useCreationForm({ model, terminal }: CreationFormOptions) {
 
   const { shell, selectedProject, selectedFocus } = model;
 
-  // Re-seed the topic auto-approve from the workspace default whenever it moves
-  // (a Settings change or reload). The composer toggle stays a per-topic tweak
-  // after this seed.
-  const workspaceDefaultDangerous = shell.workspace.defaultDangerousMode;
-  useEffect(() => {
-    setNewFocusDangerousMode(workspaceDefaultDangerous);
-  }, [workspaceDefaultDangerous]);
-
   function openCreation(mode: NonNullable<CreationMode>, projectId = selectedProjectId) {
     setCreationMode(mode);
     setSurfaceMode('terminal');
@@ -98,11 +74,11 @@ export function useCreationForm({ model, terminal }: CreationFormOptions) {
     if (mode === 'focus') {
       setSelectedProjectId(projectId);
       setNewFocusTitle('');
-      setNewFocusDangerousMode(shell.workspace.defaultDangerousMode);
+      setNewFocusLaunchPolicy({});
       setNewSessionAgentKind(shell.workspace.defaultAgentKind);
     }
     if (mode === 'session') {
-      setNewSessionDangerousMode(inheritedDangerousMode(selectedFocus, shell));
+      setNewSessionLaunchPolicy({});
       setNewSessionAgentKind(shell.workspace.defaultAgentKind);
     }
   }
@@ -116,8 +92,7 @@ export function useCreationForm({ model, terminal }: CreationFormOptions) {
     setSelectedSessionId(null);
     setCreationMode('session');
     setSurfaceMode('terminal');
-    const focus = shell.focuses.find(item => item.id === focusId) ?? null;
-    setNewSessionDangerousMode(inheritedDangerousMode(focus, shell));
+    setNewSessionLaunchPolicy({});
     setNewSessionAgentKind(shell.workspace.defaultAgentKind);
   }
 
@@ -203,7 +178,7 @@ export function useCreationForm({ model, terminal }: CreationFormOptions) {
       setNewProjectName('');
       setNewProjectPath('');
       setNewFocusTitle('');
-      setNewFocusDangerousMode(snapshot.workspace.defaultDangerousMode);
+      setNewFocusLaunchPolicy({});
       setNewSessionAgentKind(snapshot.workspace.defaultAgentKind);
       if (reconnected) {
         const topicCount = snapshot.focuses.filter(
@@ -232,14 +207,14 @@ export function useCreationForm({ model, terminal }: CreationFormOptions) {
   }
 
   // Create a session in `focus` with `agentKind` and open it. The title defaults
-  // to the CLI name (no manual naming); auto-approve inherits the topic default
-  // unless the Options toggle was changed to differ from it. Returns the updated
+  // to the CLI name (no manual naming); launch choices inherit the topic default
+  // unless explicitly overridden. Returns the updated
   // snapshot so chained callers can keep working from fresh state.
   async function startSessionInFocus(
     focus: ShellFocus,
     agentKind: AgentKind,
     shellSnapshot: WorkspaceShellSnapshot,
-    dangerousModeOverride: boolean | null,
+    launchPolicyOverride: LaunchPolicy | null,
     options: { initialPrompt?: string; title?: string } = {},
   ) {
     // No manual naming: default the title to the chosen CLI's display name. It
@@ -255,7 +230,7 @@ export function useCreationForm({ model, terminal }: CreationFormOptions) {
       title,
       agentKind,
       cwd,
-      dangerousModeOverride,
+      launchPolicyOverride,
     };
     const before = new Set(shellSnapshot.sessions.map(session => session.id));
     const snapshot = await invoke<WorkspaceShellSnapshot>('create_session', { request });
@@ -271,7 +246,7 @@ export function useCreationForm({ model, terminal }: CreationFormOptions) {
     if (created) terminal.autostartSession(created, { initialPrompt: options.initialPrompt });
   }
 
-  // Topic composer: create the focus (carrying its topic-wide auto-approve) and
+  // Topic composer: create the focus (carrying its topic-wide launch defaults) and
   // immediately start its first session with the chosen agent. The first session
   // inherits the topic default, so it carries no per-session override.
   async function createTopicAndStartSession(agentKind: AgentKind) {
@@ -287,7 +262,7 @@ export function useCreationForm({ model, terminal }: CreationFormOptions) {
         description: targetProject
           ? `Topic under ${targetProject.name}.`
           : 'Unprojected topic that can become project-backed later.',
-        defaultDangerousMode: newFocusDangerousMode,
+        defaultLaunchPolicy: newFocusLaunchPolicy,
       };
       const before = new Set(shell.focuses.map(focus => focus.id));
       const snapshot = await invoke<WorkspaceShellSnapshot>('create_focus', { request });
@@ -312,16 +287,12 @@ export function useCreationForm({ model, terminal }: CreationFormOptions) {
   }
 
   // Session composer (existing topic): create + open a session with the chosen
-  // agent, sending an explicit override only when the Options toggle differs from
-  // what the topic would otherwise inherit.
+  // agent, with the launch overrides chosen in Options.
   async function createSessionWithAgent(agentKind: AgentKind) {
     if (!canUseAppServices || !selectedFocus) return;
     setBusy(true);
     try {
-      const inherited = inheritedDangerousMode(selectedFocus, shell);
-      const dangerousModeOverride =
-        newSessionDangerousMode === inherited ? null : newSessionDangerousMode;
-      await startSessionInFocus(selectedFocus, agentKind, shell, dangerousModeOverride);
+      await startSessionInFocus(selectedFocus, agentKind, shell, newSessionLaunchPolicy);
     } catch (error) {
       appendLog(`Create session failed: ${errorMessage(error)}`);
       throw error;
@@ -357,7 +328,7 @@ export function useCreationForm({ model, terminal }: CreationFormOptions) {
           projectId: routing.projectId,
           title: routing.newTopicTitle?.trim() || routing.sessionTitle || 'New topic',
           description: 'Created by dispatch.',
-          defaultDangerousMode: null,
+          defaultLaunchPolicy: null,
         };
         const before = new Set(snapshot.focuses.map(item => item.id));
         snapshot = await invoke<WorkspaceShellSnapshot>('create_focus', { request });
@@ -398,12 +369,12 @@ export function useCreationForm({ model, terminal }: CreationFormOptions) {
     projectDropError,
     newFocusTitle,
     setNewFocusTitle,
-    newFocusDangerousMode,
-    setNewFocusDangerousMode,
+    newFocusLaunchPolicy,
+    setNewFocusLaunchPolicy,
     newSessionAgentKind,
     setNewSessionAgentKind,
-    newSessionDangerousMode,
-    setNewSessionDangerousMode,
+    newSessionLaunchPolicy,
+    setNewSessionLaunchPolicy,
     openCreation,
     createSessionInFocus,
     chooseProjectFolder,

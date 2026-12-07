@@ -35,7 +35,7 @@ function makeSession(overrides: Partial<ShellSession> = {}): ShellSession {
     cwd: '/Users/user/Code/reverie',
     nativeSessionRef: null,
     launchMode: 'new',
-    dangerousModeOverride: null,
+    launchPolicyOverride: null,
     status: 'not_started',
     ...overrides,
   };

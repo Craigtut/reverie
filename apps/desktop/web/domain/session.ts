@@ -17,7 +17,7 @@ export function fallbackShellSnapshot(): WorkspaceShellSnapshot {
       id: 'fallback-workspace',
       name: 'Local workspace',
       generalLabel: 'General',
-      defaultDangerousMode: false,
+      defaultLaunchPolicy: {},
       theme: 'dark',
       defaultAgentKind: 'claude_code',
       terminalFontSize: 14,
@@ -241,25 +241,4 @@ export function launchButtonLabel(session: ShellSession) {
 // only flags the genuine dead end.
 export function sessionCanRestore(session: ShellSession): boolean {
   return !(session.status === 'exited' && !session.nativeSessionRef);
-}
-
-// Resolve a session's effective dangerous (auto-approve) mode. Precedence:
-// the session's own override, then its topic (focus) default, then the
-// workspace default. Mirrors Session::effective_dangerous_mode in the Rust core.
-export function effectiveSessionDangerousMode(
-  session: ShellSession | null,
-  focusDefault: boolean | null | undefined,
-  workspaceDefault: boolean,
-): boolean {
-  return session?.dangerousModeOverride ?? focusDefault ?? workspaceDefault;
-}
-
-export function dangerousLabel(
-  session: ShellSession | null,
-  focusDefault: boolean | null | undefined,
-  workspaceDefault: boolean,
-) {
-  return effectiveSessionDangerousMode(session, focusDefault, workspaceDefault)
-    ? 'Explicitly enabled'
-    : 'Off';
 }

@@ -4,6 +4,7 @@ import type { RenderMetrics } from './domain';
 import type { TerminalFrame } from './terminalTypes';
 
 type HarnessScenario =
+  | 'launch-settings'
   | 'empty-onboarding'
   | 'partial-cli'
   | 'no-cli'
@@ -47,6 +48,9 @@ async function runHarnessSmokeScenario(scenario: HarnessScenario) {
   await waitFor(() => Boolean(queryByTestId('reverie-app-shell')), 'Reverie app shell mounted');
 
   switch (scenario) {
+    case 'launch-settings':
+      await runLaunchSettingsScenario();
+      break;
     case 'empty-onboarding':
       await runEmptyOnboardingScenario();
       break;
@@ -135,6 +139,82 @@ async function runTerminalRenderPerformanceScenario() {
   }
 
   await runTerminalControllerWebGlPerformanceScenario();
+}
+
+async function runLaunchSettingsScenario() {
+  await expectTestId('onboarding-panel', 'empty workspace shows onboarding');
+  const onboardingPermission =
+    '[data-testid="onboarding-safety-step"] select[aria-label="Permissions"]';
+  const onboardingSandbox = '[data-testid="onboarding-safety-step"] select[aria-label="Sandbox"]';
+  changeLaunchSelect(onboardingPermission, 'auto');
+  await waitFor(
+    () => requireSelector<HTMLSelectElement>(onboardingPermission).value === 'auto',
+    'onboarding saves automatic review as the workspace permission default',
+  );
+  changeLaunchSelect(onboardingSandbox, 'on');
+  await waitFor(
+    () => requireSelector<HTMLSelectElement>(onboardingSandbox).value === 'on',
+    'onboarding saves the sandbox separately',
+  );
+
+  await clickTestId('empty-settings-button');
+  await expectTestId('settings-surface', 'opens settings for the fullscreen check');
+  requireSelector<HTMLElement>('#settings-tab-agents').click();
+  const fullscreen = 'agent-cli-subsetting-cortex_code-fullscreen';
+  await expectTestId(fullscreen, 'Cortex exposes a fullscreen setting');
+  await clickTestId(fullscreen);
+  await waitFor(
+    () => requireTestId(fullscreen).getAttribute('aria-checked') === 'true',
+    'Cortex fullscreen can be enabled',
+  );
+
+  await clickTestId('home-nav-button');
+  await expectTestId('onboarding-panel', 'returns to onboarding');
+
+  await clickTestId('empty-create-project-button');
+  await expectComposerMode('project');
+  await clickTestId('choose-project-folder-button');
+  await clickTestId('submit-project-button');
+  await expectComposerMode('focus');
+  const topicPermission = '[data-testid="creation-composer"] select[aria-label="Permissions"]';
+  const topicSandbox = '[data-testid="creation-composer"] select[aria-label="Sandbox"]';
+  expectLaunchSelectLabel(topicPermission, 'Inherit (Auto)');
+  expectLaunchSelectLabel(topicSandbox, 'Inherit (On)');
+  changeLaunchSelect(topicPermission, 'ask');
+  fillInput('focus-title-input', 'Launch settings');
+  await clickCliChoice('cortex_code');
+  await expectTestId('terminal-body', 'the first session opens');
+  const originalTerminal = await waitForTerminalId('the Cortex session starts');
+  await clickTestId('session-launch-settings');
+  expectLaunchSelectLabel(
+    '[data-testid="terminal-controls"] select[aria-label="Permissions"]',
+    'Inherit (Ask)',
+  );
+  expectLaunchSelectLabel(
+    '[data-testid="terminal-controls"] select[aria-label="Sandbox"]',
+    'Inherit (On)',
+  );
+  assertions.push('topic permissions and workspace sandbox reach the new session independently');
+
+  const sessionPermission = '[data-testid="terminal-controls"] select[aria-label="Permissions"]';
+  const sessionSandbox = '[data-testid="terminal-controls"] select[aria-label="Sandbox"]';
+  changeLaunchSelect(sessionPermission, 'auto');
+  changeLaunchSelect(sessionSandbox, 'off');
+  const confirm = window.confirm;
+  window.confirm = () => true;
+  try {
+    requireSelector<HTMLButtonElement>('[data-testid="terminal-controls"] details button').click();
+    await waitFor(() => {
+      const current = requireTestId('terminal-body').getAttribute('data-terminal-id');
+      return Boolean(current && current !== originalTerminal);
+    }, 'applying the session overrides restarts the terminal');
+  } finally {
+    window.confirm = confirm;
+  }
+  await clickTestId('session-launch-settings');
+  expectLaunchSelectLabel(sessionPermission, 'Auto');
+  expectLaunchSelectLabel(sessionSandbox, 'Off');
+  assertions.push('permission and sandbox overrides are saved together');
 }
 
 async function runEmptyOnboardingScenario() {
@@ -1429,6 +1509,19 @@ function requireTestId<T extends Element = HTMLElement>(testId: string): T {
   const element = queryByTestId<T>(testId);
   if (!element) throw new Error(`Missing [data-testid=${testId}]`);
   return element;
+}
+
+function changeLaunchSelect(selector: string, value: string) {
+  const select = requireSelector<HTMLSelectElement>(selector);
+  select.value = value;
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+function expectLaunchSelectLabel(selector: string, label: string) {
+  const option = requireSelector<HTMLSelectElement>(selector).selectedOptions[0];
+  if (option?.textContent !== label) {
+    throw new Error(`Expected launch choice "${label}", got "${option?.textContent}"`);
+  }
 }
 
 function requireSelector<T extends Element = HTMLElement>(selector: string): T {

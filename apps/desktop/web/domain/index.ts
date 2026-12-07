@@ -7,6 +7,7 @@ export * from './types';
 export * from './format';
 export * from './archive';
 export * from './session';
+export * from './launchPolicy';
 export * from './navState';
 export * from './activity';
 export * from './palette';

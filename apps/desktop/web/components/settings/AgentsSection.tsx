@@ -52,9 +52,7 @@ export function AgentsSection({
   onRetryInstall: (kind: AgentKind) => void;
 }) {
   // Per-CLI subsettings, rendered under each detected + enabled CLI's row. Keyed
-  // by AgentKind so each CLI owns its own toggles; today Claude Code and Codex
-  // each have one (their fullscreen renderer). Add a CLI's controls by giving it
-  // entries here.
+  // by AgentKind so each CLI owns its own toggles.
   const fullscreenSetting = (kind: AgentKind, name: string): CliSubSetting => ({
     id: `${kind}-fullscreen`,
     label: 'Fullscreen rendering',
@@ -65,6 +63,7 @@ export function AgentsSection({
   const subSettingsByKind: Partial<Record<AgentKind, CliSubSetting[]>> = {
     claude_code: [fullscreenSetting('claude_code', 'Claude')],
     codex_cli: [fullscreenSetting('codex_cli', 'Codex')],
+    cortex_code: [fullscreenSetting('cortex_code', 'Cortex')],
   };
   return (
     <section className={sectionClass} aria-labelledby="settings-agents-label">

@@ -21,9 +21,9 @@ use crate::agents::{
 use crate::bookmark::{BookmarkProvider, NoopBookmarkProvider};
 use crate::codex_rollout::find_codex_rollout_by_native_id;
 use crate::domain::{
-    AgentKind, Focus, FocusId, LaunchMode, NativeSessionRef, Project, ProjectId, ReentrySummary,
-    Session, SessionId, SessionStateTimeline, SessionStatus, ThemeMode, Workspace, WorkspaceId,
-    WorkspaceSnapshot,
+    AgentKind, Focus, FocusId, LaunchMode, LaunchPolicy, NativeSessionRef, Project, ProjectId,
+    ReentrySummary, Session, SessionId, SessionStateTimeline, SessionStatus, ThemeMode, Workspace,
+    WorkspaceId, WorkspaceSnapshot,
 };
 use crate::repository::WorkspaceRepository;
 use crate::terminal::TerminalSpawnSpec;
@@ -117,7 +117,7 @@ impl WorkspaceService {
             id: seed_workspace_id(),
             name: "Local workspace".to_owned(),
             general_label: "General".to_owned(),
-            default_dangerous_mode: false,
+            default_launch_policy: LaunchPolicy::default(),
             disabled_agent_kinds: Vec::new(),
             theme: ThemeMode::Dark,
             // First entry in the agent priority order (Claude Code, then Codex,
@@ -383,7 +383,7 @@ impl WorkspaceService {
         project_id: Option<ProjectId>,
         title: String,
         description: Option<String>,
-        default_dangerous_mode: Option<bool>,
+        default_launch_policy: Option<LaunchPolicy>,
     ) -> Result<WorkspaceSnapshot> {
         let title = required_text(title, "focus title")?;
         let snapshot = self.repo.load_snapshot()?;
@@ -411,7 +411,7 @@ impl WorkspaceService {
             description: description.and_then(optional_text),
             sort_order,
             archived: false,
-            default_dangerous_mode,
+            default_launch_policy,
         };
         self.repo.upsert_focus(&focus)?;
         self.snapshot()
@@ -423,7 +423,7 @@ impl WorkspaceService {
         title: String,
         agent_kind: AgentKind,
         cwd: PathBuf,
-        dangerous_mode_override: Option<bool>,
+        launch_policy_override: Option<LaunchPolicy>,
     ) -> Result<WorkspaceSnapshot> {
         let title = required_text(title, "session title")?;
         if cwd.as_os_str().is_empty() {
@@ -446,7 +446,7 @@ impl WorkspaceService {
             .max()
             .map_or(0, |current| current + 10);
         let mut session = Session::new(focus_id, title, agent_kind, cwd);
-        session.dangerous_mode_override = dangerous_mode_override;
+        session.launch_policy_override = launch_policy_override;
         session.sort_order = sort_order;
         self.repo.upsert_session(&session)?;
         self.snapshot()
@@ -465,13 +465,13 @@ impl WorkspaceService {
         })
     }
 
-    pub fn set_session_dangerous_mode(
+    pub fn set_session_launch_policy(
         &self,
         session_id: SessionId,
-        dangerous_mode_override: Option<bool>,
+        launch_policy_override: Option<LaunchPolicy>,
     ) -> Result<WorkspaceSnapshot> {
         self.update_session(session_id, |session| {
-            session.dangerous_mode_override = dangerous_mode_override;
+            session.launch_policy_override = launch_policy_override;
         })
     }
 
@@ -506,12 +506,12 @@ impl WorkspaceService {
         })
     }
 
-    pub fn set_workspace_default_dangerous_mode(
+    pub fn set_workspace_default_launch_policy(
         &self,
-        default_dangerous_mode: bool,
+        default_launch_policy: LaunchPolicy,
     ) -> Result<WorkspaceSnapshot> {
         let mut workspace = self.repo.load_snapshot()?.workspace;
-        workspace.default_dangerous_mode = default_dangerous_mode;
+        workspace.default_launch_policy = default_launch_policy;
         self.repo.save_workspace(&workspace)?;
         self.snapshot()
     }
@@ -1321,8 +1321,9 @@ impl WorkspaceService {
             .focuses
             .iter()
             .find(|f| f.id == session.focus_id)
-            .and_then(|f| f.default_dangerous_mode)
-            .unwrap_or(snapshot.workspace.default_dangerous_mode);
+            .and_then(|f| f.default_launch_policy)
+            .unwrap_or_default()
+            .inherit(snapshot.workspace.default_launch_policy);
         let agent_kind = session.agent_kind;
         let folder_name = session
             .cwd
@@ -1729,20 +1730,25 @@ mod tests {
     }
 
     #[test]
-    fn set_workspace_default_dangerous_mode_persists_and_round_trips() {
+    fn set_workspace_default_launch_policy_persists_and_round_trips() {
+        use crate::domain::{PermissionMode, SandboxMode};
+
         let (_repo, service) = service();
-        // Fresh workspaces default the single auto-approve default to off.
-        assert!(!service.snapshot().unwrap().workspace.default_dangerous_mode);
+        assert_eq!(
+            service.snapshot().unwrap().workspace.default_launch_policy,
+            LaunchPolicy::default()
+        );
 
-        // Turning it on persists and a fresh load sees it.
-        let snapshot = service.set_workspace_default_dangerous_mode(true).unwrap();
-        assert!(snapshot.workspace.default_dangerous_mode);
-        assert!(service.snapshot().unwrap().workspace.default_dangerous_mode);
-
-        // Turning it back off round-trips too.
-        let snapshot = service.set_workspace_default_dangerous_mode(false).unwrap();
-        assert!(!snapshot.workspace.default_dangerous_mode);
-        assert!(!service.snapshot().unwrap().workspace.default_dangerous_mode);
+        let policy = LaunchPolicy {
+            permission: Some(PermissionMode::Auto),
+            sandbox: Some(SandboxMode::On),
+        };
+        let snapshot = service.set_workspace_default_launch_policy(policy).unwrap();
+        assert_eq!(snapshot.workspace.default_launch_policy, policy);
+        assert_eq!(
+            service.snapshot().unwrap().workspace.default_launch_policy,
+            policy
+        );
     }
 
     #[test]
@@ -1842,21 +1848,26 @@ mod tests {
         let (_repo, service) = service();
         let focus = make_focus(&service);
         // A session created with an explicit override keeps it.
+        let override_policy = LaunchPolicy {
+            permission: Some(crate::domain::PermissionMode::Bypass),
+            sandbox: None,
+        };
         let id = service
             .create_session(
                 focus,
                 "S".to_owned(),
                 AgentKind::CortexCode,
                 "/tmp".into(),
-                Some(true),
+                Some(override_policy),
             )
             .unwrap()
             .sessions[0]
             .id;
 
-        // Moving the workspace auto-approve default the other way leaves the
-        // session's explicit override untouched.
-        service.set_workspace_default_dangerous_mode(false).unwrap();
+        // Changing workspace defaults leaves the session's explicit override intact.
+        service
+            .set_workspace_default_launch_policy(LaunchPolicy::default())
+            .unwrap();
         let session = service
             .snapshot()
             .unwrap()
@@ -1864,7 +1875,7 @@ mod tests {
             .into_iter()
             .find(|s| s.id == id)
             .unwrap();
-        assert_eq!(session.dangerous_mode_override, Some(true));
+        assert_eq!(session.launch_policy_override, Some(override_policy));
     }
 
     #[test]

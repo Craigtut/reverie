@@ -3,7 +3,6 @@ import { describe, it, expect } from 'vitest';
 import {
   agentLabel,
   agentTabLabel,
-  dangerousLabel,
   defaultCwdForFocus,
   fallbackAgentCliDetections,
   fallbackShellSnapshot,
@@ -13,6 +12,7 @@ import {
   sessionContext,
   sessionsForProject,
 } from './session';
+import { inheritLaunchPolicy } from './launchPolicy';
 import type { ShellFocus, ShellProject, ShellSession, WorkspaceShellSnapshot } from './types';
 
 function makeProject(overrides: Partial<ShellProject> = {}): ShellProject {
@@ -46,7 +46,7 @@ function makeSession(overrides: Partial<ShellSession> = {}): ShellSession {
     cwd: '/Users/user/Code/reverie',
     nativeSessionRef: null,
     launchMode: 'new',
-    dangerousModeOverride: null,
+    launchPolicyOverride: null,
     status: 'not_started',
     ...overrides,
   };
@@ -58,7 +58,7 @@ function makeShell(overrides: Partial<WorkspaceShellSnapshot> = {}): WorkspaceSh
       id: 'workspace-1',
       name: 'Local',
       generalLabel: 'General',
-      defaultDangerousMode: false,
+      defaultLaunchPolicy: {},
       theme: 'dark',
       defaultAgentKind: 'cortex_code',
     },
@@ -76,7 +76,7 @@ describe('fallbackShellSnapshot', () => {
       id: 'fallback-workspace',
       name: 'Local workspace',
       generalLabel: 'General',
-      defaultDangerousMode: false,
+      defaultLaunchPolicy: {},
     });
     expect(shell.projects).toEqual([]);
     expect(shell.focuses).toEqual([]);
@@ -295,30 +295,14 @@ describe('launchButtonLabel', () => {
   });
 });
 
-describe('dangerousLabel', () => {
-  it('uses the session override above everything else', () => {
-    expect(dangerousLabel(makeSession({ dangerousModeOverride: true }), false, false)).toBe(
-      'Explicitly enabled',
-    );
-    expect(dangerousLabel(makeSession({ dangerousModeOverride: false }), true, true)).toBe('Off');
-  });
-
-  it('falls back to the topic (focus) default when there is no session override', () => {
-    expect(dangerousLabel(makeSession({ dangerousModeOverride: null }), true, false)).toBe(
-      'Explicitly enabled',
-    );
-    expect(dangerousLabel(makeSession({ dangerousModeOverride: null }), false, true)).toBe('Off');
-  });
-
-  it('falls back to the workspace default when neither override nor topic default is set', () => {
-    expect(dangerousLabel(makeSession({ dangerousModeOverride: null }), null, true)).toBe(
-      'Explicitly enabled',
-    );
-    expect(dangerousLabel(makeSession({ dangerousModeOverride: null }), null, false)).toBe('Off');
-  });
-
-  it('falls back to the workspace default for a null session', () => {
-    expect(dangerousLabel(null, null, true)).toBe('Explicitly enabled');
-    expect(dangerousLabel(null, null, false)).toBe('Off');
+describe('inheritLaunchPolicy', () => {
+  it('inherits each choice through the topic and workspace independently', () => {
+    const workspace = { permission: 'ask', sandbox: 'on' } as const;
+    const topic = inheritLaunchPolicy({ permission: 'auto' }, workspace);
+    expect(inheritLaunchPolicy({ sandbox: 'off' }, topic)).toEqual({
+      permission: 'auto',
+      sandbox: 'off',
+    });
+    expect(inheritLaunchPolicy(null, topic)).toEqual({ permission: 'auto', sandbox: 'on' });
   });
 });

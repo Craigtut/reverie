@@ -21,9 +21,9 @@ use reverie_core::connection::{
 };
 use reverie_core::connection_repository::ConnectionRepository;
 use reverie_core::domain::{
-    AgentKind, Focus, FocusId, LaunchMode, NativeSessionRef, Project, ProjectId, ReentrySummary,
-    Session, SessionId, SessionStateTimeline, SessionStatus, ThemeMode, Workspace, WorkspaceId,
-    WorkspaceSnapshot,
+    AgentKind, Focus, FocusId, LaunchMode, LaunchPolicy, NativeSessionRef, Project, ProjectId,
+    ReentrySummary, Session, SessionId, SessionStateTimeline, SessionStatus, ThemeMode, Workspace,
+    WorkspaceId, WorkspaceSnapshot,
 };
 use reverie_core::repository::{PersistenceError, RepoResult, WorkspaceRepository};
 
@@ -285,6 +285,21 @@ const MIGRATIONS: &[&str] = &[
      UPDATE workspace SET fullscreen_agent_kinds = '[\"claude_code\"]'
        WHERE claude_fullscreen_enabled = 1;
      ALTER TABLE workspace DROP COLUMN claude_fullscreen_enabled;",
+    // v28 -> v29: replace the old YOLO boolean with independent launch preferences.
+    "ALTER TABLE workspace ADD COLUMN default_launch_policy TEXT NOT NULL DEFAULT '{}';
+     ALTER TABLE focuses ADD COLUMN default_launch_policy TEXT;
+     ALTER TABLE sessions ADD COLUMN launch_policy_override TEXT;
+     UPDATE workspace SET default_launch_policy =
+        json_object('permission', CASE WHEN default_dangerous_mode = 0 THEN 'ask' ELSE 'bypass' END);
+     UPDATE focuses SET default_launch_policy =
+        json_object('permission', CASE WHEN default_dangerous_mode = 0 THEN 'ask' ELSE 'bypass' END)
+        WHERE default_dangerous_mode IS NOT NULL;
+     UPDATE sessions SET launch_policy_override =
+        json_object('permission', CASE WHEN dangerous_mode_override = 0 THEN 'ask' ELSE 'bypass' END)
+        WHERE dangerous_mode_override IS NOT NULL;
+     ALTER TABLE workspace DROP COLUMN default_dangerous_mode;
+     ALTER TABLE focuses DROP COLUMN default_dangerous_mode;
+     ALTER TABLE sessions DROP COLUMN dangerous_mode_override;",
 ];
 
 const CONNECTION_COLUMNS: &str = "id, participant_a, participant_b, initiator_json, status, \
@@ -295,7 +310,7 @@ const CONNECTION_MESSAGE_COLUMNS: &str =
     "id, connection_id, from_session, to_session, body, sent_at, delivered_at, sequence";
 
 const SESSION_COLUMNS: &str = "id, focus_id, title, agent_kind, cwd, native_session_ref_json, \
-     launch_mode, dangerous_mode_override, status, last_exit_code, \
+     launch_mode, launch_policy_override, status, last_exit_code, \
      latest_activity_json, archived, sort_order, last_viewed_at, state_timeline_json, \
      custom_title, flagged_at, reentry_summary_json";
 
@@ -405,7 +420,7 @@ impl WorkspaceRepository for SqliteWorkspaceRepository {
         if count == 0 {
             conn.execute(
                 "INSERT INTO workspace
-                    (id, name, general_label, default_dangerous_mode,
+                    (id, name, general_label, default_launch_policy,
                      disabled_agent_kinds,
                      theme, default_agent_kind, nav_state, terminal_font_size,
                      keep_awake_enabled, keep_display_awake, sidebar_width,
@@ -419,7 +434,7 @@ impl WorkspaceRepository for SqliteWorkspaceRepository {
                     seed.id.to_string(),
                     seed.name,
                     seed.general_label,
-                    bool_to_int(seed.default_dangerous_mode),
+                    launch_policy_to_db(&seed.default_launch_policy)?,
                     agent_kinds_to_db(&seed.disabled_agent_kinds)?,
                     theme_mode_to_db(seed.theme)?,
                     agent_kind_to_db(seed.default_agent_kind)?,
@@ -449,7 +464,7 @@ impl WorkspaceRepository for SqliteWorkspaceRepository {
         let conn = self.conn()?;
         conn.execute(
             "INSERT INTO workspace
-                (id, name, general_label, default_dangerous_mode,
+                (id, name, general_label, default_launch_policy,
                  disabled_agent_kinds,
                  theme, default_agent_kind, nav_state, terminal_font_size,
                  keep_awake_enabled, keep_display_awake, sidebar_width,
@@ -462,7 +477,7 @@ impl WorkspaceRepository for SqliteWorkspaceRepository {
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 general_label = excluded.general_label,
-                default_dangerous_mode = excluded.default_dangerous_mode,
+                default_launch_policy = excluded.default_launch_policy,
                 disabled_agent_kinds = excluded.disabled_agent_kinds,
                 theme = excluded.theme,
                 default_agent_kind = excluded.default_agent_kind,
@@ -485,7 +500,7 @@ impl WorkspaceRepository for SqliteWorkspaceRepository {
                 workspace.id.to_string(),
                 workspace.name,
                 workspace.general_label,
-                bool_to_int(workspace.default_dangerous_mode),
+                launch_policy_to_db(&workspace.default_launch_policy)?,
                 agent_kinds_to_db(&workspace.disabled_agent_kinds)?,
                 theme_mode_to_db(workspace.theme)?,
                 agent_kind_to_db(workspace.default_agent_kind)?,
@@ -534,13 +549,13 @@ impl WorkspaceRepository for SqliteWorkspaceRepository {
     fn upsert_focus(&self, focus: &Focus) -> RepoResult<()> {
         let conn = self.conn()?;
         conn.execute(
-            "INSERT INTO focuses (id, project_id, title, description, sort_order, archived, default_dangerous_mode)
+            "INSERT INTO focuses (id, project_id, title, description, sort_order, archived, default_launch_policy)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(id) DO UPDATE SET
                 project_id = excluded.project_id, title = excluded.title,
                 description = excluded.description, sort_order = excluded.sort_order,
                 archived = excluded.archived,
-                default_dangerous_mode = excluded.default_dangerous_mode",
+                default_launch_policy = excluded.default_launch_policy",
             params![
                 focus.id.to_string(),
                 focus.project_id.map(|id| id.to_string()),
@@ -548,7 +563,7 @@ impl WorkspaceRepository for SqliteWorkspaceRepository {
                 focus.description,
                 focus.sort_order,
                 bool_to_int(focus.archived),
-                focus.default_dangerous_mode.map(bool_to_int),
+                focus.default_launch_policy.as_ref().map(launch_policy_to_db).transpose()?,
             ],
         )
         .map_err(backend)?;
@@ -744,7 +759,7 @@ fn upsert_session_row(conn: &Connection, session: &Session) -> RepoResult<()> {
     conn.execute(
         "INSERT INTO sessions (
             id, focus_id, title, agent_kind, cwd, native_session_ref_json, launch_mode,
-            dangerous_mode_override, status, last_exit_code, latest_activity_json,
+            launch_policy_override, status, last_exit_code, latest_activity_json,
             archived, sort_order, last_viewed_at, state_timeline_json, custom_title,
             flagged_at, reentry_summary_json
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
@@ -753,7 +768,7 @@ fn upsert_session_row(conn: &Connection, session: &Session) -> RepoResult<()> {
             agent_kind = excluded.agent_kind, cwd = excluded.cwd,
             native_session_ref_json = excluded.native_session_ref_json,
             launch_mode = excluded.launch_mode,
-            dangerous_mode_override = excluded.dangerous_mode_override,
+            launch_policy_override = excluded.launch_policy_override,
             status = excluded.status, last_exit_code = excluded.last_exit_code,
             latest_activity_json = excluded.latest_activity_json,
             archived = excluded.archived,
@@ -771,7 +786,11 @@ fn upsert_session_row(conn: &Connection, session: &Session) -> RepoResult<()> {
             path_to_db(&session.cwd),
             native_session_ref_json,
             launch_mode_to_db(session.launch_mode)?,
-            session.dangerous_mode_override.map(bool_to_int),
+            session
+                .launch_policy_override
+                .as_ref()
+                .map(launch_policy_to_db)
+                .transpose()?,
             session_status_to_db(session.status)?,
             session.last_exit_code,
             latest_activity_json,
@@ -1023,7 +1042,7 @@ fn read_message_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConnectionMessa
 
 fn load_workspace(conn: &Connection) -> RepoResult<Workspace> {
     conn.query_row(
-        "SELECT id, name, general_label, default_dangerous_mode,
+        "SELECT id, name, general_label, default_launch_policy,
                 disabled_agent_kinds,
                 theme, default_agent_kind, nav_state, terminal_font_size,
                 keep_awake_enabled, keep_display_awake, sidebar_width,
@@ -1038,7 +1057,8 @@ fn load_workspace(conn: &Connection) -> RepoResult<Workspace> {
                 id: parse_uuid_row(row.get::<_, String>(0)?)?,
                 name: row.get(1)?,
                 general_label: row.get(2)?,
-                default_dangerous_mode: int_to_bool(row.get::<_, i64>(3)?),
+                default_launch_policy: launch_policy_from_db(row.get::<_, Option<String>>(3)?)?
+                    .unwrap_or_default(),
                 disabled_agent_kinds: agent_kinds_from_db(&row.get::<_, String>(4)?),
                 theme: theme_mode_from_db(&row.get::<_, String>(5)?)?,
                 default_agent_kind: agent_kind_from_db(&row.get::<_, String>(6)?)?,
@@ -1053,12 +1073,8 @@ fn load_workspace(conn: &Connection) -> RepoResult<Workspace> {
                 voice_push_to_talk: int_to_bool(row.get::<_, i64>(15)?),
                 dispatch_shortcut: row.get::<_, String>(16)?,
                 dispatch_default_voice: int_to_bool(row.get::<_, i64>(17)?),
-                dispatch_window_x: row
-                    .get::<_, Option<i64>>(18)?
-                    .map(|value| value as i32),
-                dispatch_window_y: row
-                    .get::<_, Option<i64>>(19)?
-                    .map(|value| value as i32),
+                dispatch_window_x: row.get::<_, Option<i64>>(18)?.map(|value| value as i32),
+                dispatch_window_y: row.get::<_, Option<i64>>(19)?.map(|value| value as i32),
                 voice_input_device: row.get::<_, Option<String>>(20)?,
                 fullscreen_agent_kinds: agent_kinds_from_db(&row.get::<_, String>(21)?),
             })
@@ -1100,7 +1116,7 @@ fn load_projects(conn: &Connection) -> RepoResult<Vec<Project>> {
 fn load_focuses(conn: &Connection) -> RepoResult<Vec<Focus>> {
     let mut statement = conn
         .prepare(
-            "SELECT id, project_id, title, description, sort_order, archived, default_dangerous_mode
+            "SELECT id, project_id, title, description, sort_order, archived, default_launch_policy
              FROM focuses
              ORDER BY COALESCE(project_id, ''), sort_order, title COLLATE NOCASE",
         )
@@ -1118,7 +1134,7 @@ fn load_focuses(conn: &Connection) -> RepoResult<Vec<Focus>> {
                 description: row.get(3)?,
                 sort_order: row.get(4)?,
                 archived: int_to_bool(row.get::<_, i64>(5)?),
-                default_dangerous_mode: row.get::<_, Option<i64>>(6)?.map(int_to_bool),
+                default_launch_policy: launch_policy_from_db(row.get::<_, Option<String>>(6)?)?,
             })
         })
         .map_err(backend)?;
@@ -1142,7 +1158,7 @@ fn read_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         cwd: PathBuf::from(row.get::<_, String>(4)?),
         native_session_ref: native_session_ref_from_db(row.get::<_, Option<String>>(5)?)?,
         launch_mode: launch_mode_from_db(&row.get::<_, String>(6)?)?,
-        dangerous_mode_override: row.get::<_, Option<i64>>(7)?.map(int_to_bool),
+        launch_policy_override: launch_policy_from_db(row.get::<_, Option<String>>(7)?)?,
         status: session_status_from_db(&row.get::<_, String>(8)?)?,
         last_exit_code: row.get(9)?,
         latest_activity: activity_state_from_db(row.get::<_, Option<String>>(10)?)?,
@@ -1305,6 +1321,19 @@ fn path_to_db(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+fn launch_policy_to_db(policy: &LaunchPolicy) -> RepoResult<String> {
+    serde_json::to_string(policy)
+        .map_err(|error| PersistenceError::Serialization(error.to_string()))
+}
+
+fn launch_policy_from_db(value: Option<String>) -> rusqlite::Result<Option<LaunchPolicy>> {
+    value
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(conversion_failure)
+}
+
 fn bool_to_int(value: bool) -> i64 {
     i64::from(value)
 }
@@ -1419,7 +1448,10 @@ mod tests {
         session.reentry_summary = Some(reverie_core::domain::ReentrySummary {
             fields: reverie_core::domain::ReentrySummaryFields {
                 current_goal: "Wire the re-entry header".to_owned(),
-                where_we_left_off: vec!["Read completion.rs".to_owned(), "Added a column".to_owned()],
+                where_we_left_off: vec![
+                    "Read completion.rs".to_owned(),
+                    "Added a column".to_owned(),
+                ],
                 what_changed: Some("Migration landed".to_owned()),
                 pending_decision: None,
             },
@@ -1452,7 +1484,10 @@ mod tests {
         let reentry = loaded.reentry_summary.expect("reentry summary round-trips");
         assert_eq!(reentry.fields.current_goal, "Wire the re-entry header");
         assert_eq!(reentry.fields.where_we_left_off.len(), 2);
-        assert_eq!(reentry.fields.what_changed.as_deref(), Some("Migration landed"));
+        assert_eq!(
+            reentry.fields.what_changed.as_deref(),
+            Some("Migration landed")
+        );
         assert_eq!(
             reentry.generated_for_resting_since,
             "2026-06-06T15:12:40.000Z"
@@ -1605,16 +1640,22 @@ mod tests {
     }
 
     #[test]
-    fn save_workspace_updates_dangerous_mode() {
+    fn save_workspace_round_trips_launch_policy() {
+        use reverie_core::domain::{PermissionMode, SandboxMode};
+
         let repo = seeded();
         let mut workspace = repo.load_snapshot().unwrap().workspace;
-        workspace.default_dangerous_mode = true;
+        workspace.default_launch_policy = LaunchPolicy {
+            permission: Some(PermissionMode::Auto),
+            sandbox: Some(SandboxMode::On),
+        };
         repo.save_workspace(&workspace).unwrap();
-        assert!(
+        assert_eq!(
             repo.load_snapshot()
                 .unwrap()
                 .workspace
-                .default_dangerous_mode
+                .default_launch_policy,
+            workspace.default_launch_policy
         );
     }
 
@@ -1815,7 +1856,10 @@ mod tests {
         workspace.fullscreen_agent_kinds = vec![AgentKind::CodexCli];
         repo.save_workspace(&workspace).unwrap();
         assert_eq!(
-            repo.load_snapshot().unwrap().workspace.fullscreen_agent_kinds,
+            repo.load_snapshot()
+                .unwrap()
+                .workspace
+                .fullscreen_agent_kinds,
             vec![AgentKind::CodexCli]
         );
     }
@@ -1838,7 +1882,62 @@ mod tests {
 
         migrate(&conn).unwrap();
         let workspace = load_workspace(&conn).unwrap();
-        assert_eq!(workspace.fullscreen_agent_kinds, vec![AgentKind::ClaudeCode]);
+        assert_eq!(
+            workspace.fullscreen_agent_kinds,
+            vec![AgentKind::ClaudeCode]
+        );
+    }
+
+    #[test]
+    fn migrate_preserves_explicit_legacy_permissions_at_each_scope() {
+        use reverie_core::domain::PermissionMode;
+
+        let conn = Connection::open_in_memory().unwrap();
+        for migration in &MIGRATIONS[..28] {
+            conn.execute_batch(migration).unwrap();
+        }
+        conn.execute_batch("PRAGMA user_version = 28;").unwrap();
+        let workspace_id = WorkspaceId::new_v4().to_string();
+        let focus_id = FocusId::new_v4().to_string();
+        conn.execute(
+            "INSERT INTO workspace (id, name, general_label, default_dangerous_mode)
+             VALUES (?1, 'Workspace', 'General', 1)",
+            params![workspace_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO focuses (id, title, sort_order, archived, default_dangerous_mode)
+             VALUES (?1, 'Topic', 0, 0, 0)",
+            params![focus_id],
+        )
+        .unwrap();
+        for legacy in [Some(1), None] {
+            conn.execute(
+                "INSERT INTO sessions
+                 (id, focus_id, title, agent_kind, cwd, launch_mode, dangerous_mode_override, status)
+                 VALUES (?1, ?2, 'Session', 'cortex_code', '/tmp', 'new', ?3, 'not_started')",
+                params![SessionId::new_v4().to_string(), focus_id, legacy],
+            ).unwrap();
+        }
+
+        migrate(&conn).unwrap();
+
+        let bypass = LaunchPolicy {
+            permission: Some(PermissionMode::Bypass),
+            sandbox: None,
+        };
+        let ask = LaunchPolicy {
+            permission: Some(PermissionMode::Ask),
+            sandbox: None,
+        };
+        assert_eq!(load_workspace(&conn).unwrap().default_launch_policy, bypass);
+        assert_eq!(
+            load_focuses(&conn).unwrap()[0].default_launch_policy,
+            Some(ask)
+        );
+        let sessions = load_sessions(&conn).unwrap();
+        assert_eq!(sessions[0].launch_policy_override, Some(bypass));
+        assert_eq!(sessions[1].launch_policy_override, None);
     }
 
     #[test]

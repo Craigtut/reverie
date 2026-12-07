@@ -10,6 +10,43 @@ pub type ProjectId = Uuid;
 pub type FocusId = Uuid;
 pub type SessionId = Uuid;
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionMode {
+    #[default]
+    Ask,
+    Auto,
+    Bypass,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxMode {
+    AgentDefault,
+    On,
+    Off,
+}
+
+/// Permissions and containment inherit independently. At launch, an unset
+/// permission mode means Ask and an unset sandbox means the CLI's default.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchPolicy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<PermissionMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<SandboxMode>,
+}
+
+impl LaunchPolicy {
+    pub fn inherit(self, parent: Self) -> Self {
+        Self {
+            permission: self.permission.or(parent.permission),
+            sandbox: self.sandbox.or(parent.sandbox),
+        }
+    }
+}
+
 /// Top-level workspace record shown in the dashboard. The persistence layer and
 /// the Tauri wire format both use this shape.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -18,10 +55,9 @@ pub struct Workspace {
     pub id: WorkspaceId,
     pub name: String,
     pub general_label: String,
-    /// The single workspace-wide auto-approve (YOLO) default. Topics inherit it
-    /// and a session falls back to it when its `dangerous_mode_override` is unset.
-    /// Surfaced by both the dashboard/empty-state control and the settings toggle.
-    pub default_dangerous_mode: bool,
+    /// Launch defaults inherited by topics and sessions.
+    #[serde(default)]
+    pub default_launch_policy: LaunchPolicy,
     /// Agent CLIs the user has explicitly switched off in settings. Absence
     /// means enabled, so a fresh workspace has every detected CLI available.
     /// A disabled CLI is never offered as a session agent and never has its
@@ -136,7 +172,7 @@ impl Workspace {
             id: Uuid::new_v4(),
             name: name.into(),
             general_label: general_label.into(),
-            default_dangerous_mode: false,
+            default_launch_policy: LaunchPolicy::default(),
             disabled_agent_kinds: Vec::new(),
             theme: ThemeMode::Dark,
             default_agent_kind: default_agent_kind(),
@@ -267,11 +303,9 @@ pub struct Focus {
     pub description: Option<String>,
     pub sort_order: i64,
     pub archived: bool,
-    /// Topic-wide default dangerous (auto-approve) mode. Sessions in this
-    /// focus inherit it unless they carry their own override. None falls
-    /// through to the workspace default.
+    /// Session launch settings that override the workspace defaults for this topic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_dangerous_mode: Option<bool>,
+    pub default_launch_policy: Option<LaunchPolicy>,
 }
 
 impl Focus {
@@ -283,7 +317,7 @@ impl Focus {
             description: None,
             sort_order,
             archived: false,
-            default_dangerous_mode: None,
+            default_launch_policy: None,
         }
     }
 
@@ -295,7 +329,7 @@ impl Focus {
             description: None,
             sort_order,
             archived: false,
-            default_dangerous_mode: None,
+            default_launch_policy: None,
         }
     }
 }
@@ -405,7 +439,8 @@ pub struct Session {
     #[serde(default)]
     pub native_session_ref: Option<NativeSessionRef>,
     pub launch_mode: LaunchMode,
-    pub dangerous_mode_override: Option<bool>,
+    #[serde(default)]
+    pub launch_policy_override: Option<LaunchPolicy>,
     pub status: SessionStatus,
     pub last_exit_code: Option<i32>,
     /// Whether the user has archived this session. Archived sessions leave the
@@ -605,7 +640,7 @@ impl Session {
             cwd,
             native_session_ref: None,
             launch_mode: LaunchMode::New,
-            dangerous_mode_override: None,
+            launch_policy_override: None,
             status: SessionStatus::NotStarted,
             last_exit_code: None,
             archived: false,
@@ -681,18 +716,6 @@ impl Session {
         rested > seen
     }
 
-    /// Resolve the effective dangerous mode: the session's own override
-    /// wins, then the focus (topic) default, then the workspace default.
-    pub fn effective_dangerous_mode(
-        &self,
-        focus_default: Option<bool>,
-        workspace_default: bool,
-    ) -> bool {
-        self.dangerous_mode_override
-            .or(focus_default)
-            .unwrap_or(workspace_default)
-    }
-
     pub fn mark_restorable(&mut self, native_session_ref: NativeSessionRef) {
         self.native_session_ref = Some(native_session_ref);
         self.launch_mode = LaunchMode::Resume;
@@ -715,31 +738,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dangerous_mode_defaults_to_workspace_setting() {
-        let focus = Focus::general("Security", 0);
-        let mut session = Session::new(
-            focus.id,
-            "Cortex",
-            AgentKind::CortexCode,
-            PathBuf::from("/tmp/reverie"),
+    fn launch_policy_inherits_permissions_and_sandbox_independently() {
+        let workspace = LaunchPolicy {
+            permission: Some(PermissionMode::Ask),
+            sandbox: Some(SandboxMode::On),
+        };
+        let topic = LaunchPolicy {
+            permission: Some(PermissionMode::Auto),
+            sandbox: None,
+        };
+        let session = LaunchPolicy {
+            permission: None,
+            sandbox: Some(SandboxMode::Off),
+        };
+        assert_eq!(
+            session.inherit(topic.inherit(workspace)),
+            LaunchPolicy {
+                permission: Some(PermissionMode::Auto),
+                sandbox: Some(SandboxMode::Off),
+            }
         );
-
-        assert!(session.effective_dangerous_mode(None, true));
-        assert!(!session.effective_dangerous_mode(None, false));
-
-        // A focus default beats the workspace default when set.
-        assert!(session.effective_dangerous_mode(Some(true), false));
-        assert!(!session.effective_dangerous_mode(Some(false), true));
-
-        session.dangerous_mode_override = Some(false);
-        assert!(!session.effective_dangerous_mode(None, true));
-
-        // The session override beats both.
-        assert!(!session.effective_dangerous_mode(Some(true), true));
-
-        session.dangerous_mode_override = Some(true);
-        assert!(session.effective_dangerous_mode(None, false));
-        assert!(session.effective_dangerous_mode(Some(false), false));
     }
 
     #[test]
@@ -801,11 +819,11 @@ mod tests {
         let workspace = Workspace::new("Reverie", "General");
         let encoded = serde_json::to_value(&workspace).expect("workspace serializes");
         assert!(encoded.get("generalLabel").is_some());
-        assert!(encoded.get("defaultDangerousMode").is_some());
+        assert!(encoded.get("defaultLaunchPolicy").is_some());
         assert!(encoded.get("disabledAgentKinds").is_some());
         assert!(encoded.get("defaultAgentKind").is_some());
         assert!(encoded.get("general_label").is_none());
-        assert!(encoded.get("default_dangerous_mode").is_none());
+        assert!(encoded.get("default_launch_policy").is_none());
         assert!(encoded.get("disabled_agent_kinds").is_none());
         assert!(encoded.get("default_agent_kind").is_none());
         // The theme enum serializes to its lowercase wire value.
@@ -841,7 +859,7 @@ mod tests {
             "agentKind",
             "nativeSessionRef",
             "launchMode",
-            "dangerousModeOverride",
+            "launchPolicyOverride",
             "lastExitCode",
             "archived",
             "latestActivity",
@@ -853,7 +871,7 @@ mod tests {
             "agent_kind",
             "native_session_ref",
             "launch_mode",
-            "dangerous_mode_override",
+            "launch_policy_override",
             "last_exit_code",
             "latest_activity",
         ] {
@@ -891,7 +909,7 @@ mod tests {
             "agentKind": "claude_code",
             "cwd": "/tmp/reverie",
             "launchMode": "new",
-            "dangerousModeOverride": null,
+            "launchPolicyOverride": null,
             "status": "not_started",
             "lastExitCode": null
         }))

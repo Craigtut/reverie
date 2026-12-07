@@ -3,7 +3,7 @@ import { useEffect, useMemo } from 'react';
 import { invoke } from '../services/runtime';
 import {
   activityForSession,
-  dangerousLabel,
+  inheritLaunchPolicy,
   errorMessage,
   isFocusEffectivelyArchived,
   setUserHome,
@@ -140,19 +140,12 @@ export function useWorkspaceModel() {
     selectedSessionActivity?.status === 'awaiting_permission'
       ? (selectedSessionActivity.awaitingPermission ?? null)
       : null;
-  // The selected session inherits its topic's (focus's) default when it has no
-  // override of its own, then the workspace default.
-  const effectiveDangerousMode =
-    dangerousLabel(
-      selectedSession,
-      selectedFocus?.defaultDangerousMode ?? null,
-      shell.workspace.defaultDangerousMode,
-    ) !== 'Off';
-  // Gates the auto-approve (YOLO) toggle: flipping it terminates + resumes the
-  // session, which would interrupt an agent mid-thought. Locked only while the
-  // selected session is actively working; awaiting permission, awaiting input,
-  // done, error, no live activity, and no selected session all leave it enabled.
-  const dangerousToggleLocked = selectedSessionActivity?.status === 'working';
+  const inheritedLaunchPolicy = inheritLaunchPolicy(
+    selectedFocus?.defaultLaunchPolicy,
+    shell.workspace.defaultLaunchPolicy ?? {},
+  );
+  // Changing launch settings restarts a live session. Keep an active turn intact.
+  const launchPolicyLocked = selectedSessionActivity?.status === 'working';
   // Plain-language status shown in the terminal meta strip. We deliberately omit
   // terminal-internal details (cols×rows, scrollback row counts) from the
   // primary surface; they're available behind diagnostics if needed.
@@ -324,8 +317,8 @@ export function useWorkspaceModel() {
     selectedTerminalContentReady,
     isLaunchingSelectedSession,
     selectedPermissionRequest,
-    effectiveDangerousMode,
-    dangerousToggleLocked,
+    inheritedLaunchPolicy,
+    launchPolicyLocked,
     runningLabel,
     scrollbackContract,
     loadWorkspaceShell,

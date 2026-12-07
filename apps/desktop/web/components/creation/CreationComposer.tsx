@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, CaretRight, Folder, ShieldWarning } from '@phosphor-icons/react';
+import { ArrowRight, CaretRight, Folder } from '@phosphor-icons/react';
 
 import { css } from '../../styled-system/css';
 import { agentInstallGuides, folderNameFromPath } from '../../domain';
@@ -7,6 +7,7 @@ import type {
   AgentCliDetection,
   AgentKind,
   CreationMode,
+  LaunchPolicy,
   ShellFocus,
   ShellProject,
 } from '../../domain';
@@ -15,6 +16,7 @@ import { DropSurface } from '../dnd';
 import { AgentGlyph } from '../glyphs';
 import { AgentInstallGuideCard } from '../onboarding';
 import { primaryComposerButtonClass, secondaryComposerButtonClass } from '../primitives/buttons';
+import { LaunchPolicyFields } from '../primitives/LaunchPolicyFields';
 import { Typography } from '../primitives/Typography';
 
 // Drop zone kind for the new-project folder well. Local to the composer; the
@@ -33,16 +35,18 @@ const PROJECT_DROP_ZONE = 'project';
 // separate submit button and no manual session naming.
 export function CreationComposer({
   mode,
+  workspaceLaunchPolicy,
+  inheritedSessionPolicy,
   selectedProject,
   selectedFocus,
   newProjectName,
   newProjectPath,
   newFocusTitle,
   setNewFocusTitle,
-  newFocusDangerousMode,
-  setNewFocusDangerousMode,
-  newSessionDangerousMode,
-  setNewSessionDangerousMode,
+  newFocusLaunchPolicy,
+  setNewFocusLaunchPolicy,
+  newSessionLaunchPolicy,
+  setNewSessionLaunchPolicy,
   cliDetections,
   busy,
   projectDropError,
@@ -54,16 +58,18 @@ export function CreationComposer({
   onCancel,
 }: {
   mode: NonNullable<CreationMode>;
+  workspaceLaunchPolicy: LaunchPolicy;
+  inheritedSessionPolicy: LaunchPolicy;
   selectedProject: ShellProject | null;
   selectedFocus: ShellFocus | null;
   newProjectName: string;
   newProjectPath: string;
   newFocusTitle: string;
   setNewFocusTitle: (value: string) => void;
-  newFocusDangerousMode: boolean;
-  setNewFocusDangerousMode: (value: boolean) => void;
-  newSessionDangerousMode: boolean;
-  setNewSessionDangerousMode: (value: boolean) => void;
+  newFocusLaunchPolicy: LaunchPolicy;
+  setNewFocusLaunchPolicy: (value: LaunchPolicy) => void;
+  newSessionLaunchPolicy: LaunchPolicy;
+  setNewSessionLaunchPolicy: (value: LaunchPolicy) => void;
   cliDetections: AgentCliDetection[];
   busy: boolean;
   projectDropError: string | null;
@@ -141,19 +147,21 @@ export function CreationComposer({
           />
         ) : mode === 'focus' ? (
           <TopicComposer
+            inherited={workspaceLaunchPolicy}
             newFocusTitle={newFocusTitle}
             setNewFocusTitle={setNewFocusTitle}
-            newFocusDangerousMode={newFocusDangerousMode}
-            setNewFocusDangerousMode={setNewFocusDangerousMode}
+            newFocusLaunchPolicy={newFocusLaunchPolicy}
+            setNewFocusLaunchPolicy={setNewFocusLaunchPolicy}
             cliDetections={cliDetections}
             busy={busy}
             onCreateTopicWithAgent={onCreateTopicWithAgent}
           />
         ) : (
           <SessionComposer
+            inherited={inheritedSessionPolicy}
             selectedFocus={selectedFocus}
-            newSessionDangerousMode={newSessionDangerousMode}
-            setNewSessionDangerousMode={setNewSessionDangerousMode}
+            newSessionLaunchPolicy={newSessionLaunchPolicy}
+            setNewSessionLaunchPolicy={setNewSessionLaunchPolicy}
             cliDetections={cliDetections}
             busy={busy}
             onCreateSessionWithAgent={onCreateSessionWithAgent}
@@ -303,21 +311,23 @@ function ProjectComposer({
   );
 }
 
-// New topic: name the area of work, set its topic-wide auto-approve, then pick an
+// New topic: name the area of work, choose its launch defaults, then pick an
 // agent to open the first session. The agent tiles are the commit.
 function TopicComposer({
+  inherited,
   newFocusTitle,
   setNewFocusTitle,
-  newFocusDangerousMode,
-  setNewFocusDangerousMode,
+  newFocusLaunchPolicy,
+  setNewFocusLaunchPolicy,
   cliDetections,
   busy,
   onCreateTopicWithAgent,
 }: {
+  inherited: LaunchPolicy;
   newFocusTitle: string;
   setNewFocusTitle: (value: string) => void;
-  newFocusDangerousMode: boolean;
-  setNewFocusDangerousMode: (value: boolean) => void;
+  newFocusLaunchPolicy: LaunchPolicy;
+  setNewFocusLaunchPolicy: (value: LaunchPolicy) => void;
   cliDetections: AgentCliDetection[];
   busy: boolean;
   onCreateTopicWithAgent: (kind: AgentKind) => void;
@@ -349,12 +359,11 @@ function TopicComposer({
         onChange={event => setNewFocusTitle(event.currentTarget.value)}
       />
 
-      <AutoApproveToggle
-        label="Auto-approve in this topic"
-        help="Every session here starts this way. You can override any single session later."
-        value={newFocusDangerousMode}
-        onChange={setNewFocusDangerousMode}
-        testIdPrefix="topic-auto-approve"
+      <LaunchPolicyFields
+        inherited={inherited}
+        value={newFocusLaunchPolicy}
+        onChange={setNewFocusLaunchPolicy}
+        disabled={busy}
       />
 
       <div className={sectionDividerClass} />
@@ -375,19 +384,21 @@ function TopicComposer({
 // New session in an existing topic: pick an agent to open it. The working
 // directory is never chosen by hand: a project session runs in its project
 // folder and a General session runs in a scratch workspace Reverie provisions.
-// The one power-user detail, this session's auto-approve, lives behind a quiet
+// The session's launch settings live behind a quiet
 // Options disclosure so the agent choice stays the focus.
 function SessionComposer({
+  inherited,
   selectedFocus,
-  newSessionDangerousMode,
-  setNewSessionDangerousMode,
+  newSessionLaunchPolicy,
+  setNewSessionLaunchPolicy,
   cliDetections,
   busy,
   onCreateSessionWithAgent,
 }: {
+  inherited: LaunchPolicy;
   selectedFocus: ShellFocus | null;
-  newSessionDangerousMode: boolean;
-  setNewSessionDangerousMode: (value: boolean) => void;
+  newSessionLaunchPolicy: LaunchPolicy;
+  setNewSessionLaunchPolicy: (value: LaunchPolicy) => void;
   cliDetections: AgentCliDetection[];
   busy: boolean;
   onCreateSessionWithAgent: (kind: AgentKind) => void;
@@ -426,18 +437,17 @@ function SessionComposer({
             Options
           </Typography>
           <Typography as="span" variant="caption" tone="ghost">
-            auto-approve
+            permissions and sandbox
           </Typography>
         </button>
 
         {optionsOpen ? (
           <div className={optionsBodyClass}>
-            <AutoApproveToggle
-              label="Auto-approve this session"
-              help="Overrides the topic default for this one session."
-              value={newSessionDangerousMode}
-              onChange={setNewSessionDangerousMode}
-              testIdPrefix="session-auto-approve"
+            <LaunchPolicyFields
+              inherited={inherited}
+              value={newSessionLaunchPolicy}
+              onChange={setNewSessionLaunchPolicy}
+              disabled={busy}
             />
           </div>
         ) : null}
@@ -554,62 +564,6 @@ function AgentPicker({
           ) : null}
         </div>
       ) : null}
-    </div>
-  );
-}
-
-// A calm Off / Auto-approve segmented control, shared by the topic and session
-// composers. Auto-approve reads as the warn status color when active.
-function AutoApproveToggle({
-  label,
-  help,
-  value,
-  onChange,
-  testIdPrefix,
-}: {
-  label: string;
-  help: string;
-  value: boolean;
-  onChange: (next: boolean) => void;
-  testIdPrefix: string;
-}) {
-  return (
-    <div className={autoApproveRowClass}>
-      <div className={autoApproveCopyClass}>
-        <Typography as="strong" variant="smallBodyAlt" tone="default">
-          {label}
-        </Typography>
-        <Typography as="span" variant="caption" tone="faint" style={{ lineHeight: 1.5 }}>
-          {help}
-        </Typography>
-      </div>
-      <div className={autoApproveToggleClass} role="radiogroup" aria-label={label}>
-        <button
-          type="button"
-          role="radio"
-          aria-checked={!value}
-          data-active={!value}
-          data-testid={`${testIdPrefix}-off`}
-          onClick={() => onChange(false)}
-        >
-          <Typography as="span" variant="caption" tone="inherit">
-            Off
-          </Typography>
-        </button>
-        <button
-          type="button"
-          role="radio"
-          aria-checked={value}
-          data-active={value}
-          data-testid={`${testIdPrefix}-on`}
-          onClick={() => onChange(true)}
-        >
-          <ShieldWarning size={11} />{' '}
-          <Typography as="span" variant="caption" tone="inherit">
-            Auto-approve
-          </Typography>
-        </button>
-      </div>
     </div>
   );
 }
@@ -815,55 +769,6 @@ const optionsBodyClass = css({
   borderRadius: '14px',
   border: '1px solid var(--line)',
   background: 'color-mix(in srgb, var(--surface-1) 70%, transparent)',
-});
-
-// Auto-approve segmented control.
-const autoApproveRowClass = css({
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  gap: '16px',
-  padding: '12px 14px',
-  borderRadius: '14px',
-  border: '1px solid var(--line)',
-  background: 'color-mix(in srgb, var(--surface-1) 70%, transparent)',
-});
-
-const autoApproveCopyClass = css({
-  display: 'grid',
-  gap: '2px',
-  minWidth: 0,
-});
-
-const autoApproveToggleClass = css({
-  display: 'inline-flex',
-  gap: '6px',
-  flexShrink: 0,
-  padding: '3px',
-  border: '1px solid var(--line)',
-  borderRadius: '999px',
-  background: 'color-mix(in srgb, var(--surface-2) 75%, transparent)',
-  '& button': {
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: '5px',
-    padding: '4px 11px',
-    borderRadius: '999px',
-    border: 0,
-    background: 'transparent',
-    color: 'var(--text-3)',
-    cursor: 'pointer',
-    transition: 'background 140ms ease, color 140ms ease',
-  },
-  '& button[data-active="true"]': {
-    background: 'var(--surface-hi)',
-    color: 'var(--text)',
-  },
-  '& button:hover': { color: 'var(--text)' },
-  '& button[data-testid$="-on"][data-active="true"]': {
-    background: 'color-mix(in srgb, var(--warn) 18%, var(--surface-hi) 82%)',
-    color: 'var(--warn)',
-  },
 });
 
 const cancelLinkClass = css({

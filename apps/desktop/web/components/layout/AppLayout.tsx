@@ -108,8 +108,8 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
     selectedTerminalContentReady,
     isLaunchingSelectedSession,
     selectedPermissionRequest,
-    effectiveDangerousMode,
-    dangerousToggleLocked,
+    inheritedLaunchPolicy,
+    launchPolicyLocked,
     runningLabel,
     scrollbackContract,
   } = model;
@@ -120,13 +120,13 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
     projectDropError,
     newFocusTitle,
     setNewFocusTitle,
-    newFocusDangerousMode,
-    setNewFocusDangerousMode,
+    newFocusLaunchPolicy,
+    setNewFocusLaunchPolicy,
     // Kept for the Settings default-agent picker; the composer no longer uses it.
     newSessionAgentKind,
     setNewSessionAgentKind,
-    newSessionDangerousMode,
-    setNewSessionDangerousMode,
+    newSessionLaunchPolicy,
+    setNewSessionLaunchPolicy,
     openCreation,
     createSessionInFocus,
     chooseProjectFolder,
@@ -136,7 +136,7 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
     createSessionWithAgent,
   } = creation;
   const {
-    setWorkspaceDefaultDangerousMode,
+    setWorkspaceDefaultLaunchPolicy,
     setWorkspaceTheme,
     setWorkspaceKeepAwake,
     setCrtEnabled,
@@ -145,7 +145,7 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
     setWorkspaceDefaultAgentKind,
     setWorkspaceTerminalFontSize,
     setWorkspaceSidebarWidth,
-    toggleSelectedSessionYolo,
+    setSelectedSessionLaunchPolicy,
     addProjectsFromDroppedFolders,
     renameSession,
     resetSessionTitleToAuto,
@@ -319,9 +319,7 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
               onCreateProject={() => openCreation('project')}
               onCreateGeneralSession={startGeneralSession}
               onOpenSettings={() => setSurfaceMode('settings')}
-              onSetWorkspaceDefaultDangerousMode={next =>
-                void setWorkspaceDefaultDangerousMode(next)
-              }
+              onSetWorkspaceDefaultLaunchPolicy={next => void setWorkspaceDefaultLaunchPolicy(next)}
               keepAwakeEnabled={shell.workspace.keepAwakeEnabled ?? false}
               onSetKeepAwakeEnabled={next =>
                 void setWorkspaceKeepAwake(next, shell.workspace.keepDisplayAwake ?? false)
@@ -346,14 +344,8 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
               onSetTheme={onSetTheme}
               defaultAgentKind={shell.workspace.defaultAgentKind}
               onSetDefaultAgentKind={onSetDefaultAgentKind}
-              defaultDangerousMode={shell.workspace.defaultDangerousMode}
-              onSetDefaultDangerousMode={next => {
-                // Persist the single workspace auto-approve default and reflect it
-                // in the live composer immediately so an open new-session form
-                // picks it up at once.
-                void setWorkspaceDefaultDangerousMode(next);
-                setNewSessionDangerousMode(next);
-              }}
+              defaultLaunchPolicy={shell.workspace.defaultLaunchPolicy}
+              onSetDefaultLaunchPolicy={next => void setWorkspaceDefaultLaunchPolicy(next)}
               keepAwakeEnabled={shell.workspace.keepAwakeEnabled ?? false}
               keepDisplayAwake={shell.workspace.keepDisplayAwake ?? false}
               onSetKeepAwake={(enabled, keepDisplay) =>
@@ -413,10 +405,12 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
                   busy={busy}
                   canUseAppServices={canUseAppServices}
                   canCreateSession={Boolean(selectedFocus)}
-                  hasSelectedSession={Boolean(selectedSession)}
                   hasTerminalBinding={Boolean(selectedTerminalBinding)}
-                  effectiveDangerousMode={effectiveDangerousMode}
-                  dangerousToggleLocked={dangerousToggleLocked}
+                  launchPolicy={
+                    selectedSession ? (selectedSession.launchPolicyOverride ?? {}) : null
+                  }
+                  inheritedLaunchPolicy={inheritedLaunchPolicy}
+                  launchPolicyLocked={launchPolicyLocked}
                   dropTargetSessionId={tabDropTargetId}
                   onSelectSession={selectSessionTab}
                   onCloseSession={(event, session) => {
@@ -424,7 +418,7 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
                     void archiveSession(session);
                   }}
                   onCreateSession={() => openCreation('session')}
-                  onToggleDangerousMode={() => void toggleSelectedSessionYolo()}
+                  onSetLaunchPolicy={next => void setSelectedSessionLaunchPolicy(next)}
                 />
               ) : null}
 
@@ -445,10 +439,12 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
                   newProjectPath={newProjectPath}
                   newFocusTitle={newFocusTitle}
                   setNewFocusTitle={setNewFocusTitle}
-                  newFocusDangerousMode={newFocusDangerousMode}
-                  setNewFocusDangerousMode={setNewFocusDangerousMode}
-                  newSessionDangerousMode={newSessionDangerousMode}
-                  setNewSessionDangerousMode={setNewSessionDangerousMode}
+                  workspaceLaunchPolicy={shell.workspace.defaultLaunchPolicy ?? {}}
+                  inheritedSessionPolicy={inheritedLaunchPolicy}
+                  newFocusLaunchPolicy={newFocusLaunchPolicy}
+                  setNewFocusLaunchPolicy={setNewFocusLaunchPolicy}
+                  newSessionLaunchPolicy={newSessionLaunchPolicy}
+                  setNewSessionLaunchPolicy={setNewSessionLaunchPolicy}
                   cliDetections={agentCliDetections}
                   busy={busy}
                   projectDropError={projectDropError}
@@ -494,9 +490,9 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
                   createProject={() => openCreation('project')}
                   createGeneralSession={startGeneralSession}
                   openSettings={() => setSurfaceMode('settings')}
-                  workspaceDefaultDangerousMode={shell.workspace.defaultDangerousMode}
-                  onSetWorkspaceDefaultDangerousMode={next =>
-                    void setWorkspaceDefaultDangerousMode(next)
+                  workspaceDefaultLaunchPolicy={shell.workspace.defaultLaunchPolicy}
+                  onSetWorkspaceDefaultLaunchPolicy={next =>
+                    void setWorkspaceDefaultLaunchPolicy(next)
                   }
                   keepAwakeEnabled={shell.workspace.keepAwakeEnabled ?? false}
                   onSetKeepAwakeEnabled={next =>

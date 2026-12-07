@@ -94,11 +94,23 @@ pub fn hook_url(source: HookSource, port: u16, token: &str) -> String {
 /// directory is created (with restrictive permissions on Unix) if it doesn't
 /// exist. The resulting `settings.json` is attached at launch with
 /// `claude --settings <config_file>`; Claude merges it on top of the user's
-/// own settings, so this only adds Reverie's hooks and never replaces or
-/// relocates the user's config or credentials.
-pub fn write_claude_settings(config_dir: &Path, hook_url: &str) -> Result<WrittenHookConfig> {
+/// own settings. Include any existing per-launch settings in the same file
+/// because Claude takes a single --settings value.
+pub fn write_claude_settings(
+    config_dir: &Path,
+    hook_url: &str,
+    inline_settings: Option<&str>,
+) -> Result<WrittenHookConfig> {
+    let mut settings: serde_json::Map<String, serde_json::Value> = inline_settings
+        .map(serde_json::from_str)
+        .transpose()
+        .context("decoding inline Claude Code settings")?
+        .unwrap_or_default();
+    settings.insert(
+        "hooks".to_owned(),
+        serde_json::to_value(build_claude_settings(hook_url).hooks)?,
+    );
     ensure_private_dir(config_dir)?;
-    let settings = build_claude_settings(hook_url);
     let json =
         serde_json::to_string_pretty(&settings).context("serializing Claude Code settings.json")?;
     let target = config_dir.join("settings.json");
@@ -228,11 +240,14 @@ mod tests {
     fn write_claude_settings_uses_supported_transport_for_every_event() {
         let dir = TempDir::new().unwrap();
         let url = "http://127.0.0.1:9000/hooks/claude/tok-1";
-        let written = write_claude_settings(dir.path(), url).expect("writes");
+        let written =
+            write_claude_settings(dir.path(), url, Some(r#"{"sandbox":{"enabled":true}}"#))
+                .expect("writes");
         assert_eq!(written.config_file, dir.path().join("settings.json"));
 
         let body = fs::read_to_string(&written.config_file).expect("read settings.json");
         let parsed: serde_json::Value = serde_json::from_str(&body).expect("valid json");
+        assert_eq!(parsed["sandbox"]["enabled"], true);
         let hooks = parsed
             .get("hooks")
             .and_then(|h| h.as_object())
@@ -295,7 +310,8 @@ mod tests {
     fn config_files_get_owner_only_permissions_on_unix() {
         use std::os::unix::fs::PermissionsExt;
         let dir = TempDir::new().unwrap();
-        let written = write_claude_settings(dir.path(), "http://localhost/h").expect("writes");
+        let written =
+            write_claude_settings(dir.path(), "http://localhost/h", None).expect("writes");
 
         let dir_mode = fs::metadata(&written.config_dir)
             .unwrap()
