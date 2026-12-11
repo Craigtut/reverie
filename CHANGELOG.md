@@ -7,6 +7,14 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-11
+
+### Fixed
+- Claude Code sessions launched with the sandbox on report their activity to
+  Reverie again. Claude's sandbox blocked Reverie's local hook server, so every
+  hook failed with HTTP 403 and the error showed up after each prompt and tool
+  call.
+
 ## [0.7.0] - 2026-12-06
 
 ### Added
