@@ -110,6 +110,7 @@ pub fn write_claude_settings(
         "hooks".to_owned(),
         serde_json::to_value(build_claude_settings(hook_url).hooks)?,
     );
+    allow_hook_server_through_sandbox(&mut settings, hook_url)?;
     ensure_private_dir(config_dir)?;
     let json =
         serde_json::to_string_pretty(&settings).context("serializing Claude Code settings.json")?;
@@ -120,6 +121,43 @@ pub fn write_claude_settings(
         config_dir: config_dir.to_path_buf(),
         config_file: target,
     })
+}
+
+/// With Claude's sandbox on, HTTP hooks go out through the sandbox network
+/// proxy, which refuses loopback addresses unless they are listed in
+/// `sandbox.network.allowedDomains`; every hook then fails with HTTP 403 and
+/// Reverie loses the session's activity. Allow exactly the hook server's
+/// `127.0.0.1:<port>`. The entry is added even when this launch doesn't turn
+/// the sandbox on, because the user's own settings may. Arrays merge across
+/// Claude settings scopes, so this only adds to the user's list.
+fn allow_hook_server_through_sandbox(
+    settings: &mut serde_json::Map<String, serde_json::Value>,
+    hook_url: &str,
+) -> Result<()> {
+    let Some(authority) = hook_url
+        .strip_prefix("http://")
+        .and_then(|rest| rest.split('/').next())
+        .filter(|authority| !authority.is_empty())
+    else {
+        return Ok(());
+    };
+    let allowed = settings
+        .entry("sandbox")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .context("inline Claude setting `sandbox` is not an object")?
+        .entry("network")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .context("inline Claude setting `sandbox.network` is not an object")?
+        .entry("allowedDomains")
+        .or_insert_with(|| serde_json::json!([]))
+        .as_array_mut()
+        .context("inline Claude setting `sandbox.network.allowedDomains` is not an array")?;
+    if !allowed.iter().any(|entry| entry == authority) {
+        allowed.push(authority.into());
+    }
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]
@@ -248,6 +286,11 @@ mod tests {
         let body = fs::read_to_string(&written.config_file).expect("read settings.json");
         let parsed: serde_json::Value = serde_json::from_str(&body).expect("valid json");
         assert_eq!(parsed["sandbox"]["enabled"], true);
+        assert_eq!(
+            parsed["sandbox"]["network"]["allowedDomains"],
+            serde_json::json!(["127.0.0.1:9000"]),
+            "the sandbox proxy must let HTTP hooks reach the hook server"
+        );
         let hooks = parsed
             .get("hooks")
             .and_then(|h| h.as_object())
@@ -303,6 +346,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn hook_server_allowance_keeps_existing_sandbox_settings() {
+        let dir = TempDir::new().unwrap();
+        let url = "http://127.0.0.1:9000/hooks/claude/tok-1";
+        let inline = r#"{"sandbox":{"enabled":false,"network":{"allowedDomains":["github.com","127.0.0.1:9000"]}}}"#;
+        let written = write_claude_settings(dir.path(), url, Some(inline)).expect("writes");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&written.config_file).unwrap()).unwrap();
+        assert_eq!(parsed["sandbox"]["enabled"], false);
+        assert_eq!(
+            parsed["sandbox"]["network"]["allowedDomains"],
+            serde_json::json!(["github.com", "127.0.0.1:9000"])
+        );
+
+        let written = write_claude_settings(dir.path(), url, None).expect("writes");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&written.config_file).unwrap()).unwrap();
+        assert!(parsed["sandbox"].get("enabled").is_none());
+        assert_eq!(
+            parsed["sandbox"]["network"]["allowedDomains"],
+            serde_json::json!(["127.0.0.1:9000"])
+        );
     }
 
     #[cfg(unix)]
