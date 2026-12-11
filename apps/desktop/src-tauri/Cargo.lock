@@ -4895,7 +4895,7 @@ dependencies = [
 
 [[package]]
 name = "reverie-core"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "gix",
@@ -4914,7 +4914,7 @@ dependencies = [
 
 [[package]]
 name = "reverie-desktop"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "block2",
@@ -4950,7 +4950,7 @@ dependencies = [
 
 [[package]]
 name = "reverie-persistence"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "reverie-core",
  "rusqlite",
@@ -4960,7 +4960,7 @@ dependencies = [
 
 [[package]]
 name = "reverie-speech"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "cpal",
  "fluidaudio-rs",
