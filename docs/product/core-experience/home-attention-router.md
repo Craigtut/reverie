@@ -18,7 +18,8 @@ The vertical order is derived from facts, never judged. This is what makes it tr
 | **Blocked on approval** | Agent cannot proceed without a decision | Large, shows the exact ask | Approve / deny inline (see [approval-cards.md](approval-cards.md)) |
 | **Finished, unseen** | Produced a result you have not looked at | Medium, one-line summary | Opens and clears on view |
 | **Working** | Mid-turn, nothing required of you | Ambient strip, one-line "now doing X" | None |
-| **Idle** | At rest, already seen | Thin row, or collapsed into the nav | None |
+| **Your turn** | At rest, already seen, but still in play (see below) | Medium, one-line summary | Open / done for now |
+| **Idle** | At rest, already seen, out of play (dormant) | Thin row, or collapsed into the nav | None |
 | **Fresh** | Never launched | Off the home entirely; lives in the nav | None |
 
 Two consequences:
@@ -29,6 +30,20 @@ Two consequences:
 ## The "finished, unseen" tier
 
 This is the tier that makes the parallel-agent map pay off: a glanceable list of "what produced something I have not seen." It is the in-flight T1 work (the `finished` session state that enters when a turn completes while you are not viewing the session, and clears when you view it; persisted via `lastViewedAt` vs the activity's turn-completion timestamp so it survives relaunch). The router design assumes that state exists and gives it its own tier between "blocked" and "idle." See the finished-state ticket in [`ideas-and-tickets.md`](../../ideas-and-tickets.md).
+
+## Your turn, and the sidebar's Now section
+
+Viewing a finished session used to drop it straight to idle, the same bucket as a session from months ago. That conflated "seen" with "handled": reading an agent's output is usually the start of your turn, not the end of it. So a seen, at-rest session now stays **in play** (`yourturn`) until one of:
+
+- **its next turn**, which makes it working again;
+- **"Done for now"**, a hover action on Now rows and an item in every session menu (persisted as `setAsideAt`, superseded by the next turn, undoable from the toast);
+- **age**: three days with no turn (`IN_PLAY_WINDOW_MS`). Nobody reliably says they're done with a session, so age is the backstop.
+
+A follow-up flag still holds a session in play past the window; "Done for now" clears it.
+
+Because Home is a destination and the sidebar is always on screen, the in-play set also lives in the sidebar as **Now**, pinned above the tree: every session that is errored, blocked, working, ready, flagged, or your turn. Its rows keep the tree's order (General, then projects, topics, and sessions in sidebar order) with a small "project / topic" label per run, so a session keeps the position and context the user already tracks it by. Rows only enter and leave; nothing reorders while it stays in play. Opening from Now does not expand the tree. A collapsed **Earlier** list below holds sessions that left Now in the past week, which is also the way back to one set aside by mistake. Home is an icon beside search, carrying the workspace rollup tint, and is the expanded card view of the same states.
+
+The tree shows age instead of a resting dot: a dormant session row shows how long since its last turn (`3d`), and topic and project rows show their freshest turn in place of the session count. Projects start collapsed on a cold open.
 
 ## The only place the model appears: captions
 
@@ -56,3 +71,5 @@ When nothing is errored, blocked, or unseen, the home is near-empty: an "all cau
 - The errored/recoverable boundary: which errors are "stuck, surface large" vs transient/self-recovering.
 - Density of the ambient working strip when many agents run at once (it must stay glanceable, not become a second wall).
 - Whether idle lives as a thin collapsed section on the home or moves entirely to the nav.
+- Whether quitting a CLI yourself (as opposed to a park or app quit) should also end "your turn".
+- Tuning the three-day in-play window against real use.
