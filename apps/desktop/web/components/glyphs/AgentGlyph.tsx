@@ -49,6 +49,7 @@ const GLYPH_PRESENCE: Record<CellSessionState, number> = {
   attention: 1,
   error: 1,
   finished: 1,
+  yourturn: 0.85,
   fresh: 0.55,
   idle: 0.32,
 };

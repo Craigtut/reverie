@@ -154,6 +154,7 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
     revealPath,
     copyPath,
     toggleSessionFollowUp,
+    setSessionAside,
     archiveSession,
     restoreSessionTab,
     removeSessionRecord,
@@ -187,6 +188,7 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
     onRename: (session, title) => void renameSession(session, title),
     onUseAutomaticName: session => void resetSessionTitleToAuto(session),
     onToggleFollowUp: session => void toggleSessionFollowUp(session),
+    onSetAside: session => void setSessionAside(session),
     onArchive: session => void archiveSession(session),
   };
 
@@ -273,7 +275,8 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
         onGoToDashboard={goToDashboard}
         onOpenProject={openProject}
         onOpenFocus={openFocus}
-        onOpenSession={openSessionFromDashboard}
+        onOpenSession={session => openSessionFromDashboard(session)}
+        onOpenSessionInPlace={session => openSessionFromDashboard(session, { reveal: false })}
         onCloseSession={session => void archiveSession(session)}
         onCreateSession={createSessionInFocus}
         onArchiveFocus={focus => void archiveFocusRecord(focus)}
@@ -284,6 +287,7 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
         onRenameSession={(session, title) => void renameSession(session, title)}
         onUseAutomaticSessionTitle={session => void resetSessionTitleToAuto(session)}
         onToggleSessionFollowUp={session => void toggleSessionFollowUp(session)}
+        onSetSessionAside={session => void setSessionAside(session)}
         onRenameFocus={(focus, title) => void renameFocus(focus, title)}
         onRenameProject={(project, name) => void renameProject(project, name)}
         onRevealPath={path => void revealPath(path)}

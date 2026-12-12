@@ -2,6 +2,7 @@ import {
   Archive,
   ArrowCounterClockwise,
   BookmarkSimple,
+  CheckCircle,
   PencilSimple,
 } from '@phosphor-icons/react';
 
@@ -19,6 +20,9 @@ export interface SessionMenuHandlers {
   // Toggle the follow-up flag. The builder picks the label/icon from
   // `state.followingUp`; the caller does the actual set/clear.
   onToggleFollowUp: () => void;
+  // Mark the session "done for now" (out of the Now set until its next turn).
+  // Shown only while the session is in play.
+  onSetAside: () => void;
   onArchive: () => void;
 }
 
@@ -28,6 +32,8 @@ export interface SessionMenuState {
   // Whether this session currently carries a live follow-up flag, so the toggle
   // reads "Clear follow-up" instead of "Mark for follow-up".
   followingUp: boolean;
+  // Whether the session is in the Now working set, so "Done for now" applies.
+  inPlay: boolean;
 }
 
 // The single source of truth for a session's context menu, shared by the left nav
@@ -68,6 +74,14 @@ export function buildSessionMenuItems(
     dividerBefore: true,
     onSelect: handlers.onToggleFollowUp,
   });
+  if (state.inPlay) {
+    items.push({
+      id: 'set-aside',
+      label: 'Done for now',
+      icon: <CheckCircle size={15} />,
+      onSelect: handlers.onSetAside,
+    });
+  }
   items.push({
     id: 'archive',
     label: 'Archive session',

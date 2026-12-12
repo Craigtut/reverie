@@ -316,3 +316,24 @@ export const rowAddClass = css({
   _disabled: { opacity: 0.4, cursor: 'default', _hover: { background: 'transparent' } },
   '& svg': { color: 'var(--text-3)', flexShrink: 0 },
 });
+
+// A small uppercase section header in the nav list ("Now", "Projects"), with an
+// optional trailing icon button.
+export const sectionLabelClass = css({
+  padding: '14px 6px 4px 10px',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  '& button': {
+    color: 'var(--text-3)',
+    width: '24px',
+    height: '24px',
+    display: 'grid',
+    placeItems: 'center',
+    borderRadius: '7px',
+    cursor: 'pointer',
+    transition: 'background 130ms ease, color 130ms ease',
+    _hover: { background: 'var(--surface-2)', color: 'var(--text)' },
+    _disabled: { opacity: 0.4, cursor: 'default', _hover: { background: 'transparent' } },
+  },
+});

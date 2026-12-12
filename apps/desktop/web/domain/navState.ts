@@ -126,7 +126,12 @@ export function reconcilePersistedView(
     selectedFocusId,
     selectedSessionId,
     surfaceMode,
-    collapsedProjectIds: persisted.collapsedProjectIds.filter(id => projectIds.has(id)),
+    // A cold open starts with every project collapsed: the Now section carries
+    // the sessions in play, so the tree opens as a quiet map rather than a long
+    // scroll. A soft reload keeps the accordion exactly as it was.
+    collapsedProjectIds: options.isSoftReload
+      ? persisted.collapsedProjectIds.filter(id => projectIds.has(id))
+      : shell.projects.map(project => project.id),
     expandedFocusIds: persisted.expandedFocusIds.filter(id => focusIds.has(id)),
     generalCollapsed: persisted.generalCollapsed,
   };

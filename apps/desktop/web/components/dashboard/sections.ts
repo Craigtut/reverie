@@ -56,6 +56,9 @@ export const DASHBOARD_SECTIONS: DashboardSection[] = [
   },
   { key: 'finished', title: 'Ready for you', tone: 'recent', variant: 'card', home: true },
   { key: 'followup', title: 'Follow up', tone: 'recent', variant: 'card', home: true },
+  // Seen but still in play: the ball is in your court. Viewing does not drop a
+  // session out of here; a reply, "done for now", or IN_PLAY_WINDOW_MS does.
+  { key: 'yourturn', title: 'Your turn', tone: 'recent', variant: 'card', home: true },
   // Working renders as full cards (not a one-line strip) so a workspace of busy
   // agents reads as alive, "your agents are doing something right now," with each
   // card's live "now doing X" caption and animated state cell carrying the motion.

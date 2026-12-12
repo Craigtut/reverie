@@ -1,7 +1,14 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 
 import { setUserHome } from './constants';
-import { average, errorMessage, folderNameFromPath, shortenCwd, shortId } from './format';
+import {
+  average,
+  compactAge,
+  errorMessage,
+  folderNameFromPath,
+  shortenCwd,
+  shortId,
+} from './format';
 
 // shortenCwd reads the OS home the backend resolves at startup; pin a known
 // value so home-substitution is deterministic in tests.
@@ -162,5 +169,28 @@ describe('errorMessage', () => {
     expect(errorMessage(null)).toBe('null');
     expect(errorMessage(undefined)).toBe('undefined');
     expect(errorMessage({ toString: () => 'obj' })).toBe('obj');
+  });
+});
+
+describe('compactAge', () => {
+  const now = Date.parse('2026-12-11T12:00:00.000Z');
+  const ago = (ms: number) => compactAge(now - ms, now);
+  const MIN = 60_000;
+  const HOUR = 60 * MIN;
+  const DAY = 24 * HOUR;
+
+  it('steps from minutes up to years in short units', () => {
+    expect(ago(20_000)).toBe('now');
+    expect(ago(5 * MIN)).toBe('5m');
+    expect(ago(3 * HOUR)).toBe('3h');
+    expect(ago(2 * DAY)).toBe('2d');
+    expect(ago(13 * DAY)).toBe('13d');
+    expect(ago(21 * DAY)).toBe('3w');
+    expect(ago(120 * DAY)).toBe('4mo');
+    expect(ago(400 * DAY)).toBe('1y');
+  });
+
+  it('treats a future timestamp as now', () => {
+    expect(compactAge(now + HOUR, now)).toBe('now');
   });
 });

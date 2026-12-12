@@ -224,4 +224,15 @@ describe('reconcilePersistedView', () => {
     expect(view.collapsedProjectIds).toEqual(['project-1']);
     expect(view.expandedFocusIds).toEqual(['focus-1']);
   });
+
+  it('cold open collapses every project; soft reload keeps the accordion', () => {
+    const persisted = makeView({ collapsedProjectIds: [] });
+    const shell = makeShell();
+    expect(
+      reconcilePersistedView(persisted, shell, { isSoftReload: false }).collapsedProjectIds,
+    ).toEqual(['project-1']);
+    expect(
+      reconcilePersistedView(persisted, shell, { isSoftReload: true }).collapsedProjectIds,
+    ).toEqual([]);
+  });
 });

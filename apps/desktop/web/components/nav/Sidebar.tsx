@@ -17,13 +17,20 @@ import {
   activeSessionsInFocus,
   activeWorkspaceSessions,
   activityForSession,
+  buildNowRuns,
   cellStateFor,
+  compactAge,
+  deriveSessionState,
   isFollowingUp,
+  isInPlayState,
+  lastTurnAtMs,
   primaryGeneralFocus,
   rollupSessionStates,
 } from '../../domain';
 import type {
   ActivityState,
+  CellSessionState,
+  SessionState,
   CreationMode,
   SessionTerminalBinding,
   ShellFocus,
@@ -33,7 +40,7 @@ import type {
   WorkspaceShellSnapshot,
 } from '../../domain';
 import { useGitStatusStore, useNavigationStore } from '../../store';
-import { useSidebarFolderDrop, SIDEBAR_PROJECT_DROP_ZONE } from '../../hooks';
+import { useMinuteClock, useSidebarFolderDrop, SIDEBAR_PROJECT_DROP_ZONE } from '../../hooks';
 import { ReverieMark, TrafficLights } from '../chrome';
 import { Typography } from '../primitives/Typography';
 import { OverlayScrollbar } from '../primitives/OverlayScrollbar';
@@ -42,15 +49,10 @@ import { SidebarDropOverlay } from './SidebarDropOverlay';
 import { UpdateNavRow } from './UpdateNavRow';
 import { FocusRow } from './FocusRow';
 import { SessionRow } from './SessionRow';
+import { NowSection } from './NowSection';
 import { NavContextMenu, type NavMenuItem, type NavMenuModel } from './NavContextMenu';
 import { buildSessionMenuItems } from './sessionMenu';
-import {
-  liveIconAttrs,
-  liveStatusIconClass,
-  rowAddClass,
-  rowAttentionBadgeClass,
-  rowReadyBadgeClass,
-} from './navStyles';
+import { liveIconAttrs, liveStatusIconClass, rowAddClass, sectionLabelClass } from './navStyles';
 import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { NavDndProvider } from './NavDndProvider';
 import { SortableRow } from './SortableRow';
@@ -78,6 +80,9 @@ export interface SidebarProps {
   onOpenProject: (projectId: string) => void;
   onOpenFocus: (projectId: string | null, focusId: string) => void;
   onOpenSession: (session: ShellSession) => void;
+  // Open a session without expanding its project and topic in the tree (the Now
+  // rows: the row is already on screen, and the user's collapsed tree stays put).
+  onOpenSessionInPlace: (session: ShellSession) => void;
   onCloseSession: (session: ShellSession) => void;
   onCreateSession: (projectId: string | null, focusId: string) => void;
   onArchiveFocus: (focus: ShellFocus) => void;
@@ -94,6 +99,8 @@ export interface SidebarProps {
   onUseAutomaticSessionTitle: (session: ShellSession) => void;
   // Toggle a session's follow-up flag from its right-click menu.
   onToggleSessionFollowUp: (session: ShellSession) => void;
+  // Mark a session "done for now": out of the Now set until its next turn.
+  onSetSessionAside: (session: ShellSession) => void;
   onRenameFocus: (focus: ShellFocus, title: string) => void;
   onRenameProject: (project: ShellProject, name: string) => void;
   onRevealPath: (path: string) => void;
@@ -120,6 +127,7 @@ export function Sidebar({
   onOpenProject,
   onOpenFocus,
   onOpenSession,
+  onOpenSessionInPlace,
   onCloseSession,
   onCreateSession,
   onArchiveFocus,
@@ -130,6 +138,7 @@ export function Sidebar({
   onRenameSession,
   onUseAutomaticSessionTitle,
   onToggleSessionFollowUp,
+  onSetSessionAside,
   onRenameFocus,
   onRenameProject,
   onRevealPath,
@@ -155,10 +164,54 @@ export function Sidebar({
   // looking at it). Only the terminal surface counts as viewing; on other
   // surfaces nothing is being viewed, so a finished result still shows.
   const viewedSessionId = surfaceMode === 'terminal' ? selectedSessionId : null;
+  // Time moves sessions out of play and ages the labels, so re-derive on a
+  // minute clock as well as on every state change.
+  const nowMs = useMinuteClock();
+
+  // Each session's derived state, cell, and last-turn time, computed once per
+  // render and shared by the Now set, the Earlier list, and the tree rows, so
+  // all three always agree on which sessions are in play.
+  const sessionInfo = new Map<string, SessionInfo>();
+  for (const session of shell.sessions) {
+    if (session.archived) continue;
+    const isBound = Boolean(sessionTerminalBindings[session.id]);
+    const activity = activityForSession(session, cortexActivity);
+    const isViewed = session.id === viewedSessionId;
+    sessionInfo.set(session.id, {
+      activity,
+      state: deriveSessionState(session, isBound, activity, isViewed, nowMs),
+      cell: cellStateFor(session, isBound, activity, isViewed, nowMs),
+      lastTurnMs: lastTurnAtMs(session, activity),
+    });
+  }
+  const infoFor = (session: ShellSession): SessionInfo =>
+    sessionInfo.get(session.id) ?? {
+      activity: null,
+      state: 'idle',
+      cell: 'idle',
+      lastTurnMs: null,
+    };
+  // A dormant row's age label; live and in-play rows keep their state cell.
+  const dormantAge = (info: SessionInfo): string | null =>
+    info.state === 'idle' && info.lastTurnMs != null ? compactAge(info.lastTurnMs, nowMs) : null;
+  // A container's age: the freshest turn of any session inside it. A session
+  // that was never launched has not taken a turn, so its creation time does not
+  // count.
+  const freshestAge = (sessions: ShellSession[]): string | null => {
+    let freshest: number | null = null;
+    for (const session of sessions) {
+      const info = infoFor(session);
+      if (info.state === 'fresh') continue;
+      const turn = info.lastTurnMs;
+      if (turn != null && (freshest == null || turn > freshest)) freshest = turn;
+    }
+    return freshest == null ? null : compactAge(freshest, nowMs);
+  };
 
   // Inline rename + right-click menu state. The id of the row being edited (a
-  // session, topic, or project id) and the menu model both live here because the
-  // rows and the menu all render inside this rail. A rename commit clears the id
+  // session, topic, or project id; a Now or Earlier row prefixes the session id
+  // with its list, since the same session also has a tree row) and the menu model
+  // both live here because the rows and the menu all render inside this rail. A rename commit clears the id
   // and forwards the value; the editor's blur path commits too, so clicking away
   // saves rather than discards.
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -180,17 +233,61 @@ export function Sidebar({
   // Session menu: built from the shared builder so a right-click on a session
   // reads identically here and on every dashboard card. The sidebar binds rename
   // to its own inline editor; the rest forward straight to the shell handlers.
-  function sessionMenuItems(session: ShellSession): NavMenuItem[] {
-    const followingUp = isFollowingUp(session, activityForSession(session, cortexActivity));
+  function sessionMenuItems(session: ShellSession, renameKey = session.id): NavMenuItem[] {
+    const info = infoFor(session);
     return buildSessionMenuItems(
       session,
-      { followingUp },
+      { followingUp: isFollowingUp(session, info.activity), inPlay: isInPlayState(info.state) },
       {
-        onRename: () => setRenamingId(session.id),
+        onRename: () => setRenamingId(renameKey),
         onUseAutomaticName: () => onUseAutomaticSessionTitle(session),
         onToggleFollowUp: () => onToggleSessionFollowUp(session),
+        onSetAside: () => onSetSessionAside(session),
         onArchive: () => onCloseSession(session),
       },
+    );
+  }
+
+  // One row in the Now or Earlier list. Same row as the tree's, opened in place
+  // (no tree expansion). A Now row whose ball is in your court offers "done for
+  // now" on hover; anything live keeps the tree's archive action.
+  function renderListRow(session: ShellSession, list: 'now' | 'earlier') {
+    const info = infoFor(session);
+    const renameKey = `${list}:${session.id}`;
+    const canSetAside =
+      list === 'now' &&
+      (info.state === 'yourturn' || info.state === 'followup' || info.state === 'finished');
+    return (
+      <SessionRow
+        key={session.id}
+        session={session}
+        active={surfaceMode === 'terminal' && selectedSessionId === session.id}
+        cellState={info.cell}
+        followUp={isFollowingUp(session, info.activity)}
+        age={list === 'earlier' ? dormantAge(info) : null}
+        renaming={renamingId === renameKey}
+        testId={`${list}-session-row`}
+        onOpen={() => onOpenSessionInPlace(session)}
+        onClose={(event: MouseEvent<HTMLElement>) => {
+          event.stopPropagation();
+          onCloseSession(session);
+        }}
+        onSetAside={
+          canSetAside
+            ? (event: MouseEvent<HTMLElement>) => {
+                event.stopPropagation();
+                onSetSessionAside(session);
+              }
+            : undefined
+        }
+        onStartRename={() => setRenamingId(renameKey)}
+        onCommitRename={value => {
+          setRenamingId(null);
+          onRenameSession(session, value);
+        }}
+        onCancelRename={() => setRenamingId(null)}
+        onContextMenu={event => openMenu(event, sessionMenuItems(session, renameKey))}
+      />
     );
   }
 
@@ -268,14 +365,7 @@ export function Sidebar({
     return (
       <SessionDropZone focusId={focusId} sessionIds={sorted.map(session => session.id)}>
         {sorted.map(session => {
-          const isBound = Boolean(sessionTerminalBindings[session.id]);
-          const activity = activityForSession(session, cortexActivity);
-          const cellState = cellStateFor(
-            session,
-            isBound,
-            activity,
-            session.id === viewedSessionId,
-          );
+          const info = infoFor(session);
           return (
             <SortableRow
               key={session.id}
@@ -289,8 +379,9 @@ export function Sidebar({
               <SessionRow
                 session={session}
                 active={surfaceMode === 'terminal' && selectedSessionId === session.id}
-                cellState={cellState}
-                followUp={isFollowingUp(session, activity)}
+                cellState={info.cell}
+                followUp={isFollowingUp(session, info.activity)}
+                age={dormantAge(info)}
                 renaming={renamingId === session.id}
                 onOpen={() => onOpenSession(session)}
                 onClose={(event: MouseEvent<HTMLElement>) => {
@@ -351,6 +442,18 @@ export function Sidebar({
     cortexActivity,
     viewedSessionId,
   );
+  // The Now set and the Earlier list, both in tree order. Earlier holds dormant
+  // sessions whose last turn was within the past week: the ones that aged out
+  // of Now or were marked done for now.
+  const nowRuns = buildNowRuns(shell, session => isInPlayState(infoFor(session).state));
+  const earlierRuns = buildNowRuns(shell, session => {
+    const info = infoFor(session);
+    return (
+      info.state === 'idle' &&
+      info.lastTurnMs != null &&
+      nowMs - info.lastTurnMs < EARLIER_WINDOW_MS
+    );
+  });
   const sortedProjects = shell.projects
     .filter(project => !project.archived)
     .slice()
@@ -374,31 +477,35 @@ export function Sidebar({
         <ReverieMark />
       </div>
 
-      <button
-        type="button"
-        className={searchClass}
-        data-testid="focus-search"
-        aria-label="Open command palette"
-        onClick={onOpenCommandPalette}
-      >
-        <MagnifyingGlass size={14} />
-        <Typography as="span" variant="smallBody" tone="faint" className={searchPlaceholderClass}>
-          Search topics, sessions…
-        </Typography>
-        <Typography as="span" variant="tiny" tone="faint" className={searchShortcutClass}>
-          ⌘K
-        </Typography>
-      </button>
-
-      {/* Home sits with the search box in the fixed header, not in the scroll
-          list below it: it is the workspace-wide entry point, so it should stay
-          pinned while the project list scrolls. */}
-      <div className={homeRowWrapperClass}>
+      {/* Search and Home share the fixed header row. Home is an icon now: the
+          Now section below carries the working set, so Home is the expanded
+          card view of it rather than a row you visit to find your agents. Its
+          icon keeps the workspace rollup tint (amber while anything needs you,
+          a green breath while agents work), so it still signals when Now has
+          scrolled out of view. */}
+      <div className={headerRowClass}>
         <button
           type="button"
-          className={homeRowClass({ active: surfaceMode === 'dashboard' })}
+          className={searchClass}
+          data-testid="focus-search"
+          aria-label="Open command palette"
+          onClick={onOpenCommandPalette}
+        >
+          <MagnifyingGlass size={14} />
+          <Typography as="span" variant="smallBody" tone="faint" className={searchPlaceholderClass}>
+            Search topics, sessions…
+          </Typography>
+          <Typography as="span" variant="tiny" tone="faint" className={searchShortcutClass}>
+            ⌘K
+          </Typography>
+        </button>
+        <button
+          type="button"
+          className={homeButtonClass({ active: surfaceMode === 'dashboard' })}
           data-testid="home-nav-button"
           data-active={surfaceMode === 'dashboard' ? 'true' : 'false'}
+          aria-label="Home"
+          title={homeTitle(workspaceRollup.attention, workspaceRollup.finished)}
           onClick={onGoToDashboard}
         >
           <span
@@ -406,50 +513,25 @@ export function Sidebar({
             {...liveIconAttrs(workspaceRollup.active > 0, workspaceRollup.attention)}
             aria-hidden="true"
           >
-            <House size={15} weight={surfaceMode === 'dashboard' ? 'fill' : 'regular'} />
+            <House size={16} weight={surfaceMode === 'dashboard' ? 'fill' : 'regular'} />
           </span>
-          <Typography as="span" variant="smallBody" tone="inherit" className={homeRowLabelClass}>
-            Home
-          </Typography>
-          {workspaceRollup.attention > 0 || workspaceRollup.finished > 0 ? (
-            <span className={homeRowMetaClass}>
-              {workspaceRollup.attention > 0 ? (
-                <Typography
-                  as="span"
-                  variant="caption"
-                  tone="warn"
-                  className={rowAttentionBadgeClass}
-                  data-testid="home-nav-attention-count"
-                  title={`${workspaceRollup.attention} need${
-                    workspaceRollup.attention === 1 ? 's' : ''
-                  } you`}
-                >
-                  {workspaceRollup.attention}
-                </Typography>
-              ) : null}
-              {workspaceRollup.finished > 0 ? (
-                <Typography
-                  as="span"
-                  variant="caption"
-                  tone="muted"
-                  className={rowReadyBadgeClass}
-                  data-testid="home-nav-ready-count"
-                  title={`${workspaceRollup.finished} ready for you`}
-                >
-                  {workspaceRollup.finished}
-                </Typography>
-              ) : null}
-            </span>
-          ) : null}
         </button>
       </div>
 
       <div className={navViewportClass}>
         <nav className={navClass} data-testid="workspace-nav" ref={navScrollRef}>
+          <NowSection
+            runs={nowRuns}
+            earlierRuns={earlierRuns}
+            generalLabel={shell.workspace.generalLabel}
+            renderRow={session => renderListRow(session, 'now')}
+            renderEarlierRow={session => renderListRow(session, 'earlier')}
+          />
           <NavDndProvider shell={shell}>
             <ProjectGroup
               title={shell.workspace.generalLabel}
               count={generalRollup.total}
+              age={freshestAge(generalSessions)}
               attention={generalRollup.attention}
               finished={generalRollup.finished}
               expanded={!generalCollapsed}
@@ -524,6 +606,7 @@ export function Sidebar({
                       icon={expanded ? <FolderOpen size={15} /> : <Folder size={15} />}
                       title={project.name}
                       count={projectRollup.total}
+                      age={freshestAge(projectSessions)}
                       attention={projectRollup.attention}
                       finished={projectRollup.finished}
                       live={projectRollup.active > 0}
@@ -579,6 +662,7 @@ export function Sidebar({
                               <FocusRow
                                 focus={focus}
                                 rollup={focusRollup}
+                                age={freshestAge(focusSessions)}
                                 active={
                                   focus.id === selectedFocusId &&
                                   surfaceMode !== 'dashboard' &&
@@ -687,8 +771,20 @@ const titlebarClass = css({
   gap: '12px',
 });
 
+const headerRowClass = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '6px',
+  margin: '6px 14px 0',
+  paddingBottom: '10px',
+  borderBottom: '1px solid var(--line-faint)',
+  position: 'relative',
+  zIndex: 2,
+});
+
 const searchClass = css({
-  margin: '6px 14px 12px',
+  flex: 1,
+  minWidth: 0,
   padding: '8px 10px',
   background: 'var(--surface-2)',
   border: '1px solid var(--line)',
@@ -700,7 +796,6 @@ const searchClass = css({
   position: 'relative',
   zIndex: 2,
   cursor: 'pointer',
-  width: 'calc(100% - 28px)',
   textAlign: 'left',
   transition: 'border-color 120ms ease, color 120ms ease',
   _hover: { borderColor: 'var(--line-strong)', color: 'var(--text-2)' },
@@ -746,74 +841,42 @@ const navClass = css({
   '&::-webkit-scrollbar': { width: 0, height: 0 },
 });
 
-// Wraps the Home row in the fixed header (above the scroll viewport). The
-// horizontal padding matches the nav list's inset so Home stays in the same
-// position it held when it scrolled with the list; the bottom padding keeps the
-// breathing room before the scrolling content begins. A faint bottom hairline
-// closes off this fixed header the same way the settings footer's top hairline
-// closes off the footer.
-const homeRowWrapperClass = css({
-  padding: '0 8px 8px',
-  borderBottom: '1px solid var(--line-faint)',
-  position: 'relative',
-  zIndex: 2,
-});
-
-function homeRowClass({ active }: { active: boolean }) {
+// The Home button beside search: square, the same height as the search field.
+function homeButtonClass({ active }: { active: boolean }) {
   return css({
-    display: 'flex',
-    alignItems: 'center',
-    gap: '10px',
-    width: '100%',
-    padding: '7px 10px',
-    borderRadius: '8px',
+    flexShrink: 0,
+    width: '35px',
+    height: '35px',
+    display: 'grid',
+    placeItems: 'center',
+    borderRadius: '10px',
     border: '1px solid',
-    borderColor: active ? 'var(--line-strong)' : 'transparent',
-    color: active ? 'var(--text)' : 'var(--text-2)',
-    background: active ? 'var(--surface-3)' : 'transparent',
+    borderColor: active ? 'var(--line-strong)' : 'var(--line)',
+    background: active ? 'var(--surface-3)' : 'var(--surface-2)',
     cursor: 'pointer',
-    userSelect: 'none',
-    textAlign: 'left',
-    transition: 'background 120ms ease, color 120ms ease, border-color 120ms ease',
-    _hover: { background: 'var(--surface-2)', color: 'var(--text)' },
-    '& svg': { color: active ? 'var(--text)' : 'var(--text-3)', flexShrink: 0 },
+    transition: 'background 120ms ease, border-color 120ms ease',
+    _hover: { borderColor: 'var(--line-strong)' },
+    '& svg': { color: active ? 'var(--text)' : 'var(--text-3)' },
   });
 }
 
-const homeRowLabelClass = css({
-  flex: 1,
-  minWidth: 0,
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
-});
+function homeTitle(attention: number, finished: number): string {
+  const parts: string[] = [];
+  if (attention > 0) parts.push(`${attention} need${attention === 1 ? 's' : ''} you`);
+  if (finished > 0) parts.push(`${finished} ready`);
+  return parts.length > 0 ? `Home (${parts.join(', ')})` : 'Home';
+}
 
-const homeRowMetaClass = css({
-  flexShrink: 0,
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: '8px',
-  fontVariantNumeric: 'tabular-nums',
-});
+// How far back the Earlier list reaches: a week covers the sessions that aged
+// out of Now (IN_PLAY_WINDOW_MS) plus the ones set aside this week.
+const EARLIER_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
-const sectionLabelClass = css({
-  padding: '14px 6px 4px 10px',
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  '& button': {
-    color: 'var(--text-3)',
-    width: '24px',
-    height: '24px',
-    display: 'grid',
-    placeItems: 'center',
-    borderRadius: '7px',
-    cursor: 'pointer',
-    transition: 'background 130ms ease, color 130ms ease',
-    _hover: { background: 'var(--surface-2)', color: 'var(--text)' },
-    _disabled: { opacity: 0.4, cursor: 'default', _hover: { background: 'transparent' } },
-  },
-});
+interface SessionInfo {
+  activity: ActivityState | null;
+  state: SessionState;
+  cell: CellSessionState;
+  lastTurnMs: number | null;
+}
 
 const leftFooterClass = css({
   borderTop: '1px solid var(--line-faint)',

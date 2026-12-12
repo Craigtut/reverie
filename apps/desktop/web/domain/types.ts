@@ -357,6 +357,11 @@ export interface ShellSession {
   // session's workingSince, so a reply (which starts a new turn) supersedes it.
   // See isFollowingUp / deriveSessionState.
   flaggedAt?: string | null;
+  // When the user said they were done with this session for now (ISO 8601,
+  // frontend clock), or absent/null. Drops it out of the sidebar's Now working
+  // set (the `yourturn` state settles to `idle`) until its next turn, which
+  // supersedes the marker. See isSetAside / deriveSessionState.
+  setAsideAt?: string | null;
   // The catch-up "where we left off" summary generated when this session came to
   // rest while the user was away (the re-entry header). Backend-owned, rides the
   // snapshot and the session_record_changed event. Shown only while it still
@@ -596,8 +601,12 @@ export type DashboardStatus = 'attention' | 'live' | 'recent';
 //              survives viewing (unlike `finished`) and clears only when the user
 //              replies (a new working turn) or clears the flag. Orthogonal to the
 //              agent lifecycle, but rendered as its own rail, below `finished`.
+//   yourturn = the session is at rest, you have seen the latest, and it is still
+//              in play: its last turn was recent (IN_PLAY_WINDOW_MS) and you have
+//              not marked it "done for now". The ball is in your court. It
+//              settles to `idle` when the window passes or you set it aside.
 //   idle     = the session is waiting for you and you have already seen the
-//              latest. Whether its process is still alive or has exited is
+//              latest, and it is no longer in play (dormant). Whether its process is still alive or has exited is
 //              deliberately not surfaced: opening it re-attaches if live and
 //              resumes if not, so both read the same to a user. `fresh` (never
 //              launched) stays separate because there is no conversation to reopen yet.
@@ -607,6 +616,7 @@ export type SessionState =
   | 'active'
   | 'finished'
   | 'followup'
+  | 'yourturn'
   | 'idle'
   | 'fresh';
 

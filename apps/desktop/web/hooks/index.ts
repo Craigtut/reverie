@@ -12,6 +12,7 @@ export { useSpeechEngine } from './useSpeechEngine';
 export { useSpeechCapture } from './useSpeechCapture';
 export type { SpeechCapture } from './useSpeechCapture';
 export { useSessionViewed } from './useSessionViewed';
+export { useMinuteClock } from './useMinuteClock';
 export { useSessionTitle } from './useSessionTitle';
 export { useAgentClis } from './useAgentClis';
 export { useTerminalSession } from './useTerminalSession';

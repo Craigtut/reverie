@@ -10,7 +10,11 @@ import {
   enteredCurrentStateAt,
   glyphStateFor,
   groupSessionsByState,
+  IN_PLAY_WINDOW_MS,
   isFollowingUp,
+  isInPlayState,
+  isSetAside,
+  lastTurnAtMs,
   lastTurnCompletedAtMs,
   plainLanguageStatus,
   rollupSessionStates,
@@ -433,6 +437,86 @@ describe('deriveSessionState (follow-up)', () => {
   it('routes a flagged session with no activity feed to followup', () => {
     const session = makeSession({ status: 'exited', flaggedAt: '2026-06-15T00:00:00.000Z' });
     expect(deriveSessionState(session, false, null)).toBe('followup');
+  });
+});
+
+describe('deriveSessionState (your turn / in play)', () => {
+  const rest = '2026-12-10T12:00:00.000Z';
+  const restMs = Date.parse(rest);
+  const seenAfterRest = {
+    lastViewedAt: '2026-12-10T12:05:00.000Z',
+    nativeSessionRef: { kind: 'claude_code' as const, sessionId: 'native-1' },
+    stateTimeline: { workingSince: '2026-12-10T11:50:00.000Z', restingSince: rest },
+  };
+  const resting = makeActivity({
+    status: 'awaiting_input',
+    updatedAt: rest,
+    turn: { id: 't', status: 'completed', startedAt: '2026-12-10T11:50:00.000Z', endedAt: rest },
+  });
+
+  it('keeps a seen, at-rest session in play inside the window', () => {
+    const s = makeSession(seenAfterRest);
+    expect(deriveSessionState(s, true, resting, false, restMs + 60_000)).toBe('yourturn');
+    // Viewing it does not drop it out: reading the output is not handling it.
+    expect(deriveSessionState(s, true, resting, true, restMs + 60_000)).toBe('yourturn');
+    expect(cellStateFor(s, true, resting, false, restMs + 60_000)).toBe('yourturn');
+  });
+
+  it('settles to idle once the window passes', () => {
+    const s = makeSession(seenAfterRest);
+    expect(deriveSessionState(s, true, resting, false, restMs + IN_PLAY_WINDOW_MS)).toBe('idle');
+  });
+
+  it('settles to idle when set aside, until the next turn', () => {
+    const aside = makeSession({ ...seenAfterRest, setAsideAt: '2026-12-10T13:00:00.000Z' });
+    expect(isSetAside(aside, resting)).toBe(true);
+    expect(deriveSessionState(aside, true, resting, false, restMs + 60_000)).toBe('idle');
+
+    // A new turn after the marker supersedes it.
+    const replied = makeActivity({
+      status: 'working',
+      updatedAt: '2026-12-10T14:00:00.000Z',
+      turn: { id: 't2', status: 'running', startedAt: '2026-12-10T14:00:00.000Z' },
+    });
+    expect(isSetAside(aside, replied)).toBe(false);
+    expect(deriveSessionState(aside, true, replied, false, restMs + 60_000)).toBe('active');
+  });
+
+  it('applies the window to sessions with no live activity feed', () => {
+    const s = makeSession({ status: 'restorable', stateTimeline: { restingSince: rest } });
+    expect(deriveSessionState(s, false, null, false, restMs + 60_000)).toBe('yourturn');
+    expect(deriveSessionState(s, false, null, false, restMs + IN_PLAY_WINDOW_MS + 1)).toBe('idle');
+  });
+
+  it('never puts a never-launched session in play', () => {
+    const s = makeSession({ stateTimeline: { createdAt: rest } });
+    expect(deriveSessionState(s, false, null, false, restMs + 60_000)).toBe('fresh');
+  });
+
+  it('shows the follow-up flag with the your-turn ring', () => {
+    const s = makeSession({ ...seenAfterRest, flaggedAt: '2026-12-10T12:10:00.000Z' });
+    expect(deriveSessionState(s, true, resting, false, restMs + 60_000)).toBe('followup');
+    expect(cellStateFor(s, true, resting, false, restMs + 60_000)).toBe('yourturn');
+  });
+
+  it('reads the last turn from the freshest signal', () => {
+    const s = makeSession(seenAfterRest);
+    expect(lastTurnAtMs(s, resting)).toBe(restMs);
+    expect(lastTurnAtMs(makeSession(), null)).toBeNull();
+  });
+
+  it('counts only dormant and fresh sessions as out of play', () => {
+    expect(isInPlayState('idle')).toBe(false);
+    expect(isInPlayState('fresh')).toBe(false);
+    for (const state of [
+      'errored',
+      'blocked',
+      'active',
+      'finished',
+      'followup',
+      'yourturn',
+    ] as const)
+      expect(isInPlayState(state)).toBe(true);
   });
 });
 

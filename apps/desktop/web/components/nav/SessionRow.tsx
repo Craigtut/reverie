@@ -1,5 +1,5 @@
 import type { MouseEvent } from 'react';
-import { Archive, BookmarkSimple } from '@phosphor-icons/react';
+import { Archive, BookmarkSimple, Check } from '@phosphor-icons/react';
 
 import { css, cx } from '../../styled-system/css';
 import { agentTabLabel } from '../../domain';
@@ -9,17 +9,21 @@ import { Typography } from '../primitives/Typography';
 import { InlineRename } from './InlineRename';
 import {
   rowAccentClass,
+  rowActionClass,
   rowDangerActionClass,
   rowLabelClass,
+  rowMetaClass,
   rowPrimaryClass,
   rowShellClass,
   rowTrailingCapClass,
   rowTrailingClass,
 } from './navStyles';
 
-// A single session nested under a focus (or directly under General). The row
-// body opens the session; the live StateCell sits in the trailing slot and
-// crossfades to the close (archive) action on hover. An accent lights the left
+// A single session nested under a focus (or directly under General), or one of
+// the sidebar's Now rows. The row body opens the session; the live StateCell
+// sits in the trailing slot and crossfades to the row's action on hover: archive
+// in the tree, "done for now" in Now. A dormant session shows its age ("3d")
+// in place of the cell, since a resting dot says nothing a timestamp doesn't. An accent lights the left
 // gutter when this is the session on stage. Double-clicking the label (or
 // right-click -> Rename) swaps the label for an inline editor.
 export function SessionRow({
@@ -27,9 +31,12 @@ export function SessionRow({
   active,
   cellState,
   followUp,
+  age = null,
   renaming,
+  testId = 'nav-session-row',
   onOpen,
   onClose,
+  onSetAside,
   onStartRename,
   onCommitRename,
   onCancelRename,
@@ -42,9 +49,16 @@ export function SessionRow({
   // bookmark in the trailing slot so a held session is recognizable while
   // scanning the flat nav tree (where rows are not grouped into rails).
   followUp: boolean;
+  // How long since the session's last turn ("3d"), shown in place of the state
+  // cell for a dormant row. Null keeps the cell.
+  age?: string | null;
   renaming: boolean;
+  testId?: string;
   onOpen: () => void;
   onClose: (event: MouseEvent<HTMLElement>) => void;
+  // When given, the hover action is "done for now" instead of archive (the Now
+  // rows). Archive stays in the right-click menu either way.
+  onSetAside?: (event: MouseEvent<HTMLElement>) => void;
   onStartRename: () => void;
   onCommitRename: (value: string) => void;
   onCancelRename: () => void;
@@ -90,7 +104,7 @@ export function SessionRow({
           className={cx(rowPrimaryClass, sessionPrimaryClass)}
           type="button"
           onClick={onOpen}
-          data-testid="nav-session-row"
+          data-testid={testId}
           data-session-id={session.id}
           data-session-state={cellState}
         >
@@ -116,19 +130,46 @@ export function SessionRow({
             />
           ) : null}
           <span className={rowTrailingCapClass}>
-            <span className={cellWrapClass} data-row-meta="true">
-              <StateCell state={cellState} size={24} />
-            </span>
-            <button
-              className={rowDangerActionClass}
-              type="button"
-              onClick={onClose}
-              title={`Close ${label}`}
-              data-testid="nav-session-close-button"
-              data-row-action="true"
-            >
-              <Archive size={14} />
-            </button>
+            {age ? (
+              <Typography
+                as="span"
+                variant="caption"
+                tone="ghost"
+                className={rowMetaClass}
+                data-row-meta="true"
+                data-testid="nav-session-age"
+                title="Since its last turn"
+              >
+                {age}
+              </Typography>
+            ) : (
+              <span className={cellWrapClass} data-row-meta="true">
+                <StateCell state={cellState} size={24} />
+              </span>
+            )}
+            {onSetAside ? (
+              <button
+                className={rowActionClass}
+                type="button"
+                onClick={onSetAside}
+                title={`Done for now with ${label}`}
+                data-testid="nav-session-set-aside-button"
+                data-row-action="true"
+              >
+                <Check size={14} weight="bold" />
+              </button>
+            ) : (
+              <button
+                className={rowDangerActionClass}
+                type="button"
+                onClick={onClose}
+                title={`Close ${label}`}
+                data-testid="nav-session-close-button"
+                data-row-action="true"
+              >
+                <Archive size={14} />
+              </button>
+            )}
           </span>
         </div>
       )}

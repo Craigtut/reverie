@@ -14,7 +14,14 @@
 // Coordinates follow the old shader's clip space: x and y in [-1, 1] with +y up.
 // The painter maps them onto the cell canvas.
 
-export type CellState = 'fresh' | 'active' | 'idle' | 'attention' | 'error' | 'finished';
+export type CellState =
+  | 'fresh'
+  | 'active'
+  | 'idle'
+  | 'attention'
+  | 'error'
+  | 'finished'
+  | 'yourturn';
 
 // A one-shot overlay played on a specific state change (see TRANSITIONS in
 // stateField.ts). Each kind has a branch in `transitionOverlay`.
@@ -150,6 +157,15 @@ function field(gx: number, gy: number, input: FieldInput, out: SizeBright) {
       const even = 0.32 + 0.5 * smoothstep(1.5, 0, r);
       out.s = clamp(mix(0.24, even, settle) + bloom * 0.5, 0, 1);
       out.b = clamp(mix(0.26, even, settle) + bloom * 0.5, 0, 1);
+      return;
+    }
+    case 'yourturn': {
+      // Seen, at rest, and still in play: a still ring with a hollow center.
+      // Reads as "open, waiting on you", between finished's full lattice and
+      // idle's dim center. Static, so it costs nothing once painted.
+      const ring = smoothstep(0.42, 0.85, r) * smoothstep(1.45, 0.95, r);
+      out.s = 0.14 + 0.62 * ring;
+      out.b = 0.12 + 0.7 * ring;
       return;
     }
     case 'idle': {

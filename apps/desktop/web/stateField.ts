@@ -131,6 +131,7 @@ let colors: Record<CellState, [number, number, number]> = {
   // Same neutral family as idle (no status hue); the brighter, fuller lattice in
   // the motion field is what sets "finished" apart, so it reads as present, not alarming.
   finished: [0.72, 0.74, 0.8],
+  yourturn: [0.72, 0.74, 0.8],
 };
 
 function cellAge(cell: Cell, now: number): number {
@@ -410,6 +411,8 @@ export function refreshStateFieldColors() {
     // Neutral, same family as idle (--text-2); the brighter lattice, not a
     // distinct hue, is what marks it present. Monochrome guardrail.
     finished: read('--text-2', colors.finished),
+    // Same neutral as finished: the ring shape, not a hue, carries "your turn".
+    yourturn: read('--text-2', colors.yourturn),
   };
   repaintAllCells();
 }

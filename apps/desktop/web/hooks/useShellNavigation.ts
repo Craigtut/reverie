@@ -50,7 +50,11 @@ export function useShellNavigation({ model, terminal }: ShellNavigationOptions) 
     setSurfaceMode('dashboard');
   }
 
-  function openSessionFromDashboard(session: ShellSession) {
+  // `reveal` expands the session's project and topic in the tree so the active
+  // row is visible there. Opening from the sidebar's Now set passes false: the
+  // row is already on screen in Now, and expanding would undo the projects the
+  // user deliberately collapsed.
+  function openSessionFromDashboard(session: ShellSession, options: { reveal?: boolean } = {}) {
     const shell = useShellStore.getState().shell;
     const focus = shell.focuses.find(f => f.id === session.focusId);
     if (!focus) return;
@@ -59,7 +63,7 @@ export function useShellNavigation({ model, terminal }: ShellNavigationOptions) 
     setSelectedSessionId(session.id);
     setCreationMode(null);
     setSurfaceMode('terminal');
-    revealFocus(focus.projectId ?? null, session.focusId);
+    if (options.reveal !== false) revealFocus(focus.projectId ?? null, session.focusId);
     selectSessionTab(session);
   }
 

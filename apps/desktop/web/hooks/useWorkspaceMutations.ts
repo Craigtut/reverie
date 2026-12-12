@@ -508,6 +508,44 @@ export function useWorkspaceMutations({
     }
   }
 
+  // "Done for now": drop a session out of the sidebar's Now working set until
+  // its next turn. The backend also clears any follow-up flag (the two say
+  // opposite things) and stamps it viewed, so a dismissed unseen result stops
+  // reading as "Ready for you". Undo clears the marker and puts a cleared flag
+  // back.
+  async function setSessionAside(session: ShellSession) {
+    const priorFlaggedAt = session.flaggedAt ?? null;
+    try {
+      const snapshot = await invoke<WorkspaceShellSnapshot>('set_session_set_aside_at', {
+        request: { shellSessionId: session.id, setAsideAt: new Date().toISOString() },
+      });
+      setShell(snapshot);
+      useOverlayStore.getState().pushToast({
+        message: `Done for now with “${session.title}”`,
+        actionLabel: 'Undo',
+        onAction: () => void undoSessionAside(session.id, priorFlaggedAt),
+      });
+    } catch (error) {
+      appendLog(`Set aside failed: ${errorMessage(error)}`);
+    }
+  }
+
+  async function undoSessionAside(sessionId: string, priorFlaggedAt: string | null) {
+    try {
+      let snapshot = await invoke<WorkspaceShellSnapshot>('set_session_set_aside_at', {
+        request: { shellSessionId: sessionId, setAsideAt: null },
+      });
+      if (priorFlaggedAt) {
+        snapshot = await invoke<WorkspaceShellSnapshot>('set_session_flagged_at', {
+          request: { shellSessionId: sessionId, flaggedAt: priorFlaggedAt },
+        });
+      }
+      setShell(snapshot);
+    } catch (error) {
+      appendLog(`Undo set aside failed: ${errorMessage(error)}`);
+    }
+  }
+
   // Closing a session archives it: the CLI process tree is terminated, its tab
   // is dropped, and it leaves Home and the sidebar for the focus's archived
   // list. The record (title, focus, cwd, native session ref) stays, so restore
@@ -819,6 +857,7 @@ export function useWorkspaceMutations({
     revealPath,
     copyPath,
     toggleSessionFollowUp,
+    setSessionAside,
     archiveSession,
     restoreSessionTab,
     removeSessionRecord,

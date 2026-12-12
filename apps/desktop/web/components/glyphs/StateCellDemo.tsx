@@ -10,7 +10,8 @@ import { StateCell } from './StateCell';
 // they ship at. Not wired into the app shell.
 const STATES: { state: CellState; label: string; note: string }[] = [
   { state: 'fresh', label: 'Fresh', note: 'created, never launched (near-still seed)' },
-  { state: 'idle', label: 'Idle', note: 'alive, waiting for your next prompt' },
+  { state: 'idle', label: 'Idle', note: 'dormant: seen, at rest, out of play' },
+  { state: 'yourturn', label: 'Your turn', note: 'seen, at rest, still in play: a still ring' },
   { state: 'active', label: 'Working', note: 'mid-turn, the presence drifts' },
   { state: 'attention', label: 'Attention', note: 'awaiting you, rings ping outward' },
   { state: 'error', label: 'Error', note: 'hard error, faster red rings' },

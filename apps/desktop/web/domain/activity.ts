@@ -172,6 +172,51 @@ export function isFollowingUp(session: ShellSession, activity: ActivityState | n
   return workedMs == null || workedMs <= flaggedMs;
 }
 
+// How long a seen, at-rest session stays in play (the `yourturn` state, and so
+// the sidebar's Now set) after its last turn before it settles to dormant idle.
+// Three days covers a weekend away without letting a week of old sessions pile
+// up. Nobody reliably says "I'm done with this one", so age is the backstop.
+export const IN_PLAY_WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
+
+// The last time this session's conversation moved, in epoch ms: a turn started
+// (workingSince / the live turn), a turn came to rest, or (for a session that
+// has not taken a turn yet) when it was created. Looking at a session is not a
+// turn, so lastViewedAt is deliberately ignored. Drives both the in-play window
+// and the age label on dormant rows, so the label and the age-out always agree.
+export function lastTurnAtMs(session: ShellSession, activity: ActivityState | null): number | null {
+  const tl = session.stateTimeline;
+  return maxMs(
+    workedSinceMs(session, activity),
+    restedAtMs(activity, tl?.restingSince),
+    parseMs(tl?.restingSince),
+    parseMs(tl?.createdAt),
+  );
+}
+
+// Whether the user marked this session "done for now" and it has not taken a
+// turn since. A later turn supersedes the marker, the same derived pattern as
+// the follow-up flag.
+export function isSetAside(session: ShellSession, activity: ActivityState | null): boolean {
+  const asideMs = parseMs(session.setAsideAt);
+  if (asideMs == null) return false;
+  const turnMs = lastTurnAtMs(session, activity);
+  return turnMs == null || turnMs <= asideMs;
+}
+
+// Whether a seen, at-rest session is still in play: it took a turn within the
+// window and has not been set aside. Only consulted for sessions that are
+// already at rest and seen; live states outrank it in deriveSessionState.
+function isStillInPlay(
+  session: ShellSession,
+  activity: ActivityState | null,
+  nowMs: number,
+): boolean {
+  const turnMs = lastTurnAtMs(session, activity);
+  if (turnMs == null) return false;
+  if (nowMs - turnMs >= IN_PLAY_WINDOW_MS) return false;
+  return !isSetAside(session, activity);
+}
+
 // Group a session into one of the user-facing states the dashboard and focus
 // view partition by. Live activity wins; the persisted record status is the
 // fallback. Key distinctions:
@@ -193,6 +238,10 @@ export function isFollowingUp(session: ShellSession, activity: ActivityState | n
 //                unseen result still surfaces first, and below `active`/`working`
 //                so an in-progress reply reads truthfully; it clears once the user
 //                replies. Surfaces only for at-rest sessions.
+//   - yourturn = seen and at rest, but still in play: it took a turn within
+//                IN_PLAY_WINDOW_MS and was not set aside. Viewing does not clear
+//                it (reading the output is not the same as handling it); it
+//                settles to idle when the window passes or you set it aside.
 //   - errored  = an unrecoverable error or a failed restore: the agent is stuck.
 //   - blocked  = a blocking ask the agent raised (a permission gate, or a
 //                question / plan approval), not the everyday "waiting for input"
@@ -206,6 +255,7 @@ export function deriveSessionState(
   isBound: boolean,
   activity: ActivityState | null,
   isViewed = false,
+  nowMs = Date.now(),
 ): SessionState {
   if (activity) {
     // An unrecoverable error means the agent is stuck and cannot continue on its
@@ -225,6 +275,7 @@ export function deriveSessionState(
     // A seen-but-held session the user flagged for follow-up (and hasn't replied
     // to since). Ranks under `finished` so a fresh unseen result wins.
     if (isFollowingUp(session, activity)) return 'followup';
+    if (isStillInPlay(session, activity, nowMs)) return 'yourturn';
     return 'idle';
   }
   if (session.status === 'restore_failed') return 'errored';
@@ -234,9 +285,17 @@ export function deriveSessionState(
   // genuinely no conversation to reopen. A bound not_started session is mid
   // launch, so it is already alive (idle), not fresh.
   if (session.status === 'not_started' && !isBound && !session.nativeSessionRef) return 'fresh';
+  if (isStillInPlay(session, null, nowMs)) return 'yourturn';
   // Alive (running / bound) and exited-but-resumable both rest here: open
   // re-attaches or resumes transparently, so a user need not tell them apart.
   return 'idle';
+}
+
+// The states that put a session in the sidebar's Now working set: anything live,
+// anything that needs you, and anything still in play. Only dormant `idle` and
+// never-launched `fresh` stay out.
+export function isInPlayState(state: SessionState): boolean {
+  return state !== 'idle' && state !== 'fresh';
 }
 
 // Map a session state onto the existing card/rail tone so the card's color
@@ -246,7 +305,7 @@ export function deriveSessionState(
 export function dashboardToneForState(state: SessionState): DashboardStatus {
   if (state === 'errored' || state === 'blocked') return 'attention';
   if (state === 'active') return 'live';
-  return 'recent'; // finished | followup | idle | fresh
+  return 'recent'; // finished | followup | yourturn | idle | fresh
 }
 
 // What the left nav surfaces about a group of sessions (a focus, a project, or
@@ -299,24 +358,31 @@ export function rollupSessionStates(
 
 // The state the live WebGL StateCell renders. A superset of SessionState that
 // splits out a hard (unrecoverable) error so it can ping red rather than amber.
-export type CellSessionState = 'fresh' | 'active' | 'idle' | 'attention' | 'error' | 'finished';
+export type CellSessionState =
+  | 'fresh'
+  | 'active'
+  | 'idle'
+  | 'attention'
+  | 'error'
+  | 'finished'
+  | 'yourturn';
 
 export function cellStateFor(
   session: ShellSession,
   isBound: boolean,
   activity: ActivityState | null,
   isViewed = false,
+  nowMs = Date.now(),
 ): CellSessionState {
   if (activity?.lastError && !activity.lastError.recoverable) return 'error';
-  const state = deriveSessionState(session, isBound, activity, isViewed);
+  const state = deriveSessionState(session, isBound, activity, isViewed, nowMs);
   // Map the home's tier states onto the dot's narrower vocabulary: a hard error
-  // pings red (`error`), a blocking ask pings amber (`attention`). The follow-up
-  // flag is an orthogonal user marker shown by a separate bookmark, not the dot,
-  // so a flagged at-rest session keeps rendering as idle and the dot never
-  // invents a state.
+  // pings red (`error`), a blocking ask pings amber (`attention`). A follow-up
+  // flag means the same thing as "your turn" (the ball is in your court), so it
+  // shares the yourturn ring; the bookmark beside it says it was hand-held.
   if (state === 'errored') return 'error';
   if (state === 'blocked') return 'attention';
-  if (state === 'followup') return 'idle';
+  if (state === 'followup') return 'yourturn';
   return state;
 }
 
@@ -339,6 +405,7 @@ export function groupSessionsByState(
     active: [],
     finished: [],
     followup: [],
+    yourturn: [],
     idle: [],
     fresh: [],
   };
@@ -440,6 +507,10 @@ export function enteredCurrentStateAt(
     case 'followup':
       // When the user flagged it: most-recently-flagged sits at the top of the rail.
       return parseMs(session.flaggedAt);
+    case 'yourturn':
+      // When it last came to rest (or otherwise moved), the same clock the
+      // in-play window runs on.
+      return lastTurnAtMs(session, activity);
     case 'idle':
       return maxMs(parseMs(tl.restingSince), parseMs(tl.exitedAt), parseMs(session.lastViewedAt));
     case 'fresh':

@@ -38,6 +38,7 @@ export function ProjectGroup({
   icon,
   title,
   count,
+  age = null,
   attention = 0,
   finished = 0,
   live = false,
@@ -63,6 +64,9 @@ export function ProjectGroup({
   icon?: ReactNode;
   title: string;
   count: number;
+  // How long since the freshest turn inside ("2h"), shown in place of the count
+  // so a collapsed project still says whether anything in it is alive.
+  age?: string | null;
   attention?: number;
   finished?: number;
   // True when any session inside the project is actively working. Drives the
@@ -229,15 +233,16 @@ export function ProjectGroup({
             </span>
           ) : null}
           <span className={rowTrailingCapClass}>
-            {count ? (
+            {age || count ? (
               <Typography
                 as="span"
                 variant="caption"
                 tone="ghost"
                 className={rowMetaClass}
                 data-row-meta={onAdd ? 'true' : undefined}
+                title={`${count} session${count === 1 ? '' : 's'}`}
               >
-                {count}
+                {age ?? count}
               </Typography>
             ) : null}
             {onAdd ? (

@@ -35,6 +35,7 @@ import {
 export function FocusRow({
   focus,
   rollup,
+  age = null,
   active,
   expanded,
   renaming,
@@ -49,6 +50,9 @@ export function FocusRow({
 }: {
   focus: ShellFocus;
   rollup: SessionRollup;
+  // How long since the freshest turn of any session in this topic ("2h"), shown
+  // in place of the session count so a collapsed topic says whether it is alive.
+  age?: string | null;
   active: boolean;
   expanded: boolean;
   renaming: boolean;
@@ -148,15 +152,16 @@ export function FocusRow({
             </Typography>
           ) : null}
           <span className={rowTrailingCapClass}>
-            {rollup.total ? (
+            {age || rollup.total ? (
               <Typography
                 as="span"
                 variant="caption"
                 tone="ghost"
                 className={rowMetaClass}
                 data-row-meta="true"
+                title={`${rollup.total} session${rollup.total === 1 ? '' : 's'}`}
               >
-                {rollup.total}
+                {age ?? rollup.total}
               </Typography>
             ) : null}
             <button

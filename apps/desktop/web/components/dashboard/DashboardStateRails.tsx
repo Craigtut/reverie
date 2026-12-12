@@ -1,7 +1,13 @@
 import { useState, type MouseEvent, type ReactNode } from 'react';
 import { BookmarkSimple, Warning, WarningOctagon } from '@phosphor-icons/react';
 
-import { activityForSession, isFollowingUp, sortGroupByRecency } from '../../domain';
+import {
+  activityForSession,
+  deriveSessionState,
+  isFollowingUp,
+  isInPlayState,
+  sortGroupByRecency,
+} from '../../domain';
 import type {
   ActivityState,
   GroupedSessions,
@@ -33,6 +39,7 @@ export interface SessionCardActions {
   onRename: (session: ShellSession, title: string) => void;
   onUseAutomaticName: (session: ShellSession) => void;
   onToggleFollowUp: (session: ShellSession) => void;
+  onSetAside: (session: ShellSession) => void;
   onArchive: (session: ShellSession) => void;
 }
 
@@ -71,14 +78,19 @@ export function DashboardStateRails({
 
   function openSessionMenu(event: MouseEvent<HTMLElement>, session: ShellSession) {
     event.preventDefault();
-    const followingUp = isFollowingUp(session, activityForSession(session, cortexActivity));
+    const activity = activityForSession(session, cortexActivity);
+    const followingUp = isFollowingUp(session, activity);
+    const inPlay = isInPlayState(
+      deriveSessionState(session, Boolean(bindings[session.id]), activity),
+    );
     const items = buildSessionMenuItems(
       session,
-      { followingUp },
+      { followingUp, inPlay },
       {
         onRename: () => setRenamingSessionId(session.id),
         onUseAutomaticName: () => sessionActions.onUseAutomaticName(session),
         onToggleFollowUp: () => sessionActions.onToggleFollowUp(session),
+        onSetAside: () => sessionActions.onSetAside(session),
         onArchive: () => sessionActions.onArchive(session),
       },
     );

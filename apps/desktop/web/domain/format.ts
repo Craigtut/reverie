@@ -51,3 +51,21 @@ export function relativeTimeFromSeconds(timeSeconds: number): string {
   if (months < 12) return `${months}mo ago`;
   return `${Math.round(months / 12)}y ago`;
 }
+
+// A very short age for a tight slot (the sidebar's trailing cell): "now", "5m",
+// "3h", "2d", "3w", "4mo", "1y". No "ago": the slot is too narrow, and the
+// position makes the meaning plain. Coarse on purpose; callers re-render on a
+// minute clock, not every second.
+export function compactAge(thenMs: number, nowMs: number): string {
+  const minutes = Math.floor(Math.max(0, nowMs - thenMs) / 60_000);
+  if (minutes < 1) return 'now';
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  if (days < 14) return `${days}d`;
+  if (days < 60) return `${Math.floor(days / 7)}w`;
+  const months = Math.floor(days / 30);
+  if (months < 12) return `${months}mo`;
+  return `${Math.floor(days / 365)}y`;
+}
