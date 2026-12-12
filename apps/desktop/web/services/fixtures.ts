@@ -8,6 +8,7 @@ import type {
   WorkspaceShellSnapshot,
 } from '../domain';
 import type { EventHandler, UnlistenFn } from './types';
+import { makeWorkingSetFixtureSnapshot } from './fixtureWorkingSet';
 
 // The most recent frame per terminal. The history fixtures serve it as the whole
 // replayed transcript, so the harness can exercise full-history scroll without a
@@ -97,6 +98,8 @@ export async function invokeBrowserFixture<T>(
       return markFixtureSessionViewed(args) as T;
     case 'set_session_flagged_at':
       return setFixtureSessionFlaggedAt(args) as T;
+    case 'set_session_set_aside_at':
+      return setFixtureSessionSetAsideAt(args) as T;
     case 'rename_session':
       return renameFixtureSession(args) as T;
     case 'rename_focus':
@@ -333,6 +336,20 @@ function setFixtureSessionFlaggedAt(args?: Record<string, unknown>) {
   const session = fixtureShell.sessions.find(item => item.id === request.shellSessionId);
   if (!session) throw new Error(`Unknown fixture session: ${request.shellSessionId}`);
   session.flaggedAt = request.flaggedAt ?? null;
+  persistFixtureShellSnapshot();
+  return clone(fixtureShell);
+}
+
+function setFixtureSessionSetAsideAt(args?: Record<string, unknown>) {
+  const request = readRequest<{ shellSessionId: string; setAsideAt: string | null }>(args);
+  const session = fixtureShell.sessions.find(item => item.id === request.shellSessionId);
+  if (!session) throw new Error(`Unknown fixture session: ${request.shellSessionId}`);
+  // Mirror the backend: setting it clears the follow-up flag and stamps viewed.
+  if (request.setAsideAt) {
+    session.flaggedAt = null;
+    session.lastViewedAt = request.setAsideAt;
+  }
+  session.setAsideAt = request.setAsideAt ?? null;
   persistFixtureShellSnapshot();
   return clone(fixtureShell);
 }
@@ -908,6 +925,11 @@ function makeFixtureShellSnapshot(): WorkspaceShellSnapshot {
   // returns the seeded-but-empty first-launch shape.
   if (new URLSearchParams(window.location.search).get('fixture') === 'populated') {
     return makePopulatedFixtureSnapshot(workspace, generalFocus);
+  }
+  // `?fixture=workingset` is a large workspace with a realistic working set,
+  // for the sidebar's Now section (see fixtureWorkingSet.ts).
+  if (new URLSearchParams(window.location.search).get('fixture') === 'workingset') {
+    return makeWorkingSetFixtureSnapshot(workspace, generalFocus);
   }
 
   return {
