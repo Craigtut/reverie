@@ -486,6 +486,13 @@ pub struct Session {
     /// and never restamped server-side. `None` for pre-flag persisted rows.
     #[serde(default)]
     pub flagged_at: Option<String>,
+    /// When the user said they were done with this session for now (ISO 8601 /
+    /// RFC 3339, frontend clock), or `None`. Drops the session out of the
+    /// sidebar's "Now" working set until its next turn: membership is derived by
+    /// comparing this against the state timeline, so a later turn supersedes it
+    /// and it is stored verbatim, never restamped server-side.
+    #[serde(default)]
+    pub set_aside_at: Option<String>,
     /// The catch-up summary generated when this session came to rest while the
     /// user was away (the "re-entry header"). Produced by the session's own CLI
     /// over a windowed read of its transcript, persisted so it survives an app
@@ -652,6 +659,7 @@ impl Session {
                 ..SessionStateTimeline::default()
             },
             flagged_at: None,
+            set_aside_at: None,
             reentry_summary: None,
         }
     }

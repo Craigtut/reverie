@@ -506,6 +506,25 @@ impl WorkspaceService {
         })
     }
 
+    /// Mark a session "done for now", or undo that. Setting it also clears the
+    /// follow-up flag (the two say opposite things) and stamps the session as
+    /// viewed, so an unseen result the user dismissed stops reading as "Ready for
+    /// you". `set_aside_at` is the frontend clock's ISO 8601 timestamp, stored
+    /// verbatim. `None` only clears the marker and leaves the rest untouched.
+    pub fn set_session_set_aside_at(
+        &self,
+        session_id: SessionId,
+        set_aside_at: Option<String>,
+    ) -> Result<WorkspaceSnapshot> {
+        self.update_session(session_id, |session| {
+            if let Some(at) = &set_aside_at {
+                session.flagged_at = None;
+                session.last_viewed_at = Some(at.clone());
+            }
+            session.set_aside_at = set_aside_at;
+        })
+    }
+
     pub fn set_workspace_default_launch_policy(
         &self,
         default_launch_policy: LaunchPolicy,
@@ -1641,6 +1660,40 @@ mod tests {
         let snapshot = service.snapshot().unwrap();
         assert_eq!(snapshot.workspace.id, seed_workspace_id());
         assert_eq!(snapshot.workspace.general_label, "General");
+    }
+
+    #[test]
+    fn set_aside_clears_the_follow_up_flag_and_marks_viewed() {
+        let (_repo, service) = service();
+        let focus = make_focus(&service);
+        let snapshot = service
+            .create_session(
+                focus,
+                "Aside".to_owned(),
+                AgentKind::ClaudeCode,
+                PathBuf::from("/tmp/reverie"),
+                None,
+            )
+            .unwrap();
+        let session_id = snapshot.sessions[0].id;
+        service
+            .set_session_flagged_at(session_id, Some("2026-12-01T00:00:00.000Z".to_owned()))
+            .unwrap();
+
+        let at = "2026-12-02T00:00:00.000Z".to_owned();
+        let snapshot = service
+            .set_session_set_aside_at(session_id, Some(at.clone()))
+            .unwrap();
+        let session = &snapshot.sessions[0];
+        assert_eq!(session.set_aside_at.as_deref(), Some(at.as_str()));
+        assert_eq!(session.last_viewed_at.as_deref(), Some(at.as_str()));
+        assert!(session.flagged_at.is_none());
+
+        // Clearing only drops the marker; the viewed stamp stays.
+        let snapshot = service.set_session_set_aside_at(session_id, None).unwrap();
+        let session = &snapshot.sessions[0];
+        assert!(session.set_aside_at.is_none());
+        assert_eq!(session.last_viewed_at.as_deref(), Some(at.as_str()));
     }
 
     #[test]

@@ -300,6 +300,12 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE workspace DROP COLUMN default_dangerous_mode;
      ALTER TABLE focuses DROP COLUMN default_dangerous_mode;
      ALTER TABLE sessions DROP COLUMN dangerous_mode_override;",
+    // v29 -> v30: per-session "done for now" marker. `set_aside_at` (nullable
+    // ISO 8601) is when the user said they were done with a session for now,
+    // which drops it out of the sidebar's "Now" working set until its next turn.
+    // Derived against the session's state timeline (a later turn supersedes it),
+    // so it is stored verbatim. NULL for existing rows.
+    "ALTER TABLE sessions ADD COLUMN set_aside_at TEXT;",
 ];
 
 const CONNECTION_COLUMNS: &str = "id, participant_a, participant_b, initiator_json, status, \
@@ -312,7 +318,7 @@ const CONNECTION_MESSAGE_COLUMNS: &str =
 const SESSION_COLUMNS: &str = "id, focus_id, title, agent_kind, cwd, native_session_ref_json, \
      launch_mode, launch_policy_override, status, last_exit_code, \
      latest_activity_json, archived, sort_order, last_viewed_at, state_timeline_json, \
-     custom_title, flagged_at, reentry_summary_json";
+     custom_title, flagged_at, reentry_summary_json, set_aside_at";
 
 pub struct SqliteWorkspaceRepository {
     conn: Mutex<Connection>,
@@ -761,8 +767,8 @@ fn upsert_session_row(conn: &Connection, session: &Session) -> RepoResult<()> {
             id, focus_id, title, agent_kind, cwd, native_session_ref_json, launch_mode,
             launch_policy_override, status, last_exit_code, latest_activity_json,
             archived, sort_order, last_viewed_at, state_timeline_json, custom_title,
-            flagged_at, reentry_summary_json
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+            flagged_at, reentry_summary_json, set_aside_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
          ON CONFLICT(id) DO UPDATE SET
             focus_id = excluded.focus_id, title = excluded.title,
             agent_kind = excluded.agent_kind, cwd = excluded.cwd,
@@ -777,7 +783,8 @@ fn upsert_session_row(conn: &Connection, session: &Session) -> RepoResult<()> {
             state_timeline_json = excluded.state_timeline_json,
             custom_title = excluded.custom_title,
             flagged_at = excluded.flagged_at,
-            reentry_summary_json = excluded.reentry_summary_json",
+            reentry_summary_json = excluded.reentry_summary_json,
+            set_aside_at = excluded.set_aside_at",
         params![
             session.id.to_string(),
             session.focus_id.to_string(),
@@ -801,6 +808,7 @@ fn upsert_session_row(conn: &Connection, session: &Session) -> RepoResult<()> {
             session.custom_title,
             session.flagged_at,
             reentry_summary_json,
+            session.set_aside_at,
         ],
     )
     .map_err(backend)?;
@@ -1168,6 +1176,7 @@ fn read_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         state_timeline: state_timeline_from_db(row.get::<_, Option<String>>(14)?)?,
         flagged_at: row.get::<_, Option<String>>(16)?,
         reentry_summary: reentry_summary_from_db(row.get::<_, Option<String>>(17)?)?,
+        set_aside_at: row.get::<_, Option<String>>(18)?,
     })
 }
 

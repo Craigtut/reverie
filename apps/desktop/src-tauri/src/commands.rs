@@ -153,6 +153,15 @@ pub(crate) struct SetSessionFlaggedAtRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct SetSessionSetAsideAtRequest {
+    shell_session_id: SessionId,
+    /// Frontend-clock ISO 8601 timestamp when the user marked the session "done
+    /// for now", or `None` to undo it. Stored verbatim.
+    set_aside_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct DismissSessionReentryRequest {
     shell_session_id: SessionId,
 }
@@ -999,6 +1008,19 @@ pub(crate) fn set_session_flagged_at(
 ) -> Result<WorkspaceSnapshot, String> {
     service
         .set_session_flagged_at(request.shell_session_id, request.flagged_at)
+        .map_err(|err| err.to_string())
+}
+
+/// Mark a session "done for now" (drops it out of the sidebar's Now working set
+/// until its next turn), or undo it. Setting it also clears the follow-up flag
+/// and stamps the session viewed.
+#[tauri::command]
+pub(crate) fn set_session_set_aside_at(
+    service: State<'_, WorkspaceService>,
+    request: SetSessionSetAsideAtRequest,
+) -> Result<WorkspaceSnapshot, String> {
+    service
+        .set_session_set_aside_at(request.shell_session_id, request.set_aside_at)
         .map_err(|err| err.to_string())
 }
 

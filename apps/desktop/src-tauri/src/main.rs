@@ -587,6 +587,7 @@ fn main() {
             commands::set_session_launch_policy,
             commands::mark_session_viewed,
             commands::set_session_flagged_at,
+            commands::set_session_set_aside_at,
             commands::dismiss_session_reentry,
             commands::resolve_permission,
             commands::rename_session,
