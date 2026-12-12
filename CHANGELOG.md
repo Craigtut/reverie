@@ -7,6 +7,27 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-11
+
+### Added
+- The sidebar shows the sessions you are actively working with at the top, above
+  the project tree: anything working, waiting on you, ready to review, or still
+  your turn. Rows keep the tree's order and a small project / topic label, and
+  the section hides itself when nothing is in play.
+- A "your turn" state: a session you have looked at but not yet replied to stays
+  in play instead of dropping to idle. It leaves when the agent takes its next
+  turn, when you choose "Done for now" (hover check or session menu, with Undo),
+  or after three days without a turn. An Earlier list holds the past week's.
+- Dormant sessions in the tree show how long since their last turn, and topic
+  and project rows show their freshest turn in place of the session count.
+- Home has a "Your turn" rail.
+
+### Changed
+- Home is an icon beside search instead of a row.
+- Projects start collapsed when the app opens. A reload keeps the tree as it was.
+- A session marked for follow-up shows the same ring as "your turn", and
+  "Done for now" clears the flag.
+
 ## [0.7.1] - 2026-12-11
 
 ### Fixed
