@@ -553,6 +553,7 @@ export function AgentTiles({
     kind: AgentKind;
     displayName: string;
     available: boolean;
+    disabledReason?: string;
     title: string;
     onPick: () => void;
   }[];
@@ -578,7 +579,7 @@ export function AgentTiles({
             {choice.displayName}
           </Typography>
           <Typography as="small" variant="tiny" tone={choice.available ? 'good' : 'faint'}>
-            {choice.available ? 'Ready' : 'Not found'}
+            {choice.available ? 'Ready' : (choice.disabledReason ?? 'Not found')}
           </Typography>
         </button>
       ))}

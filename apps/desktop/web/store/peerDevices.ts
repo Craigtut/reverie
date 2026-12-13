@@ -5,6 +5,7 @@ export interface PeerTarget {
   topicId: string;
   agent: string;
   policyRevision: string;
+  supportsInitialPrompt: boolean;
 }
 
 export interface PeerControl {
@@ -22,7 +23,10 @@ export interface PeerControl {
 }
 
 export type PeerAction =
-  | ({ kind: 'create'; projectId: string; prompt: string } & PeerTarget)
+  | ({ kind: 'create'; projectId: string | null; prompt: string } & Omit<
+      PeerTarget,
+      'supportsInitialPrompt'
+    >)
   | ({ kind: 'resume' } & PeerControl['resumes'][number])
   | ({ kind: 'decide'; requestId: string; allow: boolean } & PeerControl['runs'][number])
   | ({ kind: 'stop' } & PeerControl['runs'][number]);
@@ -56,6 +60,12 @@ export interface PeerWorkspace {
     status: string;
     activity?: string;
     updatedAt?: string | null;
+    customTitle?: boolean;
+    workingSince?: string | null;
+    restingSince?: string | null;
+    lastViewedAt?: string | null;
+    flaggedAt?: string | null;
+    setAsideAt?: string | null;
   }[];
 }
 

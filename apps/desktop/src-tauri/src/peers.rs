@@ -306,6 +306,10 @@ struct DesktopHost {
 }
 
 impl control::RunHost for DesktopHost {
+    fn provision_general(&self) -> anyhow::Result<std::path::PathBuf> {
+        // Leave the CLI's folder trust decision to the interactive session.
+        crate::commands::provision_general_workspace(&self.app).map_err(anyhow::Error::msg)
+    }
     fn lifecycle(&self) -> &Mutex<()> {
         &self.runtime.lifecycle
     }

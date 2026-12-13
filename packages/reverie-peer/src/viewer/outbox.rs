@@ -66,7 +66,7 @@ impl Outbox {
                 workspace
                     .topics
                     .iter()
-                    .any(|t| t.id == *topic_id && t.project_id == Some(*project_id))
+                    .any(|t| t.id == *topic_id && t.project_id == *project_id)
                     && control.targets.iter().any(|t| {
                         t.topic_id == *topic_id
                             && t.agent == *agent
@@ -201,6 +201,7 @@ mod tests {
                 terminal_id: Uuid::new_v4(),
             }],
             targets: vec![Target {
+                supports_initial_prompt: true,
                 topic_id,
                 agent: "agent".into(),
                 policy_revision: "a".into(),
@@ -222,7 +223,7 @@ mod tests {
             connection,
             operation_id: Uuid::new_v4(),
             action: Action::Create {
-                project_id,
+                project_id: Some(project_id),
                 topic_id,
                 agent: "agent".into(),
                 policy_revision: "a".into(),

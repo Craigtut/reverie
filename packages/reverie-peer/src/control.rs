@@ -37,6 +37,7 @@ pub struct Target {
     pub topic_id: Uuid,
     pub agent: String,
     pub policy_revision: String,
+    pub supports_initial_prompt: bool,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -64,7 +65,7 @@ pub struct Command {
 )]
 pub enum Action {
     Create {
-        project_id: Uuid,
+        project_id: Option<Uuid>,
         topic_id: Uuid,
         agent: String,
         policy_revision: String,

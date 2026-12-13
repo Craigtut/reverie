@@ -32,11 +32,12 @@ export function PeerSessionComposer({
 }) {
   const [prompt, setPrompt] = useState('');
   const tooLong = new TextEncoder().encode(prompt).length > 8192;
-  const disabled = !topic.projectId || tooLong;
+  const hasPromptField = targets.some(target => target.supportsInitialPrompt) || prompt.length > 0;
+  const needsEmptyPrompt = (target: PeerTarget) => !!prompt && !target.supportsInitialPrompt;
 
   // The tile click chooses the current offer and starts the session in one step.
   function start(target: PeerTarget) {
-    if (disabled || pending || !topic.projectId || topic.id !== target.topicId) return;
+    if (tooLong || pending || needsEmptyPrompt(target) || topic.id !== target.topicId) return;
     // Retain the draft until the parent opens the session on receipt.
     void send({
       kind: 'create',
@@ -72,16 +73,19 @@ export function PeerSessionComposer({
         <Typography as="p" variant="smallBody" tone="faint" className={leadClass}>
           Pick an agent. It opens in {topic.title} on {deviceName}.
         </Typography>
-        {topic.projectId && targets.length ? (
+        {targets.length ? (
           <AgentTiles
             choices={targets.map(target => ({
               kind: peerAgentKind(target.agent),
               displayName: target.agent,
-              available: true,
-              title: `Start ${target.agent} on ${deviceName}`,
+              available: !needsEmptyPrompt(target),
+              disabledReason: 'Clear the prompt',
+              title: needsEmptyPrompt(target)
+                ? `Clear the initial prompt to start ${target.agent}`
+                : `Start ${target.agent} on ${deviceName}`,
               onPick: () => start(target),
             }))}
-            disabled={disabled}
+            disabled={tooLong}
             busy={pending}
           />
         ) : (
@@ -89,7 +93,7 @@ export function PeerSessionComposer({
             No agents are available for this topic on {deviceName}.
           </Typography>
         )}
-        <details className={detailsClass}>
+        <details className={detailsClass} hidden={!hasPromptField}>
           <summary>
             <Typography variant="caption" tone="muted">
               Initial prompt (optional)

@@ -65,6 +65,7 @@ fn reconnect_refreshes_scope_before_query_and_view_after_receipt() {
             assert!(viewer.state().workspace.is_none());
             respond(Response::Page {
                 rows: vec![Row::Target(Target {
+                    supports_initial_prompt: true,
                     topic_id,
                     agent: "agent".into(),
                     policy_revision: "1".into(),
@@ -83,7 +84,7 @@ fn reconnect_refreshes_scope_before_query_and_view_after_receipt() {
                         connection,
                         operation_id,
                         action: Action::Create {
-                            project_id,
+                            project_id: Some(project_id),
                             topic_id,
                             agent: "agent".into(),
                             policy_revision: "1".into(),

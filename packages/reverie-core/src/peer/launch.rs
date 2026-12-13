@@ -1,4 +1,4 @@
-//! The owner offers ordinary launches across its projects and rechecks each
+//! The owner offers ordinary launches across its topics and rechecks each
 //! choice at reservation. No peer can override the local launch policy.
 use crate::{
     AgentAdapter, Session, WorkspaceService, WorkspaceSnapshot,
@@ -71,12 +71,10 @@ impl LaunchGrant {
     }
 
     fn executable(snapshot: &WorkspaceSnapshot, adapter: &dyn AgentAdapter) -> Option<PathBuf> {
-        // Never type a prompt into a terminal that might be awaiting trust.
-        if !adapter.supports_initial_prompt_arg()
-            || snapshot
-                .workspace
-                .disabled_agent_kinds
-                .contains(&adapter.kind())
+        if snapshot
+            .workspace
+            .disabled_agent_kinds
+            .contains(&adapter.kind())
         {
             return None;
         }
@@ -87,16 +85,26 @@ impl LaunchGrant {
     fn offer(
         &self,
         snapshot: &WorkspaceSnapshot,
-        path: &Path,
         topic: &Focus,
         adapter: &dyn AgentAdapter,
         exe: &Path,
-    ) -> Option<Target> {
+    ) -> Option<(Target, Option<PathBuf>)> {
         let policy = self.policy(snapshot, topic)?;
+        // Only a project-less topic can request a fresh scratch directory.
+        // Missing or archived projects must never fall back to General.
+        let folder = match topic.project_id {
+            Some(id) => Some(Self::folder(snapshot, id)?.to_owned()),
+            None => None,
+        };
+        let resolved = folder
+            .as_ref()
+            .map(|path| path.canonicalize())
+            .transpose()
+            .ok()?;
         let fields = serde_json::to_vec(&(
-            topic.project_id?,
-            path,
-            path.canonicalize().ok()?,
+            topic.project_id,
+            &folder,
+            resolved,
             topic.id,
             adapter.kind(),
             exe,
@@ -104,11 +112,13 @@ impl LaunchGrant {
         ))
         .ok()?;
         let revision = self.fingerprint(&fields);
-        Some(Target {
+        let target = Target {
             topic_id: topic.id,
             agent: adapter.display_name().to_owned(),
+            supports_initial_prompt: adapter.supports_initial_prompt_arg(),
             policy_revision: Uuid::from_slice(&revision[..16]).ok()?.to_string(),
-        })
+        };
+        Some((target, folder))
     }
 
     pub fn targets(&self, snapshot: &WorkspaceSnapshot) -> Vec<Target> {
@@ -118,13 +128,8 @@ impl LaunchGrant {
                 continue;
             };
             targets.extend(snapshot.focuses.iter().filter_map(|topic| {
-                self.offer(
-                    snapshot,
-                    Self::folder(snapshot, topic.project_id?)?,
-                    topic,
-                    adapter.as_ref(),
-                    &exe,
-                )
+                self.offer(snapshot, topic, adapter.as_ref(), &exe)
+                    .map(|(target, _)| target)
             }));
         }
         targets
@@ -134,6 +139,17 @@ impl LaunchGrant {
         &self,
         snapshot: &WorkspaceSnapshot,
         action: &Action,
+        provision_general: impl FnOnce() -> Result<PathBuf>,
+    ) -> Result<(Session, AgentLaunch)> {
+        self.prepare_with(snapshot, action, provision_general, Self::executable)
+    }
+
+    fn prepare_with(
+        &self,
+        snapshot: &WorkspaceSnapshot,
+        action: &Action,
+        provision_general: impl FnOnce() -> Result<PathBuf>,
+        executable: impl FnOnce(&WorkspaceSnapshot, &dyn AgentAdapter) -> Option<PathBuf>,
     ) -> Result<(Session, AgentLaunch)> {
         let Action::Create {
             project_id,
@@ -149,30 +165,39 @@ impl LaunchGrant {
             prompt.len() <= MAX_PROMPT_BYTES && !prompt.contains('\0'),
             "Invalid launch request."
         );
-        let cwd = Self::folder(snapshot, *project_id).context("Project folder changed.")?;
         let topic = snapshot
             .focuses
             .iter()
-            .find(|t| t.id == *topic_id && t.project_id == Some(*project_id))
+            .find(|t| t.id == *topic_id && t.project_id == *project_id)
             .context("Unknown topic.")?;
         let adapter = built_in_adapters()
             .into_iter()
             .find(|a| a.display_name() == agent)
             .context("Unknown agent.")?;
-        let exe = Self::executable(snapshot, adapter.as_ref()).context("Agent unavailable.")?;
-        let target = self
-            .offer(snapshot, cwd, topic, adapter.as_ref(), &exe)
+        let exe = executable(snapshot, adapter.as_ref()).context("Agent unavailable.")?;
+        let (target, folder) = self
+            .offer(snapshot, topic, adapter.as_ref(), &exe)
             .context("Topic unavailable.")?;
         ensure!(
             target.policy_revision == *policy_revision,
             "Launch policy changed."
         );
+        // Deferred PTY input could answer an unexpected trust question.
+        ensure!(
+            prompt.is_empty() || target.supports_initial_prompt,
+            "This agent must start without a prompt."
+        );
+        let cwd = match folder {
+            Some(path) => path,
+            None => provision_general()?,
+        };
+        ensure!(cwd.is_absolute() && cwd.is_dir(), "Folder unavailable.");
         let session = WorkspaceService::new_session(
             snapshot,
             *topic_id,
             agent.clone(),
             adapter.kind(),
-            cwd.to_owned(),
+            cwd,
             None,
         );
         // Keep even a flag or subcommand name in the positional prompt.
@@ -224,7 +249,82 @@ impl LaunchGrant {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Project, Workspace, agents::CodexCliAdapter};
+    use crate::{
+        Project, Workspace,
+        agents::{CodexCliAdapter, CortexAdapter},
+    };
+
+    #[test]
+    fn general_uses_owner_scratch_only_after_rechecking_the_offer() {
+        let scratch = tempfile::tempdir().unwrap();
+        let exe = scratch.path().join("agent");
+        let snapshot = WorkspaceSnapshot {
+            workspace: Workspace::new("Test", "General"),
+            projects: vec![],
+            focuses: vec![Focus::general("General", 0)],
+            sessions: vec![],
+        };
+        let grant = LaunchGrant::new(&[2; 32]);
+        let create = |adapter: &dyn AgentAdapter, prompt: &str| {
+            let (target, folder) = grant
+                .offer(&snapshot, &snapshot.focuses[0], adapter, &exe)
+                .unwrap();
+            assert!(folder.is_none());
+            Action::Create {
+                project_id: None,
+                topic_id: target.topic_id,
+                agent: target.agent,
+                policy_revision: target.policy_revision,
+                prompt: prompt.to_owned(),
+            }
+        };
+        let detect = |_: &WorkspaceSnapshot, _: &dyn AgentAdapter| Some(exe.clone());
+        let reject = |action: &Action| {
+            assert!(
+                grant
+                    .prepare_with(&snapshot, action, || panic!("scratch allocated"), detect)
+                    .is_err()
+            );
+        };
+        reject(&create(&CortexAdapter, "y"));
+        let mut stale = create(&CortexAdapter, "");
+        if let Action::Create {
+            policy_revision, ..
+        } = &mut stale
+        {
+            policy_revision.clear();
+        }
+        reject(&stale);
+        let mut mismatch = create(&CodexCliAdapter, "");
+        if let Action::Create { project_id, .. } = &mut mismatch {
+            *project_id = Some(Uuid::new_v4());
+        }
+        reject(&mismatch);
+
+        let provision = || Ok(scratch.path().to_owned());
+        let cortex = create(&CortexAdapter, "");
+        assert!(
+            grant
+                .prepare_with(&snapshot, &cortex, || anyhow::bail!("unavailable"), detect)
+                .is_err()
+        );
+        let (session, launch) = grant
+            .prepare_with(&snapshot, &cortex, provision, detect)
+            .unwrap();
+        assert_eq!(session.cwd, scratch.path());
+        assert_eq!(launch.spec.command.cwd, session.cwd);
+        assert!(launch.spec.initial_input.is_none());
+
+        let codex = create(&CodexCliAdapter, "--help");
+        let (_, launch) = grant
+            .prepare_with(&snapshot, &codex, provision, detect)
+            .unwrap();
+        assert!(launch.spec.initial_input.is_none());
+        assert_eq!(
+            launch.spec.command.args.last().unwrap(),
+            "Request from a paired device\n\n--help"
+        );
+    }
 
     #[test]
     fn offers_follow_the_project_folder_and_effective_owner_policy() {
@@ -241,14 +341,8 @@ mod tests {
         let grant = LaunchGrant::new(&[1; 32]);
         let revision = |s: &WorkspaceSnapshot| {
             grant
-                .offer(
-                    s,
-                    LaunchGrant::folder(s, project_id)?,
-                    &s.focuses[0],
-                    &CodexCliAdapter,
-                    Path::new("codex"),
-                )
-                .map(|t| t.policy_revision)
+                .offer(s, &s.focuses[0], &CodexCliAdapter, Path::new("codex"))
+                .map(|(t, _)| t.policy_revision)
         };
         let first = revision(&snapshot).unwrap();
         snapshot.workspace.default_launch_policy.permission = Some(PermissionMode::Bypass);
@@ -261,8 +355,12 @@ mod tests {
         snapshot.workspace.default_launch_policy.sandbox = Some(SandboxMode::Off);
         assert!(revision(&snapshot).is_none());
         snapshot.workspace.default_launch_policy.sandbox = Some(SandboxMode::On);
-        snapshot.focuses[0].project_id = None;
+        snapshot.projects[0].archived = true;
         assert!(revision(&snapshot).is_none());
+        snapshot.projects[0].archived = false;
+        let project_revision = revision(&snapshot).unwrap();
+        snapshot.focuses[0].project_id = None;
+        assert_ne!(revision(&snapshot).unwrap(), project_revision);
         snapshot.focuses[0].project_id = Some(project_id);
         let previous = revision(&snapshot).unwrap();
         let moved = tempfile::tempdir().unwrap();

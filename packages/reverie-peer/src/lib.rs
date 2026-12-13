@@ -59,6 +59,17 @@ pub struct Session {
     pub activity: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
+    pub custom_title: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub working_since: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resting_since: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_viewed_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flagged_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub set_aside_at: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]

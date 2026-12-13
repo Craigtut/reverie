@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 pub(super) trait RunHost: Send + Sync {
+    fn provision_general(&self) -> anyhow::Result<std::path::PathBuf>;
     fn lifecycle(&self) -> &Mutex<()>;
     fn available(&self) -> bool;
     fn live(&self, session: Uuid, terminal: Uuid) -> bool;
@@ -69,7 +70,11 @@ impl<H: RunHost> OwnerControl<H> {
             let snapshot = self.repo.load_snapshot()?;
             let (record, session, launch) = match action {
                 Action::Create { .. } => {
-                    let (session, launch) = self.grant.prepare(&snapshot, &action)?;
+                    let (session, launch) = self.grant.prepare(&snapshot, &action, || {
+                        permit
+                            .reserve(|| self.host.provision_general())
+                            .ok_or_else(|| anyhow::anyhow!("Revoked"))?
+                    })?;
                     (
                         PeerRecord {
                             digest,

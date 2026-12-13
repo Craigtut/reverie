@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{self, Read, Write};
 use uuid::Uuid;
 
-pub const VERSION: u16 = 5;
+pub const VERSION: u16 = 6;
 pub const MAX_ROWS: usize = 50_000;
 const LIMIT: usize = 8 * 1024 * 1024;
 const CHUNK: usize = 60 * 1024;

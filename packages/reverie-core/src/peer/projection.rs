@@ -51,6 +51,12 @@ pub(super) fn project(machine_id: Uuid, snapshot: &WorkspaceSnapshot) -> Workspa
                 .map(|a| label(&a.updated_at))
                 .or_else(|| s.state_timeline.created_at.as_deref().map(label)),
             topic_id: s.focus_id,
+            custom_title: s.custom_title.is_some(),
+            working_since: s.state_timeline.working_since.as_deref().map(label),
+            resting_since: s.state_timeline.resting_since.as_deref().map(label),
+            last_viewed_at: s.last_viewed_at.as_deref().map(label),
+            flagged_at: s.flagged_at.as_deref().map(label),
+            set_aside_at: s.set_aside_at.as_deref().map(label),
             title: label(s.custom_title.as_deref().unwrap_or(&s.title)),
             agent: match s.agent_kind {
                 AgentKind::ClaudeCode => ClaudeCodeAdapter.display_name(),

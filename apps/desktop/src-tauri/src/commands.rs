@@ -872,7 +872,7 @@ If the user wants to keep this work, help them move it into a real project folde
 /// exist yet at create time); the session's stored cwd is the only link back. The
 /// directory is seeded with a CLAUDE.md plus a relative AGENTS.md symlink so any
 /// CLI launched here gets the same orientation.
-fn provision_general_workspace(app: &AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn provision_general_workspace(app: &AppHandle) -> Result<PathBuf, String> {
     let root = general_sessions_root(app)?;
     ensure_private_dir(&root)?;
     let dir = root.join(uuid::Uuid::new_v4().to_string());
