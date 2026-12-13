@@ -42,6 +42,7 @@ $id = [guid]::NewGuid().ToString('N').Substring(0, 12)
 $product = "Reverie Trial $id"
 $install = Join-Path $env:LOCALAPPDATA $product
 $registry = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$product"
+$locationKey = "HKCU:\Software\muselab\$product"
 $uninstall = Join-Path $install 'uninstall.exe'
 $marker = Join-Path $install 'reverie-hosts.lock'
 $payloads = @(
@@ -111,7 +112,77 @@ function Read-Installation([string] $Version) {
     return $hashes
 }
 
-if ((Test-Path -LiteralPath $install) -or (Test-Path -LiteralPath $registry)) {
+function Build-SessionTest {
+    $artifacts = & node $zig cargo test --release --test session_host --no-run --message-format=json-render-diagnostics
+    if ($LASTEXITCODE -ne 0) { throw 'Session host test build failed.' }
+    $tests = @($artifacts | ForEach-Object {
+        $item = $_ | ConvertFrom-Json
+        if ($item.reason -eq 'compiler-artifact' -and $item.target.name -eq 'session_host' -and $item.executable) {
+            $item.executable
+        }
+    })
+    if ($tests.Count -ne 1) { throw 'Expected one session_host test binary.' }
+    return $tests[0]
+}
+
+function Assert-Payloads([hashtable] $Before, [string] $Version) {
+    $after = Read-Installation $Version
+    foreach ($file in $payloads) {
+        if ($Before[$file] -ne $after[$file]) { throw "Unexpected hash for $file in $Version." }
+    }
+}
+
+function Invoke-LiveUpgrade([string] $TestBinary) {
+    $trial = New-Item -ItemType Directory -Path (Join-Path $desktop "target/session-$id")
+    [IO.File]::WriteAllText((Join-Path $trial 'install.txt'), $install)
+    $test = Start-Process -FilePath $TestBinary -WorkingDirectory $trial.FullName -NoNewWindow -PassThru `
+        -ArgumentList '--ignored --exact installed_session_survives_upgrade --nocapture'
+    try {
+        # Keep the original process handle for ExitCode in Windows PowerShell 5.1.
+        $null = $test.Handle
+        $deadline = [DateTime]::UtcNow.AddSeconds(60)
+        while (!(Test-Path -LiteralPath (Join-Path $trial 'disconnected'))) {
+            if ($test.HasExited -or [DateTime]::UtcNow -ge $deadline) {
+                throw 'The installed session did not reach viewer disconnect.'
+            }
+            Start-Sleep -Milliseconds 100
+        }
+        Invoke-Setup $next '/S /NS /UPDATE' 0
+        $updated = Read-Installation '0.0.2'
+        if ($updated['reverie-desktop.exe'] -eq $before['reverie-desktop.exe']) {
+            throw 'The desktop executable did not change.'
+        }
+
+        # Simulate a newer host contract only on this trial's registry entry.
+        try {
+            Set-ItemProperty -LiteralPath $registry -Name ReverieHostProtocol -Value 2
+            Invoke-Setup $first '/S /NS /UPDATE' 2
+            if ((Get-ItemProperty -LiteralPath $registry).ReverieHostProtocol -ne 2) {
+                throw 'Blocked downgrade changed the registered protocol.'
+            }
+        } finally {
+            Set-ItemProperty -LiteralPath $registry -Name ReverieHostProtocol -Value 1
+        }
+        Assert-Payloads $updated '0.0.2'
+        # Run in place to observe the uninstaller's actual exit code.
+        Invoke-Setup $uninstall "/S _?=$install" 2
+        Assert-Payloads $updated '0.0.2'
+        New-Item -ItemType File -Path (Join-Path $trial 'updated') | Out-Null
+        if (!$test.WaitForExit(60000) -or $test.ExitCode -ne 0) {
+            throw 'Live session recovery failed.'
+        }
+    } finally {
+        if (!$test.HasExited) {
+            New-Item -ItemType File -Path (Join-Path $trial 'abort') | Out-Null
+            if (!$test.WaitForExit(30000)) { $test.Kill() }
+        }
+        $test.Dispose()
+    }
+    Remove-Item -LiteralPath $trial.FullName -Recurse -Force
+}
+
+if ((Test-Path -LiteralPath $install) -or (Test-Path -LiteralPath $registry) -or
+    (Test-Path -LiteralPath $locationKey)) {
     throw "Trial identity already installed: $product"
 }
 Write-Host "Rehearsing $product"
@@ -120,35 +191,33 @@ try {
     New-Item -ItemType Directory -Path target -Force | Out-Null
     $first = Build-Trial '0.0.1'
     $next = Build-Trial '0.0.2'
+    $testBinary = Build-SessionTest
     Invoke-Setup $first '/S /NS' 0
     $before = Read-Installation '0.0.1'
     foreach ($name in $payloads) {
         $lock = [IO.File]::OpenRead((Join-Path $install $name))
         try {
             Invoke-Setup $next '/S /NS /UPDATE' 2
-            $after = Read-Installation '0.0.1'
-            foreach ($file in $payloads) {
-                if ($before[$file] -ne $after[$file]) { throw "$file changed while $name was busy" }
-            }
+            Assert-Payloads $before '0.0.1'
         } finally { $lock.Dispose() }
     }
 
-    # Simulate a compatible host retaining its marker during replacement.
-    $hostLock = [IO.File]::OpenRead($marker)
-    try {
-        Invoke-Setup $next '/S /NS /UPDATE' 0
-        $updated = Read-Installation '0.0.2'
-        if ($updated['reverie-desktop.exe'] -eq $before['reverie-desktop.exe']) {
-            throw 'The desktop executable did not change.'
-        }
-        # Run in place to observe the uninstaller's actual exit code.
-        Invoke-Setup $uninstall "/S _?=$install" 2
-        Read-Installation '0.0.2' | Out-Null
-    } finally { $hostLock.Dispose() }
+    Invoke-LiveUpgrade $testBinary
 
+    # The same original package must be able to restore the complete payload.
+    Invoke-Setup $first '/S /NS /UPDATE' 0
+    Assert-Payloads $before '0.0.1'
     Invoke-Setup $uninstall '/S' 0
     if ((Test-Path -LiteralPath $registry) -or (Test-Path -LiteralPath $install)) {
         throw 'Trial installation remains after uninstall.'
+    }
+    # NSIS remembers the last install location even after a normal uninstall.
+    if (Test-Path -LiteralPath $locationKey) {
+        $key = Get-Item -LiteralPath $locationKey
+        if ($key.SubKeyCount -ne 0 -or $key.ValueCount -ne 1 -or $key.GetValue('') -ne $install) {
+            throw 'Unexpected data under the trial install location key.'
+        }
+        Remove-Item -LiteralPath $locationKey
     }
     Write-Host "Passed $product installer rehearsal."
 } finally { Pop-Location }
