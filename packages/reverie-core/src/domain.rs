@@ -137,7 +137,11 @@ impl Workspace {
             id: Uuid::new_v4(),
             name: name.into(),
             general_label: general_label.into(),
-            default_launch_policy: LaunchPolicy::default(),
+            // Only new workspaces opt into Auto. A stored empty policy still means Ask.
+            default_launch_policy: LaunchPolicy {
+                permission: Some(PermissionMode::Auto),
+                sandbox: None,
+            },
             disabled_agent_kinds: Vec::new(),
             theme: ThemeMode::Dark,
             default_agent_kind: default_agent_kind(),

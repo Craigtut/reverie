@@ -109,7 +109,7 @@ Recommended onboarding flow:
 
 1. Welcome: explain Reverie as a place to organize and resume agent sessions.
 2. CLI detection: show installed/available CLIs and missing CLIs.
-3. Safety preference: choose the launch defaults for permissions and sandboxing. New workspaces start with Ask and the agent’s sandbox default.
+3. Safety preference: choose the launch defaults for permissions and sandboxing. New workspaces start with Auto and the agent’s sandbox default.
 4. Starting point:
    - Start a general workspace session
    - Add/open a project folder

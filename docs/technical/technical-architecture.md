@@ -248,7 +248,7 @@ pub struct LaunchContext {
 
 ## Session launch settings
 
-Permission and sandbox settings inherit independently from the workspace to the topic and then the session. New workspaces default to Ask with the CLI's sandbox default. The migration carries over previous explicit YOLO choices as Bypass and previous Off choices as Ask.
+Permission and sandbox settings inherit independently from the workspace to the topic and then the session. New workspaces start in Auto with the CLI's sandbox default. Upgrades preserve existing settings, including an empty policy that resolves to Ask. The migration carries over previous explicit YOLO choices as Bypass and previous Off choices as Ask.
 
 | CLI | Ask / Auto / Bypass | Explicit sandbox choice |
 | --- | --- | --- |

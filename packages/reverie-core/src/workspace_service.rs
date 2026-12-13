@@ -32,18 +32,10 @@ use crate::terminal::TerminalSpawnSpec;
 /// regardless of which backend seeded it.
 const SEED_WORKSPACE_ID: &str = "0f70f21f-55c0-4e2a-923e-73360342db80";
 
-/// Default terminal font size (CSS px) for a freshly seeded workspace, matching
-/// the renderer's default. The frontend clamps to its supported range.
-const DEFAULT_TERMINAL_FONT_SIZE: u16 = 14;
-
 /// Bounds the persisted terminal font size to the renderer's supported range so
 /// a hand-edited or out-of-range request can never store a degenerate cell.
 const MIN_TERMINAL_FONT_SIZE: u16 = 9;
 const MAX_TERMINAL_FONT_SIZE: u16 = 24;
-
-/// Default left-panel width (CSS px) for a freshly seeded workspace, matching
-/// the shell's default grid column.
-const DEFAULT_SIDEBAR_WIDTH: u16 = 288;
 
 /// Bounds the persisted left-panel width. The minimum keeps the rail's rows
 /// readable; the maximum is a generous safety cap so a runaway drag can never
@@ -121,29 +113,7 @@ impl WorkspaceService {
     pub fn seed_with_surviving_sessions(&self, protected: &BTreeSet<SessionId>) -> Result<()> {
         let seed = Workspace {
             id: seed_workspace_id(),
-            name: "Local workspace".to_owned(),
-            general_label: "General".to_owned(),
-            default_launch_policy: LaunchPolicy::default(),
-            disabled_agent_kinds: Vec::new(),
-            theme: ThemeMode::Dark,
-            // First entry in the agent priority order (Claude Code, then Codex,
-            // then Cortex). The frontend re-points it if it is off or missing.
-            default_agent_kind: AgentKind::ClaudeCode,
-            terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
-            sidebar_width: DEFAULT_SIDEBAR_WIDTH,
-            nav_state: None,
-            keep_awake_enabled: false,
-            keep_display_awake: false,
-            crt_enabled: false,
-            voice_enabled: true,
-            voice_language: "auto".to_owned(),
-            voice_push_to_talk: true,
-            dispatch_shortcut: "CommandOrControl+Shift+Space".to_owned(),
-            dispatch_default_voice: true,
-            dispatch_window_x: None,
-            dispatch_window_y: None,
-            voice_input_device: None,
-            fullscreen_agent_kinds: Vec::new(),
+            ..Workspace::new("Local workspace", "General")
         };
         {
             let _writer = self.repo.begin_write()?;
@@ -1924,25 +1894,29 @@ mod tests {
     }
 
     #[test]
-    fn set_workspace_default_launch_policy_persists_and_round_trips() {
+    fn fresh_workspaces_start_in_auto_and_reseeding_preserves_existing_permissions() {
         use crate::domain::{PermissionMode, SandboxMode};
 
         let (_repo, service) = service();
-        assert_eq!(
-            service.snapshot().unwrap().workspace.default_launch_policy,
-            LaunchPolicy::default()
-        );
+        let initial = service.snapshot().unwrap().workspace.default_launch_policy;
+        assert_eq!(initial.permission, Some(PermissionMode::Auto));
+        assert_eq!(initial.sandbox, None);
 
-        let policy = LaunchPolicy {
-            permission: Some(PermissionMode::Auto),
-            sandbox: Some(SandboxMode::On),
-        };
-        let snapshot = service.set_workspace_default_launch_policy(policy).unwrap();
-        assert_eq!(snapshot.workspace.default_launch_policy, policy);
-        assert_eq!(
-            service.snapshot().unwrap().workspace.default_launch_policy,
-            policy
-        );
+        for policy in [
+            LaunchPolicy::default(),
+            LaunchPolicy {
+                permission: Some(PermissionMode::Ask),
+                sandbox: Some(SandboxMode::On),
+            },
+        ] {
+            let snapshot = service.set_workspace_default_launch_policy(policy).unwrap();
+            assert_eq!(snapshot.workspace.default_launch_policy, policy);
+            service.ensure_seeded().unwrap();
+            assert_eq!(
+                service.snapshot().unwrap().workspace.default_launch_policy,
+                policy
+            );
+        }
     }
 
     #[test]

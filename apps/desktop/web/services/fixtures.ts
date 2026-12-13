@@ -903,7 +903,7 @@ function makeFixtureShellSnapshot(): WorkspaceShellSnapshot {
     id: 'fixture-workspace',
     name: 'Browser fixture workspace',
     generalLabel: 'General',
-    defaultLaunchPolicy: {},
+    defaultLaunchPolicy: { permission: 'auto' },
     theme: 'dark',
     defaultAgentKind: 'cortex_code',
     terminalFontSize: 14,
