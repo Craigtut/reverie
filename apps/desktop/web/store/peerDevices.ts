@@ -113,7 +113,7 @@ type PeerRequest =
         request: { owner: string; connection: string; operationId: string; action: PeerAction };
       };
     }
-  | { command: 'peer_connect'; args: { destination: string; windows: boolean } };
+  | { command: 'peer_connect'; args: { destination: string } };
 
 const failures = {
   peer_reload: 'Could not reload saved devices. Check access to the system credential store.',

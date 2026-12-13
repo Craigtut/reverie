@@ -28,16 +28,15 @@ function render(state: Partial<PeerState> = {}) {
 }
 
 describe('Devices panel', () => {
-  it('offers temporary inbound pairing and SSH setup without collecting credentials', () => {
-    const markup = render();
-    expect(markup).toContain('Studio');
-    expect(markup).toContain('Pair this computer');
-    expect(markup).toContain('5 minutes');
-    expect(markup).toContain('SSH must already trust');
-    expect(markup).toContain('Alias or user@host');
-    expect(markup).toMatch(/macOS.*Windows/);
-    expect(markup).not.toMatch(/password|invitation|Read only/i);
-    expect(markup).toContain('type="submit" disabled');
+  it('shows only the add action until a device is requested', () => {
+    const empty = render();
+    expect(empty).toContain('Add a device');
+    expect(empty).not.toMatch(/Studio|This computer|Pair this computer|SSH|Windows|macOS|<dialog/);
+    const modal = render({ pairing: { phase: 'waiting' } });
+    expect(modal).toContain('<dialog');
+    expect(modal).toContain('SSH destination');
+    expect(modal).toContain('user@host or SSH alias');
+    expect(modal).not.toMatch(/<select|type="password"|Studio/);
   });
 
   it('requires confirmed key loss before offering a separate reset step', () => {
@@ -47,7 +46,7 @@ describe('Devices panel', () => {
     const lost = render({ loadFailed: true, error: 'Key missing', resetToken: 'current' });
     expect(lost).toMatch(/Key missing.*Try again.*Reset pairings/);
     expect(lost).not.toMatch(/Remove all pairings|Pair this computer/);
-    expect(render({ error: 'Listener unavailable' })).toContain('Pair this computer');
+    expect(render({ error: 'Listener unavailable' })).toContain('Add a device');
   });
 
   it('only offers approval for the current six-digit comparison', () => {
@@ -96,7 +95,7 @@ describe('Devices panel', () => {
       pairing: { phase: 'failed', error: 'Expired' },
       devices: [{ id: 'a', name: 'Air', phase: 'online' }],
     });
-    expect(markup).toMatch(/Expired.*Dismiss.*Air.*Online/);
+    expect(markup).toMatch(/Expired.*Try again.*Air.*Online/);
   });
 });
 
