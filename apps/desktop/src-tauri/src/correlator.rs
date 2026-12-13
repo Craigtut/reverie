@@ -160,6 +160,41 @@ fn accept_update(
 ) -> anyhow::Result<Option<(SessionActivityEvent, bool)>> {
     let persistence = service.activity();
     match update {
+        ActivityUpdate::PermissionAnswered {
+            source,
+            session_id,
+            request_id,
+            answered_at,
+        } => {
+            let key = SessionKey::Reverie(*session_id);
+            let Some(mut state) = persistence.session(&key)?.and_then(|s| s.latest_activity) else {
+                return Ok(None);
+            };
+            // Never clear a subsequent ask, a resumed run or a newer CLI event.
+            if state.status != reverie_core::ActivityStatus::AwaitingPermission
+                || !state
+                    .awaiting_permission
+                    .as_ref()
+                    .is_some_and(|q| q.id == *request_id)
+            {
+                return Ok(None);
+            }
+            state.awaiting_permission = None;
+            state.status = reverie_core::ActivityStatus::Working;
+            state.updated_at.clone_from(answered_at);
+            state.sequence = state.sequence.saturating_add(1);
+            accept_update(
+                service,
+                reconciler,
+                &ActivityUpdate::State {
+                    source: *source,
+                    key,
+                    state,
+                    fidelity: reverie_core::activity_source::Fidelity::Definitive,
+                    session_boundary: false,
+                },
+            )
+        }
         ActivityUpdate::State {
             source,
             key,

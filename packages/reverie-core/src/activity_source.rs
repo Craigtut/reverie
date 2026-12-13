@@ -74,6 +74,14 @@ pub enum Fidelity {
 /// emits the frontend event.
 #[derive(Clone, Debug)]
 pub enum ActivityUpdate {
+    /// A hook response was written. The decision itself stays off the activity
+    /// stream. A newer question or turn may already have replaced this one.
+    PermissionAnswered {
+        source: ActivitySourceKind,
+        session_id: SessionId,
+        request_id: String,
+        answered_at: String,
+    },
     State {
         source: ActivitySourceKind,
         key: SessionKey,

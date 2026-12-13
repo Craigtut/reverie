@@ -309,7 +309,7 @@ fn run_request_loop(
         let pending_permission = translated
             .as_ref()
             .and_then(permission_request_id)
-            .map(|id| approvals.register((reverie_session_id, id)));
+            .map(|id| (approvals.register((reverie_session_id, id.clone())), id));
         if let Some(update) = translated {
             let _ = tx.send(update);
         }
@@ -349,7 +349,8 @@ fn run_request_loop(
         // session) until the user decides or the wait times out. The reply carries
         // the decision in the shape the source CLI honors; a timeout replies with
         // no decision (204), so the CLI shows its own prompt. Deny-safe either way.
-        if let Some(waiter) = pending_permission {
+        if let Some((waiter, request_id)) = pending_permission {
+            let events = tx.clone();
             let timeout = request
                 .headers()
                 .iter()
@@ -361,11 +362,22 @@ fn run_request_loop(
             let spawned = thread::Builder::new()
                 .name("reverie-hook-approval-wait".to_owned())
                 .spawn(move || {
-                    let response = match waiter.wait(timeout) {
-                        Some(decision) => permission_decision_response(source, decision),
-                        None => simple_response(204, ""),
+                    let Some(decision) = waiter.wait(timeout) else {
+                        let _ = request.respond(simple_response(204, ""));
+                        return;
                     };
-                    let _ = request.respond(response);
+                    let answered_at = crate::time::now_iso8601();
+                    if request
+                        .respond(permission_decision_response(source, decision))
+                        .is_ok()
+                    {
+                        let _ = events.send(ActivityUpdate::PermissionAnswered {
+                            source: source.activity_source_kind(),
+                            session_id: reverie_session_id,
+                            request_id,
+                            answered_at,
+                        });
+                    }
                 });
             // If we somehow cannot spawn the waiter, fall back to an immediate
             // no-decision reply rather than dropping the connection silently.

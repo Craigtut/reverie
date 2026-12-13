@@ -122,6 +122,10 @@ fn claude_permission_request_translates_and_answers_from_the_card() {
         response.contains("\"behavior\":\"allow\""),
         "response: {response}"
     );
+    assert!(matches!(wait_for_update(&handle),
+        ActivityUpdate::PermissionAnswered { session_id, request_id, .. }
+            if session_id == key.0 && request_id == key.1
+    ));
 }
 
 #[test]

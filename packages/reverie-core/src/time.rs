@@ -24,9 +24,8 @@ pub fn now_iso8601() -> String {
 /// [`now_iso8601`] emits and every activity source stamps) into milliseconds
 /// since the Unix epoch. Returns `None` for any other shape, so a caller can
 /// fall back to its secondary ordering (e.g. the activity sequence) rather than
-/// misread a timestamp it cannot compare like-for-like. Only an optional `Z` is
-/// accepted after the seconds/fraction; a numeric offset or trailing junk yields
-/// `None` rather than a wall-clock read that ignores the offset.
+/// misread a timestamp it cannot compare like-for-like. CLI hooks can spell UTC
+/// as `+00:00`. Reject nonzero offsets instead of ignoring their adjustment.
 pub fn iso8601_to_epoch_millis(s: &str) -> Option<i64> {
     let bytes = s.as_bytes();
     // Fixed-width core: `YYYY-MM-DDTHH:MM:SS` is 19 bytes.
@@ -88,7 +87,7 @@ pub fn iso8601_to_epoch_millis(s: &str) -> Option<i64> {
     }
 
     match &s[idx..] {
-        "" | "Z" => {}
+        "" | "Z" | "+00:00" => {}
         _ => return None,
     }
 
@@ -193,7 +192,11 @@ mod tests {
         // A later wall-clock time compares greater even when it would be a lower
         // sequence (the process-restart case the activity guard relies on).
         let earlier = iso8601_to_epoch_millis("2026-06-14T18:04:20.000Z").unwrap();
-        let later = iso8601_to_epoch_millis("2026-06-14T18:25:27.631Z").unwrap();
+        let later = iso8601_to_epoch_millis("2026-06-14T18:25:27.631124+00:00").unwrap();
+        assert_eq!(
+            Some(later),
+            iso8601_to_epoch_millis("2026-06-14T18:25:27.631Z")
+        );
         assert!(later > earlier);
     }
 
