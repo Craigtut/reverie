@@ -17,6 +17,22 @@ pub(crate) struct Registration {
 }
 
 impl Registration {
+    // The caller owns the current run or holds the launch barrier. Keep
+    // registrations through transport loss, retire them before allowing reuse.
+    pub fn release(app: &AppHandle, session_id: SessionId) {
+        if let (Some(control), Some(registry)) = (
+            app.try_state::<HookServerControl>(),
+            app.try_state::<HookTokenRegistry>(),
+        ) {
+            if let Some((source, token)) = registry.take(session_id) {
+                control.revoke_session(source, &token);
+            }
+        }
+        if let Some(connections) = app.try_state::<Arc<ConnectionService>>() {
+            connections.unregister_session(session_id);
+        }
+    }
+
     pub fn register_hook(
         &mut self,
         control: &HookServerControl,

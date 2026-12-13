@@ -327,14 +327,17 @@ impl Monitor {
     // Record cleanup follows both the workspace commit and the update
     // acknowledgment. A retry owns the session before the live link is retired.
     fn commit_or_defer(&self) {
+        let current_run = self
+            .runtime
+            .is_current_terminal_for_session(self.run.session_id, self.run.terminal_id);
+        if let Some(id) = self.run.session_id.filter(|_| current_run) {
+            crate::terminal::ingress::Registration::release(&self.app, id);
+        }
         let owner = self.app.state::<Owner>();
         let result = (|| -> Result<()> {
             let current = read_ticket(&owner, &self.ticket)?;
             ensure!(current.settled(&owner.root), "waiting for group exit");
-            if self
-                .runtime
-                .is_current_terminal_for_session(self.run.session_id, self.run.terminal_id)
-            {
+            if current_run {
                 current
                     .run
                     .commit_exit(&self.app.state::<WorkspaceService>())?;

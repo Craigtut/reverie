@@ -675,16 +675,8 @@ fn reap_session_runtime(
     runtime
         .terminate_for_session(session_id)
         .map_err(|err| err.to_string())?;
-    if let (Some(control), Some(registry)) = (
-        app.try_state::<HookServerControl>(),
-        app.try_state::<HookTokenRegistry>(),
-    ) {
-        if let Some((source, token)) = registry.take(session_id) {
-            control.revoke_session(source, &token);
-        }
-    }
+    crate::terminal::ingress::Registration::release(app, session_id);
     cleanup_session_hook_config(app, session_id);
-    unregister_session_from_bridge(app, session_id);
     Ok(())
 }
 
@@ -1649,12 +1641,8 @@ pub(crate) fn install_launch(
         }
     }
 
-    // Inter-agent bridge wiring. If the connection service is managed (it
-    // only is on Unix and only when `start_bridge` succeeded at startup), we
-    // register this session with it and inject the three `REVERIE_*` env
-    // vars so the `reverie-bridge` helper subprocess can authenticate.
-    // Failures here log and continue: the session still starts, just
-    // without inter-agent connection capability.
+    // When the bridge is available, register this run and inject the
+    // helper's authentication environment. A missing bridge never blocks launch.
     if let Some(shell_session_id) = session_id {
         register_session_with_bridge(
             &app,
@@ -1677,10 +1665,13 @@ pub(crate) fn install_launch(
         window_visible: runtime.window_visible(),
     };
     host.start(config, registration, Targets::current(&app))
-        .map_err(|err| format!("{err:#}"))?;
-    runtime
-        .install(app.clone(), host, on_frame)
-        .map_err(|e| format!("{e:#}"))?;
+        .and_then(|_| runtime.install(app.clone(), host, on_frame))
+        .map_err(|err| {
+            if let Some(id) = session_id {
+                Registration::release(&app, id);
+            }
+            format!("{err:#}")
+        })?;
 
     Ok(terminal_id)
 }
@@ -2311,15 +2302,6 @@ fn register_session_with_bridge(
         "REVERIE_BRIDGE_SOCK".to_owned(),
         endpoints.bridge_socket.to_string_lossy().into_owned(),
     );
-}
-
-/// Remove a session from the bridge registry. Safe to call when the bridge
-/// is not enabled (no-op) or when the session was never registered
-/// (`unregister_session` is idempotent in `ConnectionService`).
-fn unregister_session_from_bridge(app: &AppHandle, session_id: SessionId) {
-    if let Some(connection_service) = app.try_state::<Arc<ConnectionService>>() {
-        connection_service.unregister_session(session_id);
-    }
 }
 
 fn build_ghostty_frame_sequence() -> Result<GhosttyFrameSequence> {

@@ -445,8 +445,12 @@ impl TerminalSessionRuntime {
                 .as_ref()
                 .unwrap()
                 .restore(app, &service, session.id);
-            connection.recover(Targets::current(app))?;
-            self.install(app.clone(), connection, None)?;
+            connection
+                .recover(Targets::current(app))
+                .and_then(|_| self.install(app.clone(), connection, None))
+                .inspect_err(|_| {
+                    crate::terminal::ingress::Registration::release(app, session.id)
+                })?;
             let _ = app.emit("terminal_inventory_changed", ());
         } else if current.settled(&owner.root) {
             *phase = "Waiting to save the exit and retire its recovery record.";
