@@ -503,13 +503,15 @@ impl WorkspaceService {
         cwd: PathBuf,
         launch_policy_override: Option<LaunchPolicy>,
     ) -> Session {
+        // Newest first: a new session takes the top of its topic, so the list
+        // reads from what you just started down to what you started long ago.
         let sort_order = snapshot
             .sessions
             .iter()
             .filter(|session| session.focus_id == focus_id && !session.archived)
             .map(|session| session.sort_order)
-            .max()
-            .map_or(0, |current| current + 10);
+            .min()
+            .map_or(0, |current| current - 10);
         let mut session = Session::new(focus_id, title, agent_kind, cwd);
         session.launch_policy_override = launch_policy_override;
         session.sort_order = sort_order;
@@ -2246,6 +2248,31 @@ mod tests {
         );
         assert_eq!(moved.cwd, s2_cwd, "cwd is preserved across the move");
         assert_eq!(moved.sort_order, 0, "placed at the requested index");
+    }
+
+    #[test]
+    fn create_session_puts_the_newest_session_first() {
+        let (_repo, service) = service();
+        let focus = make_focus(&service);
+        for title in ["Older", "Newer"] {
+            service
+                .create_session(
+                    focus,
+                    title.to_owned(),
+                    AgentKind::CortexCode,
+                    "/work".into(),
+                    None,
+                )
+                .unwrap();
+        }
+        let snapshot = service.snapshot().unwrap();
+        let titles: Vec<&str> = snapshot
+            .sessions
+            .iter()
+            .filter(|s| s.focus_id == focus)
+            .map(|s| s.title.as_str())
+            .collect();
+        assert_eq!(titles, vec!["Newer", "Older"]);
     }
 
     #[test]

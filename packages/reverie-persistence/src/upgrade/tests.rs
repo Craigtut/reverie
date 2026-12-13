@@ -335,6 +335,61 @@ fn v32_preserves_edits_and_commits_topic_with_receipt_once() {
 }
 
 #[test]
+fn v33_upgrade_lists_sessions_newest_first_and_keeps_the_original_order_in_the_backup() {
+    let fixture = Fixture::new();
+    let legacy = fixture.at_version(33);
+    let focus = Uuid::new_v4();
+    let older = Uuid::new_v4();
+    let newer = Uuid::new_v4();
+    legacy
+        .execute(
+            "INSERT INTO workspace (id, name, general_label) VALUES (?1, 'Fixture', 'General')",
+            [Uuid::new_v4().to_string()],
+        )
+        .unwrap();
+    legacy
+        .execute(
+            "INSERT INTO focuses (id, title, sort_order, archived) VALUES (?1, 'Topic', 0, 0)",
+            [focus.to_string()],
+        )
+        .unwrap();
+    for (id, title, order) in [(older, "Older", 0), (newer, "Newer", 10)] {
+        legacy
+            .execute(
+                "INSERT INTO sessions
+                (id, focus_id, title, agent_kind, cwd, launch_mode, status, archived, sort_order)
+                VALUES (?1, ?2, ?3, 'cortex_code', '/tmp', 'new', 'restorable', 0, ?4)",
+                rusqlite::params![id.to_string(), focus.to_string(), title, order],
+            )
+            .unwrap();
+    }
+    drop(legacy);
+
+    let repo = SqliteWorkspaceRepository::open(fixture.path()).unwrap();
+    let titles: Vec<String> = repo
+        .load_snapshot()
+        .unwrap()
+        .sessions
+        .into_iter()
+        .map(|session| session.title)
+        .collect();
+    assert_eq!(titles, vec!["Newer", "Older"]);
+
+    let backups = fixture.backups();
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    let backup =
+        Connection::open_with_flags(&backups[0], OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let original: i64 = backup
+        .query_row(
+            "SELECT sort_order FROM sessions WHERE id=?1",
+            [newer.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(original, 10);
+}
+
+#[test]
 fn mailbox_migration_preserves_tied_messages_and_settings_survive_reopen() {
     use reverie_core::{
         ConnectionPolicy, ConnectionRepository,

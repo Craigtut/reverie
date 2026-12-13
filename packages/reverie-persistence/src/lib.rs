@@ -364,9 +364,10 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE expanded_peer_operations RENAME TO peer_operations;
      CREATE INDEX peer_operations_run
         ON peer_operations(grant_id, viewer_id, status, subject_id, terminal_id);",
-    // v34 is reserved for session ordering. Workspaces already at that
-    // version still need the complete mailbox migration below.
-    "",
+    // v33 -> v34: sessions now list newest first within a topic (a new session
+    // takes the lowest sort_order). Negating flips every topic's existing order
+    // once so older lists match, keeping any manual order the user set, reversed.
+    "UPDATE sessions SET sort_order = -sort_order;",
     // v34 -> v35: ordered mailbox, submissions and persisted collaboration scope.
     include_str!("mailbox.sql"),
 ];

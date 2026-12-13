@@ -54,7 +54,7 @@ pub(super) fn migrate(conn: &Connection) -> RepoResult<()> {
         .map_err(backend)?;
     check_integrity(&tx)?;
     if let Some(before) = backup {
-        verify_records(&before, &tx)?;
+        verify_records(&before, &tx, current < NEWEST_FIRST_SESSIONS)?;
     }
     tx.commit().map_err(backend)
 }
@@ -107,7 +107,8 @@ fn backup_workspace(conn: &Connection, path: &Path, current: usize) -> RepoResul
                 "Backup schema version mismatch.".into(),
             ));
         }
-        verify_records(conn, &snapshot)?;
+        // The backup must match its source exactly.
+        verify_records(conn, &snapshot, false)?;
         drop(snapshot);
         file.sync_all().map_err(io_error)?;
         drop(file);
@@ -147,7 +148,16 @@ fn check_integrity(conn: &Connection) -> RepoResult<()> {
 // backfill new fields and retire the legacy visibility and permission columns.
 // Include IDs, parent edges, native references, ordering and history without
 // writing a second sensitive manifest or printing values in error messages.
-fn verify_records(before: &Connection, after: &Connection) -> RepoResult<()> {
+/// The schema version whose migration (v33 -> v34) negates every session's
+/// `sort_order` so topics list newest first. An upgrade that crosses it changes
+/// that column on purpose, so the record check skips it for that upgrade only.
+const NEWEST_FIRST_SESSIONS: usize = 34;
+
+fn verify_records(
+    before: &Connection,
+    after: &Connection,
+    reorders_sessions: bool,
+) -> RepoResult<()> {
     for table in [
         "workspace",
         "projects",
@@ -189,7 +199,8 @@ fn verify_records(before: &Connection, after: &Connection) -> RepoResult<()> {
                     "claude_fullscreen_enabled" | "default_dangerous_mode"
                 ) | ("focuses", "default_dangerous_mode")
                     | ("sessions", "dangerous_mode_override" | "tab_visible")
-            ) {
+            ) || (reorders_sessions && (table, name) == ("sessions", "sort_order"))
+            {
                 continue;
             }
             fields.push((index, new.column_index(name).map_err(backend)?));

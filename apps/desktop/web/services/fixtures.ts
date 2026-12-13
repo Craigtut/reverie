@@ -311,6 +311,14 @@ function createFixtureSession(args?: Record<string, unknown>) {
     lastExitCode: null,
     archived: false,
     flaggedAt: null,
+    // Newest first, like the backend: the new session takes the top of its topic.
+    sortOrder:
+      Math.min(
+        10,
+        ...fixtureShell.sessions
+          .filter(item => item.focusId === request.focusId && !item.archived)
+          .map(item => item.sortOrder ?? 0),
+      ) - 10,
   };
 
   fixtureShell = {

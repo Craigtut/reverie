@@ -171,11 +171,9 @@ function sessionDropTarget(
     return { focusId, index: orderedSessionIds(shell, focusId).indexOf(overItem.entityId) };
   }
   if (overItem?.kind === 'topic') {
-    // Dropped on a topic header (e.g. a collapsed topic) → append into it.
-    return {
-      focusId: overItem.entityId,
-      index: orderedSessionIds(shell, overItem.entityId).length,
-    };
+    // Dropped on a topic header (e.g. a collapsed topic): lands at the top,
+    // where the newest sessions sit.
+    return { focusId: overItem.entityId, index: 0 };
   }
   if (overZone) {
     return { focusId: overZone.focusId, index: orderedSessionIds(shell, overZone.focusId).length };
