@@ -35,7 +35,7 @@ export function DevicesPanel() {
       />
     );
   }
-  const adding = opening || !!state.pairing;
+  const adding = !state.pairing?.incoming && (opening || !!state.pairing);
   const message = error || state.error;
   const add = (
     <button
@@ -43,11 +43,7 @@ export function DevicesPanel() {
       className={primaryComposerButtonClass}
       aria-haspopup="dialog"
       disabled={busy}
-      onClick={async () => {
-        setOpening(true);
-        await run({ command: 'peer_invite' });
-        setOpening(false);
-      }}
+      onClick={() => setOpening(true)}
     >
       <Plus size={14} weight="bold" />
       <Typography variant="smallBodyAlt" tone="inherit">
@@ -57,7 +53,15 @@ export function DevicesPanel() {
   );
   return (
     <section className={group} aria-labelledby="devices-saved">
-      {adding && <AddDeviceDialog pairing={state.pairing} error={message} run={run} busy={busy} />}
+      {adding && (
+        <AddDeviceDialog
+          pairing={state.pairing}
+          error={message}
+          run={run}
+          busy={busy}
+          setDraft={setOpening}
+        />
+      )}
       {!adding && message && (
         <Typography role="alert" variant="smallBody" tone="bad">
           {message}
@@ -83,10 +87,10 @@ export function DevicesPanel() {
             <Monitor size={30} weight="light" />
           </div>
           <Typography as="h2" id="devices-saved" variant="subtitle">
-            Work across computers
+            No paired devices
           </Typography>
           <Typography variant="smallBody" tone="muted" className={description}>
-            Start sessions on another computer and pick them up here in Now.
+            Connect to another computer over SSH.
           </Typography>
           {add}
         </div>
@@ -261,8 +265,18 @@ function SavedDevice({ device, busy, run }: Actions & { device: PeerDevice }) {
   );
 }
 
-const group = css({ display: 'grid', minWidth: 0, gap: '10px', overflowWrap: 'anywhere' });
-const row = css({ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '10px' });
+const group = css({
+  display: 'grid',
+  minWidth: 0,
+  gap: '10px',
+  overflowWrap: 'anywhere',
+});
+const row = css({
+  display: 'flex',
+  alignItems: 'center',
+  flexWrap: 'wrap',
+  gap: '10px',
+});
 const name = css({ display: 'grid', minWidth: 0, flex: '1 1 120px' });
 const empty = css({
   display: 'grid',
@@ -283,7 +297,11 @@ const dots = css({
   height: '4px',
   background: 'radial-gradient(circle, var(--text-3) 1.3px, transparent 1.6px) center / 9px 4px',
 });
-const description = css({ maxWidth: '32ch', marginBottom: '14px', textWrap: 'balance' });
+const description = css({
+  maxWidth: '42ch',
+  marginBottom: '14px',
+  textWrap: 'balance',
+});
 const deviceRow = css({
   display: 'grid',
   gap: '8px',

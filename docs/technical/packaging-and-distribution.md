@@ -323,7 +323,7 @@ Use the same revision on both computers. Run `npm ci` and `npm run bundle:dev` o
 
 Launch Mac Dev from Finder. On macOS, `open` passes the calling shell's environment to the app. A coding agent can set `NO_COLOR=1`, which then suppresses colors in every new terminal it launches through Reverie. For an automated launch from an agent shell, use `env -i HOME="$HOME" USER="$USER" PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/open -g "/Applications/Reverie Dev.app"`. Reattached agents keep their original environment. Check colors in a fresh session.
 
-Open Reverie Dev on both computers. On both computers, open **Settings → Devices → Add a device**. Leave the Windows dialog open. On the Mac, enter the Windows SSH alias or `user@host` and choose **Continue**. Compare and confirm the code on both screens. Start a new session in a disposable project. Check that you can open it on the other computer, return to the owner and resume control. Avoid resuming a conversation already in use in production. The CLI homes are shared.
+Open Reverie Dev on both computers. On the Mac, open **Settings → Devices → Add a device**, enter the Windows SSH alias or `user@host` and choose **Send request**. Check that the request appears in the Windows workspace without opening Settings. Compare and confirm the code on both screens. Start a new session in a disposable project. Check that you can open it on the other computer, return to the owner and resume control. Avoid resuming a conversation already in use in production. The CLI homes are shared.
 
 ## Release flow
 

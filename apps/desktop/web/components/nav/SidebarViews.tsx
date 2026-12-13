@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { css } from '../../styled-system/css';
 import { useDeviceTrees, usePeerState } from '../../hooks/usePeerState';
+import { AddDeviceDialog } from '../settings/AddDeviceDialog';
 import { Typography } from '../primitives/Typography';
 import { OverlayScrollbar } from '../primitives/OverlayScrollbar';
 import { DeviceGroup, RemoteProjects } from './DeviceProjects';
@@ -51,6 +52,14 @@ export function SidebarViews({ children, ...local }: LocalNow & { children: Reac
   }
   return (
     <>
+      {peers.state?.pairing?.incoming && (
+        <AddDeviceDialog
+          pairing={peers.state.pairing}
+          error={peers.error}
+          busy={peers.busy}
+          run={peers.run}
+        />
+      )}
       <div className={tabBar} role="tablist" aria-label="Workspace">
         {tabs.map(name => (
           <button

@@ -6,11 +6,12 @@ import { primaryComposerButtonClass, secondaryComposerButtonClass } from '../pri
 import { Typography } from '../primitives/Typography';
 
 type Props = Pick<ReturnType<typeof usePeerState>, 'busy' | 'run'> & {
+  setDraft?: (open: boolean) => void;
   pairing: PeerState['pairing'];
   error?: string | null;
 };
 
-export function AddDeviceDialog({ pairing, error, busy, run }: Props) {
+export function AddDeviceDialog({ pairing, error, busy, run, setDraft }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const [host, setHost] = useState('');
@@ -19,7 +20,8 @@ export function AddDeviceDialog({ pairing, error, busy, run }: Props) {
   const valid = destination.length <= 255 && /^(?!-)[\w.-]+(?:@(?!-)[\w.-]+)?$/.test(destination);
   const code = pairing?.code && /^\d{6}$/.test(pairing.code) ? pairing.code : null;
   const comparing = phase === 'confirm' || phase === 'approved';
-  const ready = !busy && valid && pairing?.phase === 'waiting';
+  const ready = !busy && valid && !pairing;
+  const incoming = pairing?.incoming;
   const message = pairing?.error || error;
 
   useLayoutEffect(() => {
@@ -32,7 +34,9 @@ export function AddDeviceDialog({ pairing, error, busy, run }: Props) {
   }, [phase, busy]);
 
   function cancel() {
-    if (!busy) void run({ command: 'peer_cancel' });
+    if (busy) return;
+    setDraft?.(false);
+    if (pairing) void run({ command: 'peer_cancel' });
   }
 
   return (
@@ -48,25 +52,27 @@ export function AddDeviceDialog({ pairing, error, busy, run }: Props) {
     >
       <div className={cx(rimLitPanelClass, card)}>
         <Typography as="h2" id="pair-title" variant="subtitle">
-          {comparing
-            ? 'Verify the code'
-            : phase === 'failed'
-              ? 'Couldn’t add device'
-              : 'Add a device'}
+          {incoming
+            ? 'Device pairing request'
+            : comparing
+              ? 'Verify the code'
+              : phase === 'failed'
+                ? 'Couldn’t add device'
+                : 'Add a device'}
         </Typography>
         {phase === 'waiting' && (
           <form
             id="add-device"
             className={body}
             autoComplete="off"
-            onSubmit={event => {
+            onSubmit={async event => {
               event.preventDefault();
-              if (ready) void run({ command: 'peer_connect', args: { destination } });
+              if (ready && (await run({ command: 'peer_connect', args: { destination } })))
+                setDraft?.(false);
             }}
           >
             <Typography variant="smallBody" tone="muted">
-              Open Settings → Devices → Add a device on the other computer too. Enter its SSH
-              address here, or leave this dialog open and connect from there.
+              Keep Reverie open on the other computer. You’ll confirm a code on both screens.
             </Typography>
             <Typography as="label" variant="smallBodyAlt" className={label}>
               SSH destination
@@ -90,7 +96,7 @@ export function AddDeviceDialog({ pairing, error, busy, run }: Props) {
             >
               {destination && !valid
                 ? 'Enter just the host, SSH alias or user@host.'
-                : 'SSH must already work without a password prompt.'}
+                : 'SSH must work without a password prompt.'}
             </Typography>
           </form>
         )}
@@ -107,10 +113,14 @@ export function AddDeviceDialog({ pairing, error, busy, run }: Props) {
                   <>
                     Waiting for confirmation on <bdi>{pairing?.name}</bdi>…
                   </>
+                ) : incoming ? (
+                  <>
+                    <bdi>{pairing?.name}</bdi> wants to connect. Only accept if you sent the request
+                    and both codes match.
+                  </>
                 ) : (
                   <>
-                    Check that <bdi>{pairing?.name}</bdi> shows the same code. Confirm on both
-                    computers only if the codes match.
+                    Confirm that <bdi>{pairing?.name}</bdi> shows the same code.
                   </>
                 )}
               </Typography>
@@ -120,8 +130,7 @@ export function AddDeviceDialog({ pairing, error, busy, run }: Props) {
                 </Typography>
               )}
               <Typography variant="caption" tone="muted">
-                Both computers can read and control terminals, run agents and change files on the
-                other.
+                Each computer can control the other’s terminals, run agents and change files.
               </Typography>
             </>
           )}
@@ -132,11 +141,6 @@ export function AddDeviceDialog({ pairing, error, busy, run }: Props) {
           </Typography>
         )}
         <div className={actions}>
-          {phase === 'waiting' && (
-            <Typography variant="caption" tone="muted" className={notice}>
-              Ready for 5 minutes
-            </Typography>
-          )}
           <button
             type="button"
             className={secondaryComposerButtonClass}
@@ -144,7 +148,7 @@ export function AddDeviceDialog({ pairing, error, busy, run }: Props) {
             onClick={cancel}
           >
             <Typography variant="smallBody" tone="inherit">
-              Cancel
+              {incoming ? 'Decline' : 'Cancel'}
             </Typography>
           </button>
           {phase === 'waiting' && (
@@ -155,7 +159,7 @@ export function AddDeviceDialog({ pairing, error, busy, run }: Props) {
               disabled={!ready}
             >
               <Typography variant="smallBodyAlt" tone="inherit">
-                Continue
+                Send request
               </Typography>
             </button>
           )}
@@ -164,7 +168,10 @@ export function AddDeviceDialog({ pairing, error, busy, run }: Props) {
               type="button"
               disabled={busy}
               className={primaryComposerButtonClass}
-              onClick={() => void run({ command: 'peer_invite' })}
+              onClick={() => {
+                setDraft?.(true);
+                void run({ command: 'peer_cancel' });
+              }}
             >
               <Typography variant="smallBodyAlt" tone="inherit">
                 Try again
@@ -198,7 +205,10 @@ const modal = css({
   overflow: 'visible',
   background: 'transparent',
   width: 'min(440px, calc(100vw - 40px))',
-  '&::backdrop': { background: 'rgba(0,0,0,0.42)', backdropFilter: 'blur(4px)' },
+  '&::backdrop': {
+    background: 'rgba(0,0,0,0.42)',
+    backdropFilter: 'blur(4px)',
+  },
 });
 const card = css({
   display: 'grid',
@@ -208,7 +218,12 @@ const card = css({
   overflowWrap: 'anywhere',
   '&:not(:empty)': { overflowY: 'auto' },
 });
-const body = css({ display: 'grid', gap: '9px', minWidth: 0, '&:empty': { display: 'none' } });
+const body = css({
+  display: 'grid',
+  gap: '9px',
+  minWidth: 0,
+  '&:empty': { display: 'none' },
+});
 const label = css({ display: 'grid', gap: '6px', marginTop: '10px' });
 const input = css({
   height: '40px',
@@ -233,4 +248,3 @@ const actions = css({
   marginTop: '10px',
   flexWrap: 'wrap',
 });
-const notice = css({ marginRight: 'auto' });

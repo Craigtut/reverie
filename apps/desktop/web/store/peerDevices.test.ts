@@ -2,13 +2,17 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { AddDeviceDialog } from '../components/settings/AddDeviceDialog';
 import { DevicesPanel } from '../components/settings/DevicesPanel';
 import { type PeerState, usePeerState } from '../hooks/usePeerState';
 import { invoke } from '../services/runtime';
 import { peerDevices, watchPeerDevices } from './peerDevices';
 
 vi.mock('../hooks/usePeerState', () => ({ usePeerState: vi.fn() }));
-vi.mock('../services/runtime', () => ({ appRuntimeMode: () => 'tauri', invoke: vi.fn() }));
+vi.mock('../services/runtime', () => ({
+  appRuntimeMode: () => 'tauri',
+  invoke: vi.fn(),
+}));
 
 const empty: PeerState = { viewerEpoch: 0, localName: 'Studio', devices: [] };
 
@@ -31,19 +35,35 @@ describe('Devices panel', () => {
   it('shows only the add action until a device is requested', () => {
     const empty = render();
     expect(empty).toContain('Add a device');
-    expect(empty).not.toMatch(/Studio|This computer|Pair this computer|SSH|Windows|macOS|<dialog/);
-    const modal = render({ pairing: { phase: 'waiting' } });
+    expect(empty).not.toMatch(
+      /Studio|This computer|Pair this computer|SSH destination|Windows|macOS|<dialog/,
+    );
+    expect(empty).toContain('Connect to another computer over SSH.');
+    const modal = renderToStaticMarkup(
+      createElement(AddDeviceDialog, {
+        pairing: null,
+        busy: false,
+        run: vi.fn(),
+      }),
+    );
     expect(modal).toContain('<dialog');
     expect(modal).toContain('SSH destination');
     expect(modal).toContain('user@host or SSH alias');
-    expect(modal).not.toMatch(/<select|type="password"|Studio/);
+    expect(modal).not.toMatch(/<select|type="password"|Studio|minutes|Settings →/);
   });
 
   it('requires confirmed key loss before offering a separate reset step', () => {
-    const locked = render({ loadFailed: true, error: 'Credential store unavailable' });
+    const locked = render({
+      loadFailed: true,
+      error: 'Credential store unavailable',
+    });
     expect(locked).toContain('Try again');
     expect(locked).not.toMatch(/Reset pairings|Add a device|No devices paired/);
-    const lost = render({ loadFailed: true, error: 'Key missing', resetToken: 'current' });
+    const lost = render({
+      loadFailed: true,
+      error: 'Key missing',
+      resetToken: 'current',
+    });
     expect(lost).toMatch(/Key missing.*Try again.*Reset pairings/);
     expect(lost).not.toMatch(/Remove all pairings|Pair this computer/);
     expect(render({ error: 'Listener unavailable' })).toContain('Add a device');
@@ -60,6 +80,17 @@ describe('Devices panel', () => {
     expect(markup).toContain('Codes match');
     expect(markup).toContain('run agents and change files');
     expect(markup).not.toMatch(/SSH destination|Session access|Read only/);
+    const incoming = { ...pairing, incoming: true };
+    expect(render({ pairing: incoming })).not.toContain('<dialog');
+    const request = renderToStaticMarkup(
+      createElement(AddDeviceDialog, {
+        pairing: incoming,
+        busy: false,
+        run: vi.fn(),
+      }),
+    );
+    expect(request).toMatch(/Air.*wants to connect.*012345.*Decline/);
+    expect(request).not.toContain('SSH destination');
     const approved = render({ pairing: { ...pairing, phase: 'approved' } });
     expect(approved).toContain('012345');
     expect(approved).toContain('Waiting for confirmation');
@@ -172,9 +203,15 @@ describe('shared peer snapshots', () => {
     await vi.advanceTimersByTimeAsync(0);
     ipc.mockRejectedValueOnce(new Error('read failed'));
     await vi.advanceTimersByTimeAsync(1000);
-    expect(peerDevices.getState()).toMatchObject({ state: null, unavailable: true });
+    expect(peerDevices.getState()).toMatchObject({
+      state: null,
+      unavailable: true,
+    });
     await vi.advanceTimersByTimeAsync(1000);
-    expect(peerDevices.getState()).toMatchObject({ state: empty, unavailable: false });
+    expect(peerDevices.getState()).toMatchObject({
+      state: empty,
+      unavailable: false,
+    });
     stop?.();
   });
 });

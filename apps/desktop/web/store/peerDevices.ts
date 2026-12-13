@@ -35,7 +35,11 @@ export type PeerAction =
       'supportsInitialPrompt'
     >)
   | ({ kind: 'resume' } & PeerControl['resumes'][number])
-  | ({ kind: 'decide'; requestId: string; allow: boolean } & PeerControl['runs'][number])
+  | ({
+      kind: 'decide';
+      requestId: string;
+      allow: boolean;
+    } & PeerControl['runs'][number])
   | ({ kind: 'stop' } & PeerControl['runs'][number]);
 
 export interface PeerOperation {
@@ -93,7 +97,8 @@ export interface PeerState {
   resetToken?: string;
   devices: PeerDevice[];
   pairing?: {
-    phase: 'waiting' | 'connecting' | 'confirm' | 'approved' | 'failed';
+    incoming?: boolean;
+    phase: 'connecting' | 'confirm' | 'approved' | 'failed';
     name?: string;
     code?: string;
     error?: string;
@@ -102,7 +107,7 @@ export interface PeerState {
 }
 
 type PeerRequest =
-  | { command: 'peer_invite' | 'peer_cancel' | 'peer_reload'; args?: never }
+  | { command: 'peer_cancel' | 'peer_reload'; args?: never }
   | { command: 'peer_reset_pairings'; args: { token: string } }
   | { command: 'peer_approve'; args: { code: string } }
   | { command: 'peer_remove' | 'peer_retry'; args: { id: string } }
@@ -110,7 +115,12 @@ type PeerRequest =
       command: 'peer_command';
       args: {
         viewerEpoch: number;
-        request: { owner: string; connection: string; operationId: string; action: PeerAction };
+        request: {
+          owner: string;
+          connection: string;
+          operationId: string;
+          action: PeerAction;
+        };
       };
     }
   | { command: 'peer_connect'; args: { destination: string } };
@@ -118,7 +128,6 @@ type PeerRequest =
 const failures = {
   peer_reload: 'Could not reload saved devices. Check access to the system credential store.',
   peer_reset_pairings: 'Could not confirm the reset. Check saved devices again.',
-  peer_invite: 'Could not open pairing. Try again.',
   peer_cancel: 'Could not cancel pairing. Try again.',
   peer_approve: 'Could not confirm pairing. Check the current code on both computers.',
   peer_command: 'Could not confirm the request. Check the remote workspace before trying again.',
