@@ -5,6 +5,39 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 
+// ConPTY can publish the full program path before the agent sets an OSC
+// title. Never persist that path or send it to a paired viewer as a label.
+pub(super) fn is_executable_title(title: &str) -> bool {
+    let path = Path::new(title.trim_matches('"'));
+    path.is_absolute()
+        && path.extension().is_some_and(|ext| {
+            ["exe", "com", "cmd"]
+                .iter()
+                .any(|suffix| ext.eq_ignore_ascii_case(OsStr::new(suffix)))
+        })
+}
+
+#[test]
+fn conpty_program_paths_do_not_replace_session_titles() {
+    use super::{AgentKind, derive_session_title};
+
+    let title = |raw: &str| derive_session_title(AgentKind::ClaudeCode, raw, "project");
+    for path in [
+        r"C:\Users\Example\bin\claude.EXE",
+        r#""C:\Program Files\nodejs\node.exe""#,
+        r"\\server\tools\agent.cmd",
+    ] {
+        assert_eq!(title(path), None);
+    }
+    for task in [
+        r"Fix C:\bin\claude.exe",
+        "Build agent.exe",
+        r"C:\work\notes.md",
+    ] {
+        assert_eq!(title(task).as_deref(), Some(task));
+    }
+}
+
 pub(crate) fn executable(path: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
     let path = if path.is_absolute() {
         path.to_owned()

@@ -274,6 +274,10 @@ fn clean_title(raw: &str) -> &str {
 /// CLI's own name or the working folder (the values CLIs emit by default). Folder
 /// comparison is case-insensitive; the product name match is exact.
 fn meaningful_title(cleaned: &str, folder_name: &str, display_name: &str) -> Option<String> {
+    #[cfg(windows)]
+    if windows::is_executable_title(cleaned) {
+        return None;
+    }
     if cleaned.is_empty()
         || cleaned == display_name
         || cleaned.eq_ignore_ascii_case(folder_name.trim())
