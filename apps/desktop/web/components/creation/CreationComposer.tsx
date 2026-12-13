@@ -482,7 +482,9 @@ function AgentPicker({
   // fix when a CLI is missing; if one is installed but switched off, it just
   // needs turning on. We surface install guides for the not-installed CLIs and a
   // separate nudge when the only thing in the way is a disabled toggle.
-  const notInstalledKinds = cliDetections.filter(d => !d.available).map(d => d.kind);
+  const notInstalledKinds = cliDetections
+    .filter(d => !d.available && !d.unavailableReason)
+    .map(d => d.kind);
   const hasInstalledButDisabled = cliDetections.some(d => d.available && !d.enabled);
 
   return (
@@ -511,9 +513,11 @@ function AgentPicker({
           kind: detection.kind,
           displayName: detection.displayName,
           available: detection.available,
+          disabledReason: detection.unavailableReason ? 'Update required' : undefined,
           title: detection.available
             ? `${detection.displayName} detected at ${detection.executable ?? detection.candidates[0] ?? 'Detected on PATH'}`
-            : `${detection.displayName} is not installed or not on PATH`,
+            : (detection.unavailableReason ??
+              `${detection.displayName} is not installed or not on PATH`),
           onPick: () => onPick(detection.kind),
         }))}
         disabled={disabled}
@@ -526,6 +530,14 @@ function AgentPicker({
         </Typography>
       ) : usableCount === 0 ? (
         <div className={emptyHelpClass} data-testid="cli-empty-help">
+          {visible.map(
+            agent =>
+              agent.unavailableReason && (
+                <Typography key={agent.kind} as="p" variant="caption" tone="muted">
+                  {agent.unavailableReason}
+                </Typography>
+              ),
+          )}
           {notInstalledKinds.length > 0 ? (
             <AgentInstallGuideCard
               guides={agentInstallGuides(notInstalledKinds)}

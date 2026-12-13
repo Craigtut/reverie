@@ -139,9 +139,11 @@ function AgentRow({
   // resolved binary (or, when missing, the locations we searched) lives in a
   // hover tooltip so the detail is there for the curious without cluttering
   // the row.
-  const detail = available
-    ? (executable ?? candidates[0] ?? 'Detected on PATH')
-    : `Looked for: ${candidates.join(', ') || 'no known locations'}`;
+  const detail =
+    detection.unavailableReason ??
+    (available
+      ? (executable ?? candidates[0] ?? 'Detected on PATH')
+      : `Looked for: ${candidates.join(', ') || 'no known locations'}`);
 
   const showReverieTools = available && enabled;
   const toolsInstalled = Boolean(
@@ -176,7 +178,11 @@ function AgentRow({
           data-tone={available ? 'on' : 'off'}
           data-testid={`agent-cli-status-${kind}`}
         >
-          {available ? 'Detected' : 'Not detected'}
+          {available
+            ? 'Detected'
+            : detection.unavailableReason
+              ? 'Update required'
+              : 'Not detected'}
         </Typography>
 
         {available ? (
@@ -194,7 +200,12 @@ function AgentRow({
         )}
       </div>
 
-      {!available ? (
+      {detection.unavailableReason && (
+        <Typography as="p" variant="caption" tone="muted">
+          {detection.unavailableReason}
+        </Typography>
+      )}
+      {!available && !detection.unavailableReason ? (
         <div className={installHintClass} data-testid={`agent-cli-install-${kind}`}>
           <CliInstallActions guide={AGENT_INSTALL_GUIDES[kind]} />
         </div>

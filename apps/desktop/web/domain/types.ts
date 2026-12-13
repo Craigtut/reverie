@@ -543,7 +543,8 @@ export interface AgentCliDetection {
   displayName: string;
   executable?: string | null;
   candidates: string[];
-  // Detected on this machine (installed and on PATH / at a known location).
+  unavailableReason?: string | null;
+  // Installed, discoverable and compatible with the launch policy.
   available: boolean;
   // User has this CLI switched on. Enabled by default; only an explicit
   // toggle-off in settings sets this false. A CLI must be both `available`

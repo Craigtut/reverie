@@ -18,7 +18,7 @@ use serde_json::{Map, Value};
 use tempfile::NamedTempFile;
 
 use crate::{
-    agents::{AdapterDetection, built_in_adapters},
+    agents::{built_in_adapters, require_detected},
     domain::AgentKind,
 };
 
@@ -93,16 +93,7 @@ fn detect_executable(agent_kind: AgentKind) -> Result<PathBuf> {
         .into_iter()
         .find(|adapter| adapter.kind() == agent_kind)
         .with_context(|| format!("no adapter registered for {agent_kind:?}"))?;
-    match adapter.detect() {
-        AdapterDetection::Available { executable } => Ok(executable),
-        AdapterDetection::Missing { candidates } => {
-            bail!(
-                "{} CLI is not available ({})",
-                adapter.display_name(),
-                candidates.join(", ")
-            )
-        }
-    }
+    require_detected(adapter.as_ref())
 }
 
 fn complete_with_codex(executable: &Path, request: &CompletionRequest) -> Result<Value> {

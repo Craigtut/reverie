@@ -76,7 +76,8 @@ pub(crate) struct AgentCliDetection {
     display_name: &'static str,
     executable: Option<String>,
     candidates: Vec<String>,
-    /// Detected on this machine (installed and on PATH / at a known location).
+    unavailable_reason: Option<String>,
+    /// Installed, discoverable and compatible with the launch policy.
     available: bool,
     /// User has this CLI switched on. Enabled by default; only an explicit
     /// toggle-off in settings sets this false. A CLI must be both `available`
@@ -326,13 +327,14 @@ fn detect_agent_clis(disabled: &[AgentKind]) -> Vec<AgentCliDetection> {
             let executable = detection
                 .executable()
                 .map(|path| path.display().to_string());
-            let candidates = match &detection {
-                AdapterDetection::Available { .. } => adapter
-                    .executable_candidates()
-                    .iter()
-                    .map(|candidate| (*candidate).to_owned())
-                    .collect(),
-                AdapterDetection::Missing { candidates } => candidates.clone(),
+            let candidates = adapter
+                .executable_candidates()
+                .iter()
+                .map(|candidate| (*candidate).to_owned())
+                .collect();
+            let unavailable_reason = match &detection {
+                AdapterDetection::Incompatible { reason, .. } => Some(reason.clone()),
+                _ => None,
             };
             let kind = adapter.kind();
 
@@ -342,6 +344,7 @@ fn detect_agent_clis(disabled: &[AgentKind]) -> Vec<AgentCliDetection> {
                 executable,
                 candidates,
                 available: detection.is_available(),
+                unavailable_reason,
                 enabled: !disabled.contains(&kind),
             }
         })

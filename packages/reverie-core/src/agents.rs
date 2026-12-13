@@ -8,6 +8,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod cortex_cli;
+pub use cortex_cli::CortexAdapter;
 #[cfg(windows)]
 pub(crate) mod windows;
 
@@ -87,6 +89,7 @@ pub struct DiscoveryContext {
 pub enum AdapterDetection {
     Available { executable: PathBuf },
     Missing { candidates: Vec<String> },
+    Incompatible { executable: PathBuf, reason: String },
 }
 
 impl AdapterDetection {
@@ -96,7 +99,9 @@ impl AdapterDetection {
 
     pub fn executable(&self) -> Option<&PathBuf> {
         match self {
-            Self::Available { executable } => Some(executable),
+            Self::Available { executable } | Self::Incompatible { executable, .. } => {
+                Some(executable)
+            }
             Self::Missing { .. } => None,
         }
     }
@@ -107,9 +112,18 @@ pub trait AgentAdapter: Send + Sync {
     fn display_name(&self) -> &'static str;
     fn executable_candidates(&self) -> &'static [&'static str];
 
+    /// Optional compatibility check for a resolved program. Detection also runs
+    /// during peer projection, so never launch a process to query its version.
+    fn incompatibility(&self, _executable: &Path) -> Option<String> {
+        None
+    }
+
     fn detect(&self) -> AdapterDetection {
         match find_executable(self.executable_candidates()) {
-            Some(executable) => AdapterDetection::Available { executable },
+            Some(executable) => match self.incompatibility(&executable) {
+                Some(reason) => AdapterDetection::Incompatible { executable, reason },
+                None => AdapterDetection::Available { executable },
+            },
             None => AdapterDetection::Missing {
                 candidates: self
                     .executable_candidates()
@@ -439,117 +453,6 @@ impl CortexSessionMetadata {
             session_id: Some(self.id),
             metadata_path: Some(metadata_path.into()),
             adapter_payload: serde_json::Value::Object(payload),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct CortexAdapter;
-
-impl CortexAdapter {
-    fn apply_launch_policy(command: &mut CommandSpec, policy: LaunchPolicy) {
-        let mode = match policy.permission.unwrap_or_default() {
-            PermissionMode::Ask => "ask",
-            PermissionMode::Auto => "auto",
-            PermissionMode::Bypass => "bypass",
-        };
-        command
-            .args
-            .extend(["--permission-mode".to_owned(), mode.to_owned()]);
-        if let Some(sandbox) = policy.sandbox.and_then(workspace_sandbox_enabled) {
-            let rung = if sandbox { "workspace" } else { "off" };
-            command
-                .args
-                .extend(["--sandbox".to_owned(), rung.to_owned()]);
-        }
-    }
-}
-
-impl AgentAdapter for CortexAdapter {
-    fn kind(&self) -> AgentKind {
-        AgentKind::CortexCode
-    }
-
-    fn approval_capability(&self) -> ApprovalCapability {
-        // Cortex is ours: its permission handler awaits an external decision file
-        // before falling back to the TUI prompt. See `cortex-mono` session.ts.
-        ApprovalCapability::AnswerFromCard
-    }
-
-    fn display_name(&self) -> &'static str {
-        "Cortex Code"
-    }
-
-    fn executable_candidates(&self) -> &'static [&'static str] {
-        &["cortex", "cortex-code"]
-    }
-
-    fn supports_fullscreen_toggle(&self) -> bool {
-        true
-    }
-
-    fn apply_fullscreen_preference(&self, command: &mut CommandSpec, fullscreen: bool) {
-        command.args.push(
-            if fullscreen {
-                "--fullscreen"
-            } else {
-                "--inline"
-            }
-            .to_owned(),
-        );
-    }
-
-    fn build_new_command(&self, ctx: &LaunchContext) -> Result<CommandSpec> {
-        let mut command = CommandSpec::new(program_or_default(ctx, "cortex"), &ctx.cwd);
-
-        Self::apply_launch_policy(&mut command, ctx.launch_policy);
-
-        if let Some(model) = &ctx.model {
-            command.args.extend(["--model".to_owned(), model.clone()]);
-        }
-
-        Ok(command)
-    }
-
-    fn build_resume_command(
-        &self,
-        ctx: &LaunchContext,
-        native: &NativeSessionRef,
-    ) -> Result<CommandSpec> {
-        if native.kind != AgentKind::CortexCode {
-            bail!(
-                "cannot resume {} native session with Cortex adapter",
-                native.kind.as_str()
-            );
-        }
-
-        let session_id = native
-            .session_id
-            .as_deref()
-            .ok_or_else(|| anyhow!("Cortex resume requires a native Cortex session id"))?;
-
-        let mut command = CommandSpec::new(program_or_default(ctx, "cortex"), &ctx.cwd)
-            .with_args(["--resume", session_id]);
-
-        Self::apply_launch_policy(&mut command, ctx.launch_policy);
-
-        Ok(command)
-    }
-
-    fn discover_native_session(&self, ctx: &DiscoveryContext) -> Result<Option<NativeSessionRef>> {
-        let Some(cortex_home) = ctx.agent_home.as_ref() else {
-            return Ok(None);
-        };
-        match CortexSessionMetadata::discover_latest_for_cwd(
-            cortex_home,
-            &ctx.cwd,
-            ctx.launched_after_ms,
-            &ctx.claimed_native_ids,
-        )? {
-            Some(discovery) => Ok(Some(
-                discovery.metadata.into_native_ref(discovery.metadata_path),
-            )),
-            None => Ok(None),
         }
     }
 }
@@ -1463,6 +1366,7 @@ fn executable_names(candidate: &str) -> Vec<String> {
 pub fn require_detected(adapter: &dyn AgentAdapter) -> Result<PathBuf> {
     match adapter.detect() {
         AdapterDetection::Available { executable } => Ok(executable),
+        AdapterDetection::Incompatible { reason, .. } => bail!("{reason}"),
         AdapterDetection::Missing { candidates } => Err(anyhow!(
             "{} is not installed or not on PATH; tried {}",
             adapter.display_name(),
