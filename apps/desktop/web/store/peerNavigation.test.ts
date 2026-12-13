@@ -366,7 +366,9 @@ describe('remote session controls', () => {
     const workspace = peer.workspace;
     if (!workspace?.control) throw Error('Missing control fixture');
     workspace.topics[0].launchPolicy = { permission: 'bypass' };
-    expect(render(peer)).toContain('Inherit (Bypass)');
+    const composer = render(peer);
+    expect(composer).toContain('session-options-toggle');
+    expect(composer).not.toMatch(/Initial prompt|textarea|aria-label="Permissions"/);
     expect(render(peer, 's')).toContain('Session launch settings (Bypass)');
     expect(render(peer, 'finished')).toContain('Session launch settings (Bypass)');
     workspace.sessions[0].launchPolicyOverride = { permission: 'ask' };

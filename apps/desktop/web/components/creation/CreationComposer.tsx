@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, CaretRight, Folder } from '@phosphor-icons/react';
 
 import { css } from '../../styled-system/css';
@@ -158,14 +158,20 @@ export function CreationComposer({
           />
         ) : (
           <SessionComposer
+            destination={selectedFocus?.title}
             inherited={inheritedSessionPolicy}
-            selectedFocus={selectedFocus}
-            newSessionLaunchPolicy={newSessionLaunchPolicy}
-            setNewSessionLaunchPolicy={setNewSessionLaunchPolicy}
-            cliDetections={cliDetections}
+            value={newSessionLaunchPolicy}
+            onChange={setNewSessionLaunchPolicy}
             busy={busy}
-            onCreateSessionWithAgent={onCreateSessionWithAgent}
-          />
+          >
+            <AgentPicker
+              cliDetections={cliDetections}
+              busy={busy}
+              disabled={!selectedFocus}
+              disabledHint="Choose or create a topic first."
+              onPick={onCreateSessionWithAgent}
+            />
+          </SessionComposer>
         )}
 
         {/* Project mode renders Cancel in its own footer (bottom-left, balancing
@@ -386,22 +392,20 @@ function TopicComposer({
 // folder and a General session runs in a scratch workspace Reverie provisions.
 // The session's launch settings live behind a quiet
 // Options disclosure so the agent choice stays the focus.
-function SessionComposer({
+export function SessionComposer({
+  destination,
   inherited,
-  selectedFocus,
-  newSessionLaunchPolicy,
-  setNewSessionLaunchPolicy,
-  cliDetections,
+  value,
+  onChange,
   busy,
-  onCreateSessionWithAgent,
+  children,
 }: {
+  destination: string | undefined;
   inherited: LaunchPolicy;
-  selectedFocus: ShellFocus | null;
-  newSessionLaunchPolicy: LaunchPolicy;
-  setNewSessionLaunchPolicy: (value: LaunchPolicy) => void;
-  cliDetections: AgentCliDetection[];
+  value: LaunchPolicy;
+  onChange: (value: LaunchPolicy) => void;
   busy: boolean;
-  onCreateSessionWithAgent: (kind: AgentKind) => void;
+  children: ReactNode;
 }) {
   const [optionsOpen, setOptionsOpen] = useState(false);
 
@@ -411,18 +415,11 @@ function SessionComposer({
         Start a session
       </Typography>
       <Typography as="p" variant="smallBody" tone="faint" className={leadClass}>
-        {selectedFocus
-          ? `Pick an agent. It opens in ${selectedFocus.title}.`
+        {destination
+          ? `Pick an agent. It opens in ${destination}.`
           : 'Pick a topic first, then choose an agent to open a session.'}
       </Typography>
-
-      <AgentPicker
-        cliDetections={cliDetections}
-        busy={busy}
-        disabled={!selectedFocus}
-        disabledHint="Choose or create a topic first."
-        onPick={onCreateSessionWithAgent}
-      />
+      {children}
 
       <div className={optionsClass} data-open={optionsOpen ? 'true' : 'false'}>
         <button
@@ -445,8 +442,8 @@ function SessionComposer({
           <div className={optionsBodyClass}>
             <LaunchPolicyFields
               inherited={inherited}
-              value={newSessionLaunchPolicy}
-              onChange={setNewSessionLaunchPolicy}
+              value={value}
+              onChange={onChange}
               disabled={busy}
             />
           </div>
