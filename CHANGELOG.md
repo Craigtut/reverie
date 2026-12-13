@@ -10,6 +10,8 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 ### Added
 
 - Pair two computers over an existing SSH connection. Now shows active sessions together and Projects groups them by device. Start or resume eligible sessions on the other computer. Live sessions open in the main workspace with the same tabs and shortcuts as local sessions.
+- Find paired sessions in search and Earlier. Rename them, mark them for follow-up or choose Done for now. Closing a running tab asks before stopping and archiving that session on its computer.
+- Start a session in the other computer's General topic. Compatible Cortex installations support interactive launches.
 - Answer pending tool requests from a paired computer. Agents can also ask to exchange messages across devices through the MCP bridge.
 - A Windows development installer supports local terminal sessions and paired devices. Windows automatic updates remain disabled.
 
