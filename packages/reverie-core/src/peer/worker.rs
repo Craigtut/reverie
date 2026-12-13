@@ -78,30 +78,16 @@ pub(super) fn start(hub: Arc<Hub>) -> io::Result<()> {
                     let h = hub.clone();
                     thread::spawn(move || h.dial(route, dial));
                 }
-                if incoming.load(Ordering::Relaxed) < 32 {
-                    match endpoint.accept() {
-                        Ok(stream) => {
-                            let h = hub.clone();
-                            let count = incoming.clone();
-                            count.fetch_add(1, Ordering::Relaxed);
-                            thread::spawn(move || {
-                                let _ = h.incoming(stream);
-                                count.fetch_sub(1, Ordering::Relaxed);
-                            });
-                        }
-                        Err(e)
-                            if matches!(
-                                e.kind(),
-                                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                            ) =>
-                        {
-                            ()
-                        }
-                        Err(_) => {
-                            hub.state.lock().unwrap().error =
-                                Some("Device listener unavailable. Restart Reverie.")
-                        }
-                    }
+                if incoming.load(Ordering::Relaxed) < 32
+                    && let Some(stream) = hub.poll_listener(&endpoint)
+                {
+                    let h = hub.clone();
+                    let count = incoming.clone();
+                    count.fetch_add(1, Ordering::Relaxed);
+                    thread::spawn(move || {
+                        let _ = h.incoming(stream);
+                        count.fetch_sub(1, Ordering::Relaxed);
+                    });
                 }
                 thread::sleep(Duration::from_millis(150));
             }
@@ -114,6 +100,25 @@ enum Dial {
     Resume(Saved),
 }
 impl Hub {
+    fn poll_listener(&self, endpoint: &Endpoint) -> Option<LocalStream> {
+        let result = endpoint.accept();
+        // A pending nonblocking accept is healthy. A relay that closed
+        // before accept completed also leaves the listener available.
+        let unavailable = result.as_ref().is_err_and(|error| {
+            !matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock
+                    | io::ErrorKind::Interrupted
+                    | io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::ConnectionReset
+            )
+        });
+        self.state.lock().unwrap().error =
+            unavailable.then_some("Device listener unavailable. Retrying.");
+        result.ok()
+    }
+
     fn dial(&self, route: Route, dial: Dial) {
         let target = match (route.windows, self.identity.dev) {
             (true, true) => Installation::WindowsDev,

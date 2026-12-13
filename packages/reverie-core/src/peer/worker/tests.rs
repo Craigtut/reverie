@@ -71,6 +71,24 @@ fn computer(name: &str) -> Network {
     }))
 }
 
+#[test]
+fn listener_recovers_on_idle_poll_and_after_a_relay_disconnects() {
+    let network = computer("Owner");
+    let locator = Uuid::new_v4();
+    let endpoint = Endpoint::bind(locator).unwrap();
+    network.0.state.lock().unwrap().error = Some("old failure");
+    assert!(network.0.poll_listener(&endpoint).is_none());
+    assert!(network.state().error.is_none());
+
+    drop(peer_endpoint::connect(locator).unwrap());
+    drop(network.0.poll_listener(&endpoint));
+    assert!(network.state().error.is_none());
+    let _client = peer_endpoint::connect(locator).unwrap();
+    network.0.state.lock().unwrap().error = Some("old failure");
+    until(|| network.0.poll_listener(&endpoint).is_some());
+    assert!(network.state().error.is_none());
+}
+
 fn link(a: &Network, b: &Network, dial: Dial) -> thread::JoinHandle<io::Result<()>> {
     let locator = Uuid::new_v4();
     let endpoint = Endpoint::bind(locator).unwrap();
