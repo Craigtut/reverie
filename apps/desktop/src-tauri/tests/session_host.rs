@@ -15,10 +15,11 @@ const TIMEOUT: Duration = Duration::from_secs(8);
 #[test]
 #[ignore = "run as a child of the session host"]
 fn terminal_fixture() {
-    println!("ready for reconnect");
+    assert_eq!(std::env::var("REVERIE_TEST_CHILD").as_deref(), Ok("1"));
+    fs::write("ready", "ready for reconnect").unwrap();
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).unwrap();
-    println!("received [{}]", line.trim_end());
+    fs::write("received", line.trim_end()).unwrap();
     thread::sleep(Duration::from_secs(30));
 }
 
@@ -58,22 +59,15 @@ fn receive(stream: &mut LocalStream) -> Result<Value> {
     }
 }
 
-fn await_text(stream: &mut LocalStream, text: &str) -> Result<()> {
+// Observe the child directly. Echoed input or stale screen contents do
+// not prove that the original process received a command after reattach.
+fn await_marker(dir: &std::path::Path, name: &str, expected: &str) -> Result<()> {
     let deadline = Instant::now() + TIMEOUT;
-    loop {
-        send(&mut *stream, json!({"CompanionTail":{"request_id":1}}))?;
-        loop {
-            ensure!(Instant::now() < deadline, "missing terminal output: {text}");
-            let event = receive(stream)?;
-            if let Some(tail) = event.get("Tail") {
-                if tail.to_string().contains(text) {
-                    return Ok(());
-                }
-                break;
-            }
-        }
+    while fs::read_to_string(dir.join(name)).ok().as_deref() != Some(expected) {
+        ensure!(Instant::now() < deadline, "child did not publish {name}");
         thread::sleep(Duration::from_millis(40));
     }
+    Ok(())
 }
 
 #[test]
@@ -90,6 +84,7 @@ fn same_process_after_disconnect_accepts_input_and_stops() -> Result<()> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_reverie-desktop"));
     command
         .arg("--reverie-session-host")
+        .env("REVERIE_TEST_CHILD", "1")
         .current_dir(temp.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::null());
@@ -139,7 +134,7 @@ fn same_process_after_disconnect_accepts_input_and_stops() -> Result<()> {
     let started = receive(&mut stream)?;
     let pid = &started["Started"]["pid"];
     ensure!(pid.is_number());
-    await_text(&mut stream, "ready for reconnect")?;
+    await_marker(temp.path(), "ready", "ready for reconnect")?;
     drop(stream);
 
     let (mut stream, hello) = connect()?;
@@ -149,7 +144,7 @@ fn same_process_after_disconnect_accepts_input_and_stops() -> Result<()> {
         &mut stream,
         json!({"Input":{"bytes":b"second viewer\r","request_id":2}}),
     )?;
-    await_text(&mut stream, "received [second viewer]")?;
+    await_marker(temp.path(), "received", "second viewer")?;
     send(&mut stream, json!({"Stop":{"force":false}}))?;
     let deadline = Instant::now() + TIMEOUT;
     loop {
