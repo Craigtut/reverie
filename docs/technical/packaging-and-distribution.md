@@ -214,9 +214,9 @@ Until then, bundling the self-contained dylib is the lower-risk path.
 Tracking item: file an upstream issue/PR on `libghostty-vt-sys` for a complete
 static-link option, then revisit.
 
-## Other platforms
+## Windows
 
-The current release workflow targets Apple Silicon macOS. The earlier Windows limitation in `libghostty-vt-sys` 0.1.1 does not describe the pinned 0.2.0 build script. Windows target mappings and DLL lookup exist. Native linking, packaging and installed updates still need verification. See [Windows qualification](runtime/platforms.md) and the proposed [desktop update sequence](runtime/updates-migration.md).
+The [Windows installer](runtime/windows-release.md) is an unsigned x64 NSIS package. Build it on Windows with `npm run bundle` or select the installer option in the manual workflow. Use the full installer for upgrades. The version tag workflow and automatic update feed remain Mac-only.
 
 ## On-device speech (Swift build, runtime model, microphone)
 
@@ -263,6 +263,12 @@ state and the fixture-based transcription test.
   `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`. A local `npm run bundle` can
   still produce an ad-hoc app/DMG for smoke testing, but it is not a distributable
   release artifact.
+
+### Mac pairing after an update
+
+The existing GitHub release workflow handles Developer ID signing and notarization. The separate [pairing key](../../apps/desktop/src-tauri/src/peers/vault.rs) lives in the user's login Keychain. macOS [controls which applications can read it](https://developer.apple.com/documentation/security/access-control-lists). A temporary build can trigger a prompt even when it uses the same bundle identifier.
+
+On a test account, pair two machines with the first release build. Upgrade both to the same next version using the normal packages. Reopen Reverie and check that the devices reconnect without another Keychain prompt or pairing code. Different app versions refuse to connect by design. Use the [isolated identity](agent-automation.md#disposable-mac-pairing-trials) for development automation.
 
 ## Dev vs production channels
 

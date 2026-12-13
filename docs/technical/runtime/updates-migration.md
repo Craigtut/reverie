@@ -27,7 +27,7 @@ On macOS, show a menu bar item while running, hide the Dock icon when windowless
 
 ## One release, compatible in-flight hosts
 
-The product version continues to move in lockstep through [set-version.mjs](../../../scripts/set-version.mjs). Ship the host, relay and required forwarders in the same signed artifact. Add no host release feed or user-facing selector. Maintain three compatibility checks separately.
+The product version continues to move in lockstep through [set-version.mjs](../../../scripts/set-version.mjs). Ship the host, relay and required forwarders in the same application package. The Mac release workflow signs and notarizes it. Windows uses an unsigned installer. Add no host release feed or user-facing selector. Maintain three compatibility checks separately.
 
 1. **Local host contract.** New runtime must authenticate, inspect, attach, resolve pending work and stop all surviving host versions. A compatible command protocol alone is insufficient if hook payloads or frame encoding changed.
 2. **Installation files.** A previously launched CLI may invoke a helper after installation. Frozen environment paths, hook settings, dynamic libraries and trust hashes must remain valid. Check [Codex hook generation](../../../packages/reverie-core/src/codex_hooks.rs) and CLI registration paths. Never silently rewrite global CLI configuration at update.
@@ -41,7 +41,7 @@ Installed Windows builds run hosts from a [private copy of the executable and Gh
 
 ### Rehearse a live upgrade
 
-On Apple Silicon, run [scripts/macos-update.sh](../../../scripts/macos-update.sh) from a clean checkout with the desktop dependencies installed. It builds two debug apps with ad hoc signatures and signs the archive with a temporary updater key. The real updater rejects altered bytes and a mismatched version before replacing a private copy. The test reconnects to the original PID, sends input and checks the terminal reply and installed Codex hook. It skips the feed, WebView, Apple account and production installation. Verify Developer ID, notarization and Keychain continuity separately.
+On Apple Silicon, run [scripts/macos-update.sh](../../../scripts/macos-update.sh) from a clean checkout with the desktop dependencies installed. It builds two debug apps with ad hoc signatures and signs the archive with a temporary updater key. The real updater rejects altered bytes and a mismatched version before replacing a private copy. The test reconnects to the original PID, sends input and checks the terminal reply and installed Codex hook. It skips the feed, WebView, Apple account and production installation. Use two successive [Developer ID builds](../packaging-and-distribution.md#mac-pairing-after-an-update) to check that existing pairings reconnect.
 
 On Windows use the [installer rehearsal](windows-release.md). Both platforms use the same [session exercise](../../../apps/desktop/src-tauri/tests/session_host.rs).
 

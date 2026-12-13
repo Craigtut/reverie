@@ -1,6 +1,14 @@
-# Windows installer rehearsal
+# Windows installer
 
-The [manual Windows workflow](../../../.github/workflows/windows-installer.yml) tests optimized x64 NSIS builds on a disposable Windows runner. It has read-only repository access, requests no release credentials and uploads nothing. It runs independently of the macOS tag workflow.
+Windows ships as an unsigned x64 NSIS installer. A Windows code-signing certificate is optional. Upgrades use the full installer and leave compatible sessions running. In-app downloads stay disabled. The [macOS release workflow](../../../.github/workflows/release.yml) still signs and notarizes Mac builds.
+
+## Build the installer
+
+Use the [manual Windows workflow](../../../.github/workflows/windows-installer.yml) with the installer option checked. It builds the selected revision and saves the installer and SHA-256 checksum as a workflow artifact. It has read-only repository access and uses no release credentials. It creates no release. With the option unchecked it runs the disposable trial below and uploads nothing.
+
+On x64 Windows with the toolchain below, run `npm ci` and `npm run bundle`. The installer appears under `apps/desktop/src-tauri/target/release/bundle/nsis/`. Use this build for the normal Reverie installation. The trial packages have a different application identity.
+
+Obtain the installer from a trusted build. Windows can [warn about unsigned apps](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation). A checksum can detect a transfer error. Anyone who can replace both files could also change that checksum.
 
 ## Run the trial
 
@@ -21,9 +29,9 @@ The next viewer checks the host and child PIDs and sends new input. The child in
 
 The unsigned x64 trial passed on Windows with Zig 0.15.2. Both optimized packages used the same source snapshot with different version overlays. All six individual lock checks preserved every installed payload hash. The original ConPTY child survived the upgrade, the blocked incompatible downgrade and the blocked uninstall. The installed hook delivered the expected POST and the child produced its terminal reply after reconnect. After stop, rollback restored all six original hashes and uninstall removed the trial directory and uninstall entry.
 
-This run covered the local script. The GitHub job and signed mode still need separate verification.
+This run covered the local script. The GitHub job has not been exercised.
 
-## Rehearse Authenticode signing
+## Optional future Authenticode trial
 
 Use an approved signing machine and a reviewed checkout. An existing code-signing certificate in the current user's Personal store must have access to its private key. Supply its thumbprint and the provider's HTTPS RFC 3161 timestamp URL. This mode invokes signing and contacts the timestamp service. Keep key material off the command line and out of the repository.
 
@@ -35,6 +43,6 @@ The [Tauri Windows signing configuration](https://v2.tauri.app/distribute/sign/w
 
 ## Before enabling distribution
 
-- Run the signed trial and record both installer hashes. Repeat through an installed desktop workspace with a real agent. The trial uses a fixture and simulates a newer host protocol in the registry. Exercise actual cross-version protocol changes, rollback across data migrations and recovery after a partial write using the [Windows qualification checklist](platforms.md#remaining-qualification).
+- Use the unsigned installer for an upgrade through an installed desktop workspace with a real agent. The trial uses a fixture and simulates a newer host protocol in the registry. Exercise actual cross-version protocol changes, rollback across data migrations and recovery after a partial write using the [Windows qualification checklist](platforms.md#remaining-qualification).
 - Verify the release identity, default install location and installed relay separately. Exercise the production installer on a clean machine, including WebView2 setup and a real user session.
 - Keep [Windows updater artifacts](../../../apps/desktop/src-tauri/tauri.windows.conf.json) and [in-app updates](../../../apps/desktop/src-tauri/src/updates.rs) disabled. Authenticode and [Tauri update signatures](https://v2.tauri.app/plugin/updater/) serve separate purposes. Before publishing a Windows feed, verify the exact installer bytes, signed version and platform mapping, reject tampering and rehearse the [shutdown and recovery sequence](updates-migration.md) through the installed app. This trial creates no feed or updater keys.

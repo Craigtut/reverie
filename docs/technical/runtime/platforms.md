@@ -50,7 +50,7 @@ Use a disposable workspace and an interactive Windows login for the next trial. 
 1. On a clean machine, start a terminal in a folder without Git from the installed UI. Use the tray menu to reopen, terminate only the desktop process and recover the same child. Verify explicit Quit stops the whole local tree. Include long paths, Unicode and nested jobs imposed by launchers.
 2. Verify each installed agent with its own CLI settings, hook commands, permission requests, native history and resume. Exercise failed helper lookup and an agent that is absent. Test real WebView2 input, rendering, scrollback and focus.
 3. Test pipe rejection across OS accounts, then the separate opt-in peer endpoint under an SSH login. SSH must never relay private host control or agent bridge traffic.
-4. Verify a signed update, helper invocation after replacement, multiple surviving generations, rollback and relaunch from the installed UI. The lock checks are a preflight. They cannot prevent a new helper starting mid-copy or undo partial writes after an installer failure.
+4. Verify a manual upgrade with the unsigned installer, helper invocation after replacement, multiple surviving generations, rollback and relaunch from the installed UI. The lock checks are a preflight. They cannot prevent a new helper starting mid-copy or undo partial writes after an installer failure.
 
 ## Platform implementation map
 
@@ -65,7 +65,7 @@ Use a disposable workspace and an interactive Windows login for the next trial. 
 | UI | [Tauri uses WebView2](https://v2.tauri.app/reference/webview-versions/) on Windows. Verify WebGL2 and fallback, glyphs, scaled monitors, focus after tray restore, mouse, clipboard, IME, Ctrl shortcuts, summon and paste. Remove macOS title-bar offsets and key labels where inapplicable. Check light and dark. |
 | Speech and shortcuts | Skip model provisioning and microphone initialization. Suppress microphone, push-to-talk and voice-only settings and hotkeys. Keep text dispatch available. Resolve saved voice defaults to supported behavior without deleting the original preference. Test a viewer that can dictate to a host that cannot. |
 | Sleep and resources | Keep-awake and pressure handling currently have platform-specific behavior. Reflect unsupported power controls accurately. Protect active remote work even with the local window hidden. Test system sleep, wake and SSH interruption independently. |
-| Release | Build, sign, install, update, repair and uninstall on the supported Windows target. Verify user/channel separation, correct updater artifacts, locked files and installed helper resolution. An uninstall or intentional retirement must surface active runs and clean them deliberately. Never conflate uninstall with relaunch. |
+| Release | Build, install, update, repair and uninstall the unsigned package on the supported Windows target. Verify user/channel separation, locked files and installed helper resolution. An uninstall or intentional retirement must surface active runs and clean them deliberately. Never conflate uninstall with relaunch. |
 
 ## Future deployment tests
 
