@@ -1,81 +1,39 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { openPeerTerminal } from '../../services/peerTerminal';
 import { useDevice } from '../../services/device';
 import { useTerminalStore, useUiStore } from '../../store';
 import { css } from '../../styled-system/css';
 import {
   createTerminalController,
+  type TerminalController,
   terminalFrameMatchesSurface,
 } from '../../terminal/terminalController';
 import { decodeRowBand, decodeTerminalFrame } from '../../terminal/wireDecode';
 import { MAX_PENDING_TERMINAL_FRAMES } from '../../terminal/frameBacklog';
-import { terminalSurfaceForBounds } from '../../terminalScrollback';
+import { terminalSurfaceForBounds, type TerminalScrollMetrics } from '../../terminalScrollback';
 import type { TerminalFrame } from '../../terminalTypes';
 import { TERMINAL_THEME } from '../../themes/terminalTheme';
 import { bindPeerInput } from '../../terminal/interaction/peerInput';
-import { primaryComposerButtonClass, secondaryComposerButtonClass } from '../primitives/buttons';
 import { Typography } from '../primitives/Typography';
-import { terminalScrollSpacerClass, terminalTextInputClass } from './TerminalSurface';
+import { TerminalPanel } from './TerminalSurface';
 
 type Target = Parameters<typeof openPeerTerminal>[0];
 type Props = {
   target: Target;
   agent: string;
-  children: ReactNode;
-  attached: boolean;
-  onIntent: (change: 'attach' | 'detach' | 'offline') => void;
+  onFailure: (message: string, reason: 'offline' | 'stopped') => void;
 };
 
-// Replacing the connection or run always creates a fresh canvas and input target.
-export function RemoteTerminal({ target, agent, children, attached, onIntent }: Props) {
-  const [failure, setFailure] = useState('');
-  return (
-    <>
-      {attached ? (
-        <Viewer
-          target={target}
-          agent={agent}
-          onFailure={(message, reason) => {
-            setFailure(message);
-            onIntent(reason === 'offline' ? 'offline' : 'detach');
-          }}
-        />
-      ) : (
-        <>
-          {failure && (
-            <Typography role="alert" variant="smallBody" tone="warn">
-              {failure}
-            </Typography>
-          )}
-          <Typography variant="caption" tone="muted">
-            Viewing this terminal on the other computer takes control back.
-          </Typography>
-        </>
-      )}
-      <div className={actions}>
-        <button
-          type="button"
-          className={attached ? secondaryComposerButtonClass : primaryComposerButtonClass}
-          onClick={() => onIntent(attached ? 'detach' : 'attach')}
-        >
-          <Typography variant="caption" tone="inherit">
-            {attached ? 'Detach' : failure ? 'Retry terminal' : 'Open terminal'}
-          </Typography>
-        </button>
-        {!attached && children}
-      </div>
-    </>
-  );
-}
-
-const insetPx = { top: 8, bottom: 8 };
-function Viewer({
-  target,
-  agent,
-  onFailure,
-}: Pick<Props, 'agent' | 'target'> & {
-  onFailure: (message: string, reason: 'offline' | 'stopped') => void;
-}) {
+// The parent keys this by run and connection. Each mount owns one lease.
+export function RemoteTerminal({ target, agent, onFailure }: Props) {
+  const controllerRef = useRef<TerminalController | null>(null);
+  const [metrics, setMetrics] = useState<TerminalScrollMetrics | null>(null);
+  const [following, setFollowing] = useState(true);
+  const [fullscreen, setFullscreen] = useState(false);
+  const failRef = useRef(onFailure);
+  useLayoutEffect(() => {
+    failRef.current = onFailure;
+  }, [onFailure]);
   const viewportRef = useRef<HTMLDivElement>(null);
   const spacerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -84,9 +42,9 @@ function Viewer({
   const [notice, setNotice] = useState('');
   const { platform } = useDevice();
   // Snapshot the request once. Workspace refreshes must not create another lease.
-  const request = useRef({ target, agent, onFailure, platform });
+  const request = useRef({ target, agent, platform });
   useLayoutEffect(() => {
-    const { target, agent, onFailure, platform } = request.current;
+    const { target, agent, platform } = request.current;
     const viewport = viewportRef.current,
       canvas = canvasRef.current,
       input = inputRef.current;
@@ -94,6 +52,10 @@ function Viewer({
     let closed = false,
       armed = false,
       generation = -1;
+    const initialFocus = document.activeElement;
+    let firstScreen = true;
+    let fullscreenApp = false;
+    let modeTimer = 0;
     let resize = 0;
     let paint = 0,
       timeout = 0;
@@ -102,23 +64,21 @@ function Viewer({
     let fetching = false;
     let refreshHistory = false;
     const measure = () => {
-      const measured = terminalSurfaceForBounds(
-        viewport.clientWidth,
-        viewport.clientHeight,
-        useTerminalStore.getState().terminalSurface,
-        insetPx,
-      );
+      const measured = terminalSurfaceForBounds(viewport.clientWidth, viewport.clientHeight, {
+        ...useTerminalStore.getState().terminalSurface,
+        fullscreenApp,
+      });
       const cols = Math.min(measured.cols, 500);
       const rows = Math.min(measured.rows, 250, Math.floor(64000 / cols));
       return { ...measured, cols, rows };
     };
     const controller = createTerminalController({
       surface: measure(),
-      insetPx,
       onScrollbackRowCount: () => {},
-      onLiveFollow: () => {},
+      onLiveFollow: setFollowing,
+      onScrollMetrics: setMetrics,
       onMissingLiveRows({ generation: requested, startRow, rowCount, totalRows }) {
-        if (closed || resize || !peer || requested !== generation) return false;
+        if (closed || !peer || requested !== generation) return false;
         // One band at a time keeps fast scrolling from queuing a stream
         // of stale history reads ahead of keystrokes.
         if (fetching) {
@@ -161,6 +121,7 @@ function Viewer({
         return true;
       },
     });
+    controllerRef.current = controller;
     controller.attach({ canvas, input, viewport, spacer: spacerRef.current });
     controller.setThemeColors(TERMINAL_THEME[useUiStore.getState().theme]);
     controller.setCurrentSession('peer');
@@ -174,13 +135,14 @@ function Viewer({
       armed = false;
       cancelAnimationFrame(paint);
       clearTimeout(resize);
+      clearTimeout(modeTimer);
       clearTimeout(timeout);
       peer?.close();
     }
     function fail(message: string, reason: 'offline' | 'stopped' = 'stopped') {
       if (closed) return;
       close();
-      onFailure(message || 'The remote terminal is unavailable.', reason);
+      failRef.current(message || 'The remote terminal is unavailable.', reason);
     }
     function waitForSeed() {
       armed = false;
@@ -204,14 +166,33 @@ function Viewer({
           armed = true;
           clearTimeout(timeout);
           setReady(true);
-          controller.focusCanvas();
+          if (firstScreen) {
+            firstScreen = false;
+            if (document.activeElement === initialFocus || document.activeElement === document.body)
+              controller.focusCanvas();
+          }
+        }
+        // A CLI can briefly show its inline startup screen before switching
+        // modes. Wait for the mode to settle before resizing the owner.
+        const alternate = Boolean(controller.getLastFrameModes()?.alternateScreen);
+        if (alternate === fullscreenApp) {
+          clearTimeout(modeTimer);
+          modeTimer = 0;
+        } else if (!modeTimer) {
+          modeTimer = window.setTimeout(() => {
+            modeTimer = 0;
+            if (closed || !armed) return;
+            fullscreenApp = alternate;
+            setFullscreen(alternate);
+            fitViewport();
+          }, 750);
         }
       } catch {
         fail('Could not display the remote terminal.');
       }
     }
     function receive(bytes: ArrayBuffer) {
-      if (closed || resize) return;
+      if (closed) return;
       try {
         const decoded = decodeTerminalFrame(bytes);
         const { frame } = decoded;
@@ -250,7 +231,7 @@ function Viewer({
       fail,
       notice: setNotice,
     });
-    const observer = new ResizeObserver(() => {
+    const fitViewport = () => {
       if (closed || !viewport.clientWidth || !viewport.clientHeight) return;
       const next = measure();
       if (!peer) {
@@ -264,71 +245,98 @@ function Viewer({
         }
         return;
       }
-      const current = controller.getSurface();
-      if (current.cols === next.cols && current.rows === next.rows) return;
-      waitForSeed();
-      controller.setSurface(next);
+      // Until the new grid is sent, the current lease and its screen are
+      // still valid. A resize that settles back to this grid needs no round trip.
       clearTimeout(resize);
+      const current = controller.getSurface();
+      if (current.cols === next.cols && current.rows === next.rows) {
+        if (
+          current.cellWidth !== next.cellWidth ||
+          current.cellHeight !== next.cellHeight ||
+          current.fontSize !== next.fontSize ||
+          current.baseline !== next.baseline ||
+          current.fullscreenApp !== next.fullscreenApp
+        ) {
+          controller.setSurface(next);
+          if (armed) controller.paintCurrent('peer');
+        }
+        return;
+      }
       resize = window.setTimeout(() => {
-        resize = 0;
-        if (!closed)
-          void peer
-            ?.resize(next.cols, next.rows)
-            .catch(() => fail('Could not resize the remote terminal.'));
+        if (closed || !peer) return;
+        waitForSeed();
+        controller.setSurface(next);
+        void peer
+          .resize(next.cols, next.rows)
+          .catch(() => fail('Could not resize the remote terminal.'));
       }, 90);
-    });
+    };
+    const observer = new ResizeObserver(fitViewport);
     observer.observe(viewport);
+    const unsubscribeSurface = useTerminalStore.subscribe((state, previous) => {
+      if (state.terminalSurface !== previous.terminalSurface) fitViewport();
+    });
     return () => {
       close();
+      controllerRef.current = null;
       observer.disconnect();
+      unsubscribeSurface();
       unbind();
       unsubscribe();
       controller.attach({ canvas: null, viewport: null, spacer: null, input: null });
     };
   }, []);
+
+  function followLiveTerminalOutput() {
+    const controller = controllerRef.current;
+    if (!controller || !ready) return;
+    controller.setLiveFollow(true);
+    controller.scrollToTail();
+    controller.focusCanvas();
+  }
+
+  function scrollToFraction(fraction: number) {
+    const controller = controllerRef.current;
+    if (!controller || !ready || !metrics?.scrollable) return;
+    const row = Math.max(0, Math.round(fraction * metrics.totalRows));
+    if (row >= metrics.totalRows - metrics.viewportRows) {
+      followLiveTerminalOutput();
+    } else if (row !== metrics.offsetRows) {
+      controller.setLiveFollow(false);
+      controller.scrollBufferedToRow(row);
+    }
+  }
+
   return (
-    <div data-remote-terminal="" className={container}>
-      <div
-        ref={viewportRef}
-        className={viewportClass}
-        role="application"
-        aria-label="Remote terminal"
-      >
-        <div ref={spacerRef} className={terminalScrollSpacerClass} data-content-ready={ready}>
-          <canvas className="terminal-canvas" ref={canvasRef} />
-          <textarea
-            ref={inputRef}
-            className={terminalTextInputClass}
-            aria-label="Remote terminal input"
-            autoCapitalize="off"
-            autoCorrect="off"
-            autoComplete="off"
-            spellCheck={false}
-            rows={1}
-          />
-        </div>
-      </div>
+    <TerminalPanel
+      remote
+      sessionId={target.sessionId}
+      terminalId={target.terminalId}
+      terminal={{
+        attachViewport: viewportRef,
+        terminalScrollSpacerRef: spacerRef,
+        canvasRef,
+        terminalTextInputRef: inputRef,
+        scrollbar: { metrics, scrollToFraction },
+        followLiveTerminalOutput,
+      }}
+      fullscreenApp={fullscreen}
+      terminalLiveFollow={following}
+      contentReady={ready}
+    >
       {(!ready || notice) && (
         <Typography className={overlay} variant="caption" tone="muted" role="status">
           {ready ? notice : 'Waiting for the remote screen…'}
         </Typography>
       )}
-    </div>
+    </TerminalPanel>
   );
 }
-const actions = css({ display: 'flex', gap: '8px', alignItems: 'center' });
-const container = css({ position: 'relative', minWidth: 0 });
-const viewportClass = css({
-  height: 'max(220px, calc(100vh - 250px))',
-  position: 'relative',
-  overflow: 'auto',
-  overscrollBehavior: 'contain',
-  borderRadius: '12px',
-  background: 'var(--terminal-bg)',
-});
+
 const overlay = css({
   position: 'absolute',
-  top: '8px',
+  top: 'calc(var(--reverie-shell-pad) + 54px)',
+  zIndex: 4,
   left: '50%',
   transform: 'translateX(-50%)',
   background: 'var(--surface-2)',

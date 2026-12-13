@@ -41,7 +41,11 @@ export function bindPeerInput({
   let composing = false;
   function send(text: string, kind: 'input' | 'paste' | 'mouse' = 'input') {
     const peer = active();
-    if (!peer || !text) return;
+    if (!text) return;
+    if (!peer) {
+      if (kind !== 'mouse') notice('Input wasn’t sent while the screen was updating.');
+      return;
+    }
     if (kind !== 'mouse') {
       notice('');
       controller.clearSelection();
@@ -67,12 +71,19 @@ export function bindPeerInput({
     },
     { signal },
   );
+  canvas.addEventListener('focus', () => controller.focusCanvas(), { signal });
   viewport.addEventListener('drop', event => event.preventDefault(), { signal });
   viewport.addEventListener(
     'scroll',
     () => {
       controller.schedulePaintWindow();
       if (controller.isAutoScrolling()) return;
+      if (controller.getLastFrameModes()?.alternateScreen) {
+        const tail = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+        if (Math.abs(viewport.scrollTop - tail) > SCROLL_FOLLOW_EPSILON_PX)
+          viewport.scrollTop = tail;
+        return;
+      }
       controller.setLiveFollow(
         viewport.scrollTop + viewport.clientHeight >=
           viewport.scrollHeight - SCROLL_FOLLOW_EPSILON_PX,
@@ -122,11 +133,10 @@ export function bindPeerInput({
   function key(event: KeyboardEvent) {
     if (composing || event.isComposing) return;
     const name = event.key.toLowerCase();
-    if (windows && event.ctrlKey && name === 'v') return;
-    if (!active()) {
-      event.preventDefault();
+    if (event.defaultPrevented) return;
+    if (!event.altKey && !event.shiftKey && (event.ctrlKey || event.metaKey) && name === 'k')
       return;
-    }
+    if (windows && event.ctrlKey && !event.metaKey && !event.altKey && name === 'v') return;
     const down = event.type === 'keydown';
     if (controller.hasSelection()) {
       if (event.key === 'Escape') {

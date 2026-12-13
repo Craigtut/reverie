@@ -11,6 +11,7 @@ export type ProjectFilter = string | null;
 // `session-history` is one topic's overview. Together they form the zoom ladder
 // Home -> Project -> Topic -> Session(terminal).
 export type SurfaceMode =
+  | 'remote'
   | 'dashboard'
   | 'project-dashboard'
   | 'terminal'

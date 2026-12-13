@@ -665,7 +665,8 @@ export function Sidebar({
                               active={
                                 focus.id === selectedFocusId &&
                                 surfaceMode !== 'dashboard' &&
-                                surfaceMode !== 'project-dashboard'
+                                surfaceMode !== 'project-dashboard' &&
+                                surfaceMode !== 'remote'
                               }
                               expanded={expandedFocusIds.has(focus.id)}
                               renaming={renamingId === focus.id}

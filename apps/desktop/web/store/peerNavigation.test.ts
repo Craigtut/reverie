@@ -1,17 +1,16 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { RemoteDialog } from '../components/nav/RemoteSession';
+import { PeerStage } from '../components/session/PeerWorkspaceStage';
 import { RemoteRow } from '../components/nav/DeviceProjects';
 import type { NowRun, ShellSession } from '../domain';
 import type { PeerDevice } from './peerDevices';
 import { deviceTree, mixedNow, remoteTerminalTarget } from './peerNavigation';
 
-vi.mock('../services/runtime', () => ({ listen: vi.fn() }));
-
-vi.mock('../components/session/TerminalSurface', () => ({
-  terminalScrollSpacerClass: '',
-  terminalTextInputClass: '',
+vi.mock('../crtLoading', () => ({ CrtLoadingCanvas: () => null }));
+vi.mock('../services/runtime', () => ({ listen: vi.fn(), appRuntimeMode: () => 'tauri' }));
+vi.mock('../components/session/RemoteTerminal', () => ({
+  RemoteTerminal: () => createElement('canvas', { 'data-testid': 'live-terminal' }),
 }));
 
 function device(id: string, phase: PeerDevice['phase'] = 'online'): PeerDevice {
@@ -165,7 +164,7 @@ describe('remote session controls', () => {
   function render(peer: PeerDevice, sessionId: string) {
     const run = vi.fn();
     const markup = renderToStaticMarkup(
-      createElement(RemoteDialog, {
+      createElement(PeerStage, {
         selection: { deviceId: peer.id, topicId: 't', sessionId },
         tree: deviceTree(peer),
         peers: {
@@ -176,25 +175,26 @@ describe('remote session controls', () => {
           unavailable: false,
           run,
         },
-        close: vi.fn(),
       }),
     );
     expect(run).not.toHaveBeenCalled();
     return markup;
   }
 
-  it('shows permission attention and the current card without opening a terminal', () => {
+  it('opens the shared terminal stage and shows permission actions in place', () => {
     const peer = device('Office');
     const session = deviceTree(peer).projects[0].topics[0].sessions[0];
     const row = renderToStaticMarkup(
-      createElement(RemoteRow, { session, online: true, onOpen: vi.fn() }),
+      createElement(RemoteRow, { deviceId: peer.id, session, online: true, onOpen: vi.fn() }),
     );
     expect(row).toContain('Needs permission');
-    expect(render(peer, 's')).toMatch(/Read.*notes.md.*Deny.*Approve.*Open terminal/);
+    const live = render(peer, 's');
+    expect(live).toMatch(/session-tabs.*Read.*notes.md.*Deny.*Approve.*live-terminal/);
+    expect(live).not.toMatch(/<dialog|Open terminal|Detach|data-drop-zone/);
     expect(render(peer, 'finished')).toContain('Resume session');
     expect(render(peer, 'finished')).not.toMatch(/Approve|notes.md/);
     peer.operation = { operationId: 'busy', status: 'pending' };
-    expect(render(peer, 's')).toMatch(/disabled="".*Deny.*disabled="".*Approve/);
+    expect(render(peer, 's')).toMatch(/disabled="".*Deny.*disabled="".*Sending/);
     expect(render(peer, 'finished')).toMatch(/disabled="".*Resume session/);
     peer.phase = 'offline';
     expect(render(peer, 's')).not.toMatch(/notes.md|Approve|Deny/);

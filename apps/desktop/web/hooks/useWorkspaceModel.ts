@@ -115,6 +115,7 @@ export function useWorkspaceModel() {
   );
   const selectedSession =
     creationMode ||
+    surfaceMode === 'remote' ||
     surfaceMode === 'session-history' ||
     surfaceMode === 'dashboard' ||
     surfaceMode === 'project-dashboard'

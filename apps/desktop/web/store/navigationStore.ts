@@ -1,3 +1,4 @@
+import type { RemoteSelection } from './peerNavigation';
 import { create } from 'zustand';
 
 import type { CreationMode, ProjectFilter, SurfaceMode } from '../domain';
@@ -11,6 +12,8 @@ import { resolveSetStateAction, type SetStateAction } from './setter';
 // store directly in the component-breakout phase.
 
 interface NavigationState {
+  remoteSelection: RemoteSelection | null;
+  openRemote: (selection: RemoteSelection) => void;
   selectedProjectId: ProjectFilter;
   selectedFocusId: string | null;
   selectedSessionId: string | null;
@@ -69,6 +72,14 @@ function withToggled(set: Set<string>, id: string): Set<string> {
 }
 
 export const useNavigationStore = create<NavigationState>(set => ({
+  remoteSelection: null,
+  openRemote: selection =>
+    set({
+      surfaceMode: 'remote',
+      remoteSelection: selection,
+      creationMode: null,
+      selectedSessionId: null,
+    }),
   selectedProjectId: null,
   selectedFocusId: null,
   selectedSessionId: null,
@@ -85,7 +96,10 @@ export const useNavigationStore = create<NavigationState>(set => ({
   setSelectedSessionId: action =>
     set(s => ({ selectedSessionId: resolveSetStateAction(action, s.selectedSessionId) })),
   setSurfaceMode: action =>
-    set(s => ({ surfaceMode: resolveSetStateAction(action, s.surfaceMode) })),
+    set(s => {
+      const surfaceMode = resolveSetStateAction(action, s.surfaceMode);
+      return { surfaceMode, remoteSelection: surfaceMode === 'remote' ? s.remoteSelection : null };
+    }),
   setCreationMode: action =>
     set(s => ({ creationMode: resolveSetStateAction(action, s.creationMode) })),
   toggleProjectCollapsed: projectId =>
@@ -127,6 +141,7 @@ preserveStoreAcrossHmr(useNavigationStore, import.meta.hot, s => ({
   selectedFocusId: s.selectedFocusId,
   selectedSessionId: s.selectedSessionId,
   surfaceMode: s.surfaceMode,
+  remoteSelection: s.remoteSelection,
   creationMode: s.creationMode,
   collapsedProjectIds: s.collapsedProjectIds,
   expandedFocusIds: s.expandedFocusIds,

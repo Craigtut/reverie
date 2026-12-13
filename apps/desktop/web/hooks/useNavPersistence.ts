@@ -107,7 +107,8 @@ export function useNavPersistence() {
       selectedProjectId,
       selectedFocusId,
       selectedSessionId,
-      surfaceMode,
+      // Device routes are live selections. Never restore a local session with a peer ID.
+      surfaceMode: surfaceMode === 'remote' ? 'dashboard' : surfaceMode,
       collapsedProjectIds: [...collapsedProjectIds],
       expandedFocusIds: [...expandedFocusIds],
       generalCollapsed,

@@ -32,6 +32,7 @@ import { DEFAULT_TERMINAL_FONT_SIZE } from '../../terminal/terminalMetrics';
 import { appShellClass } from '../../themes/appShell';
 import { CrtBootSequence } from '../../crtLoading';
 import { DotField } from '../chrome';
+import { PeerWorkspaceStage } from '../session/PeerWorkspaceStage';
 import { Sidebar } from '../nav';
 import {
   ReentryHeader,
@@ -231,7 +232,10 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
   // True when an actual terminal screen is on stage (a selected session, not the
   // creation composer). Drives the calmer terminal backdrop: solid (no gradient)
   // background, no dot field, and the top-left glow over the terminal.
-  const terminalView = surfaceMode === 'terminal' && Boolean(selectedSession) && !creationMode;
+  const remote = useNavigationStore(s => s.remoteSelection);
+  const terminalView =
+    Boolean(remote?.sessionId) ||
+    (surfaceMode === 'terminal' && Boolean(selectedSession) && !creationMode);
 
   // A project dashboard with no resolvable project (the project was archived
   // while it was open) reads as Home until navigation catches up, rather than
@@ -317,7 +321,22 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
         <CrtBootSequence />
         <ConnectionRequestBanner />
         <div className={stageContentClass} style={{ opacity: bootSequenceActive ? 0 : 1 }}>
-          {effectiveSurfaceMode === 'dashboard' ? (
+          {remote ? (
+            <div
+              className={activeSurfaceClass}
+              data-testid={remote.sessionId ? 'terminal-stage' : 'peer-creation'}
+            >
+              <PeerWorkspaceStage
+                selection={remote}
+                key={JSON.stringify([
+                  remote.deviceId,
+                  remote.topicId,
+                  remote.sessionId,
+                  remote.terminalId,
+                ])}
+              />
+            </div>
+          ) : effectiveSurfaceMode === 'dashboard' ? (
             <DashboardSurface
               shell={shell}
               sessionTerminalBindings={sessionTerminalBindings}

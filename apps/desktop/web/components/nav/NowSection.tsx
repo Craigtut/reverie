@@ -68,6 +68,7 @@ export function NowSection({
                 renderRow(entry.session)
               ) : (
                 <RemoteRow
+                  deviceId={entry.deviceId}
                   session={entry.session}
                   online
                   onOpen={() =>

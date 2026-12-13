@@ -5,14 +5,13 @@ import { Typography } from '../primitives/Typography';
 import { OverlayScrollbar } from '../primitives/OverlayScrollbar';
 import { DeviceGroup, RemoteProjects } from './DeviceProjects';
 import { NowSection, type LocalNow } from './NowSection';
-import { deviceTree, mixedNow, type RemoteSelection } from '../../store/peerNavigation';
-import { RemoteDialog } from './RemoteSession';
+import { deviceTree, mixedNow } from '../../store/peerNavigation';
+import { useNavigationStore } from '../../store/navigationStore';
 
 const tabs = ['Now', 'Projects'] as const;
 type Tab = (typeof tabs)[number];
 
-// The local tree stays inside its own drag context. Remote selections exist
-// only here and never enter the local navigation store or terminal bindings.
+// Both lists navigate the same stage. Only the local tree accepts workspace drops.
 export function SidebarViews({ children, ...local }: LocalNow & { children: ReactNode }) {
   const peers = usePeerState();
   const trees = peers.state?.devices.map(deviceTree) ?? [];
@@ -28,7 +27,7 @@ export function SidebarViews({ children, ...local }: LocalNow & { children: Reac
   useLayoutEffect(() => {
     if (!choice && (!peers.native || peers.state || peers.unavailable)) setTab(tab);
   }, [choice, peers.native, peers.state, peers.unavailable, tab]);
-  const [selection, open] = useState<RemoteSelection | null>(null);
+  const open = useNavigationStore(s => s.openRemote);
   const navScrollRef = useRef<HTMLDivElement>(null);
   const scroll = useRef({ Now: 0, Projects: 0 });
   useLayoutEffect(() => {
@@ -111,14 +110,6 @@ export function SidebarViews({ children, ...local }: LocalNow & { children: Reac
         </div>
         <OverlayScrollbar scrollRef={navScrollRef} />
       </nav>
-      {selection && (
-        <RemoteDialog
-          selection={selection}
-          tree={trees.find(t => t.device.id === selection.deviceId)}
-          peers={peers}
-          close={() => open(null)}
-        />
-      )}
     </>
   );
 }

@@ -4,7 +4,8 @@ import { css } from '../../styled-system/css';
 import type { PeerDevice } from '../../hooks/usePeerState';
 import { Typography } from '../primitives/Typography';
 import { AgentGlyph, StateCell } from '../glyphs';
-import type { CellSessionState } from '../../domain';
+import { useNavigationStore } from '../../store/navigationStore';
+import { peerAgentKind, remoteCell } from '../../store/peerNavigation';
 import { ProjectGroup } from './ProjectGroup';
 import {
   caretIconClass,
@@ -142,6 +143,7 @@ function Topic({
       {topic.sessions.map(session => (
         <RemoteRow
           key={session.id}
+          deviceId={device.id}
           session={session}
           online={device.phase === 'online'}
           onOpen={() => open({ ...selection, sessionId: session.id })}
@@ -164,57 +166,35 @@ function Topic({
   );
 }
 
-// A remote snapshot has no local read marker, so a completed turn
-// indicates that the agent is ready for input, without an unseen badge.
-function remoteCell(session: RemoteSession): CellSessionState {
-  if (session.status === 'Not started') return 'fresh';
-  if (session.status === 'Restore failed') return 'error';
-  if (session.status !== 'Running') return 'idle';
-  if (session.approval) return 'attention';
-  switch (session.activity) {
-    case 'error':
-      return 'error';
-    case 'awaiting_response':
-    case 'awaiting_permission':
-      return 'attention';
-    case 'done':
-    case 'idle':
-    case 'awaiting_input':
-      return 'yourturn';
-    default:
-      return 'active';
-  }
-}
-
 export function RemoteRow({
+  deviceId,
   session,
   online,
   onOpen,
 }: {
+  deviceId: string;
   session: RemoteSession;
   online: boolean;
   onOpen: () => void;
 }) {
   const state = online ? remoteCell(session) : 'idle';
-  const agent =
-    session.agent === 'Claude Code'
-      ? 'claude_code'
-      : session.agent === 'Codex CLI'
-        ? 'codex_cli'
-        : 'cortex_code';
+  const agent = peerAgentKind(session.agent);
+  const active = useNavigationStore(
+    s => s.remoteSelection?.deviceId === deviceId && s.remoteSelection.sessionId === session.id,
+  );
   const permission =
     online &&
     (session.approval ||
       (session.status === 'Running' && session.activity === 'awaiting_permission'));
   const status = permission ? 'Needs permission' : online ? session.status : 'Offline';
   return (
-    <div className={rowShellClass}>
+    <div className={rowShellClass} data-active={active}>
       <button
         type="button"
         className={rowPrimaryClass}
         onClick={onOpen}
         data-testid="remote-session-row"
-        aria-haspopup="dialog"
+        aria-current={active ? 'page' : undefined}
         title={`${session.agent} · ${status}`}
       >
         <AgentGlyph kind={agent} state={state} />

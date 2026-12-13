@@ -1,4 +1,10 @@
-import { nowRunLabel, type NowRun, type ShellSession } from '../domain';
+import {
+  nowRunLabel,
+  type AgentKind,
+  type CellSessionState,
+  type NowRun,
+  type ShellSession,
+} from '../domain';
 import type { PeerControl, PeerDevice, PeerWorkspace } from './peerDevices';
 
 export type RemoteSession = PeerWorkspace['sessions'][number] & {
@@ -15,6 +21,8 @@ export type RemoteSelection = {
   deviceId: string;
   topicId: string;
   sessionId?: string;
+  terminalId?: string;
+  backTo?: RemoteSelection;
 };
 
 // A disconnected snapshot can be useful for browsing, but must never contribute
@@ -117,4 +125,34 @@ export function mixedNow(
     }
   }
   return entries.sort((a, b) => b.time - a.time);
+}
+
+// A remote snapshot has no local read marker, so a completed turn
+// indicates that the agent is ready for input, without an unseen badge.
+export function remoteCell(session: RemoteSession): CellSessionState {
+  if (session.status === 'Not started') return 'fresh';
+  if (session.status === 'Restore failed') return 'error';
+  if (session.status !== 'Running') return 'idle';
+  if (session.approval) return 'attention';
+  switch (session.activity) {
+    case 'error':
+      return 'error';
+    case 'awaiting_response':
+    case 'awaiting_permission':
+      return 'attention';
+    case 'done':
+    case 'idle':
+    case 'awaiting_input':
+      return 'yourturn';
+    default:
+      return 'active';
+  }
+}
+
+export function peerAgentKind(agent: string): AgentKind {
+  return agent === 'Claude Code'
+    ? 'claude_code'
+    : agent === 'Codex CLI'
+      ? 'codex_cli'
+      : 'cortex_code';
 }
