@@ -286,6 +286,13 @@ export function RemoteTerminal({ target, agent, onFailure }: Props) {
       unbind();
       unsubscribe();
       controller.attach({ canvas: null, viewport: null, spacer: null, input: null });
+      // A pending poll or history read can retain this lease after unmount.
+      // Drop the screen and scrollback before waiting for its reply.
+      pending.length = 0;
+      controller.dropSession('peer');
+      controller.clear();
+      canvas.width = 0;
+      input.value = '';
     };
   }, []);
 
