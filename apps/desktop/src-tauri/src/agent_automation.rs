@@ -3,8 +3,6 @@ use std::{
     fs,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
-    path::PathBuf,
-    process::Command,
     sync::mpsc,
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -30,7 +28,8 @@ struct AutomationServer {
     window: WebviewWindow,
     runtime: TerminalSessionRuntime,
     token: String,
-    screenshot_dir: PathBuf,
+    #[cfg(target_os = "macos")]
+    screenshot_dir: std::path::PathBuf,
 }
 
 #[derive(Debug)]
@@ -137,6 +136,7 @@ pub(crate) fn maybe_start(app: &AppHandle) -> Result<()> {
         window,
         runtime,
         token,
+        #[cfg(target_os = "macos")]
         screenshot_dir,
     };
     thread::Builder::new()
@@ -489,6 +489,12 @@ fn press_script(payload: PressRequest) -> Result<String> {
     ))
 }
 
+#[cfg(not(target_os = "macos"))]
+fn capture_screenshot(_server: &AutomationServer) -> Result<Value> {
+    bail!("Screenshot capture is available only on macOS")
+}
+
+#[cfg(target_os = "macos")]
 fn capture_screenshot(server: &AutomationServer) -> Result<Value> {
     fs::create_dir_all(&server.screenshot_dir)?;
     let path = server
@@ -524,8 +530,9 @@ fn capture_screenshot(server: &AutomationServer) -> Result<Value> {
     }))
 }
 
+#[cfg(target_os = "macos")]
 fn capture_with_screencapture(window_number: i64, path: &std::path::Path) -> Result<u64> {
-    let output = Command::new("/usr/sbin/screencapture")
+    let output = std::process::Command::new("/usr/sbin/screencapture")
         .arg("-x")
         .arg("-t")
         .arg("png")
@@ -590,11 +597,6 @@ fn macos_window_png(window: &WebviewWindow) -> Result<MacosSnapshot> {
     })?;
     rx.recv_timeout(Duration::from_secs(5))
         .context("timed out snapshotting macOS window")?
-}
-
-#[cfg(not(target_os = "macos"))]
-fn macos_window_png(_window: &WebviewWindow) -> Result<MacosSnapshot> {
-    bail!("WebKit snapshot is implemented only for macOS")
 }
 
 #[cfg(target_os = "macos")]
@@ -693,11 +695,6 @@ unsafe fn ns_error_message(error: &objc2_foundation::NSError) -> String {
         return "unknown NSError".to_owned();
     }
     unsafe { CStr::from_ptr(raw).to_string_lossy().into_owned() }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn macos_window_number(_window: &WebviewWindow) -> Result<i64> {
-    bail!("screenshot capture is implemented only for macOS")
 }
 
 fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest> {
@@ -838,6 +835,14 @@ fn enable_frontend_agent_flag(window: &WebviewWindow) {
     let Ok(mut url) = window.url() else {
         return;
     };
+    // WebView2 can still be on about:blank during setup. Navigating that
+    // placeholder cancels the app load and leaves IPC without a valid origin.
+    // Only the Vite frontend reads the flag.
+    if !matches!(url.scheme(), "http" | "https")
+        || !matches!(url.host_str(), Some("localhost" | "127.0.0.1"))
+    {
+        return;
+    }
     let mut pairs = url.query_pairs().into_owned().collect::<Vec<_>>();
     if pairs
         .iter()
