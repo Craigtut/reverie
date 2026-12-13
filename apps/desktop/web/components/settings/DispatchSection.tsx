@@ -1,10 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 
+import { useDevice } from '../../services/device';
 import { css } from '../../styled-system/css';
 import { Kbd } from '../primitives/Kbd';
 import { Switch } from '../primitives/Switch';
 import { Typography } from '../primitives/Typography';
-import { onDispatchTapStatus, openInputMonitoringSettings } from '../../services/dispatchApi';
+import {
+  DEFAULT_DISPATCH_SHORTCUT,
+  onDispatchTapStatus,
+  openInputMonitoringSettings,
+} from '../../services/dispatchApi';
 
 // The "Dispatch" settings block: whether the quick-launch popup opens in voice
 // mode, and the global shortcut that opens it. The shortcut is a click-to-record
@@ -29,18 +34,20 @@ export function DispatchSection({
 }: DispatchSettings & {
   onSetDispatchSettings: (next: DispatchSettings) => void;
 }) {
+  const { modifierTap, voice, platform } = useDevice();
   const [capturing, setCapturing] = useState(false);
   // null = unknown; false = Input Monitoring not granted (tap inactive).
   const [tapAvailable, setTapAvailable] = useState<boolean | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    if (!modifierTap) return;
     let unlisten: (() => void) | undefined;
     void onDispatchTapStatus(setTapAvailable).then(fn => {
       unlisten = fn;
     });
     return () => unlisten?.();
-  }, []);
+  }, [modifierTap]);
   // The position is preserved across shortcut/voice edits (the user moves the
   // popup by dragging it, not from here), so it rides along unchanged.
   const current: DispatchSettings = {
@@ -82,6 +89,8 @@ export function DispatchSection({
         return; // wait for keyup (a tap) or a non-modifier (a combo)
       }
       tap.sawOther = true;
+      // A Windows key is reserved by the OS. Never save it as Control.
+      if (platform !== 'macos' && event.metaKey) return;
       const accelerator = acceleratorFromEvent(event);
       if (accelerator) commit(accelerator);
     };
@@ -93,7 +102,7 @@ export function DispatchSection({
         spec !== null && event.code === tap.firstMod && !tap.sawOther && !tap.multiMod;
       down.delete(event.code);
       if (down.size === 0) {
-        if (cleanTap && spec) commit(spec);
+        if (modifierTap && cleanTap && spec) commit(spec);
         tap.firstMod = null;
         tap.sawOther = false;
         tap.multiMod = false;
@@ -112,9 +121,14 @@ export function DispatchSection({
       window.removeEventListener('mousedown', onMouseDown, true);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [capturing, dispatchShortcut]);
+  }, [capturing, dispatchShortcut, modifierTap, platform]);
 
-  const display = shortcutDisplay(dispatchShortcut);
+  // Mirror the desktop fallback without rewriting a saved Mac shortcut.
+  const display = shortcutDisplay(
+    !modifierTap && dispatchShortcut.startsWith('tap:')
+      ? DEFAULT_DISPATCH_SHORTCUT
+      : dispatchShortcut,
+  );
 
   return (
     <section className={groupClass} aria-labelledby="settings-dispatch-label">
@@ -137,7 +151,7 @@ export function DispatchSection({
             </Typography>
             <Typography as="span" variant="caption" tone="faint" style={{ lineHeight: 1.5 }}>
               Opens the quick-launch popup from anywhere. Click to change, then press a combination
-              or tap a single modifier (e.g. right-Control).
+              {modifierTap ? ' or tap a single modifier (e.g. right-Control).' : '.'}
             </Typography>
             {display.tap && tapAvailable === false ? (
               <div className={permissionHintClass}>
@@ -167,7 +181,7 @@ export function DispatchSection({
             >
               {capturing ? (
                 <Typography as="span" variant="caption" tone="warn">
-                  Press keys or tap a modifier…
+                  {modifierTap ? 'Press keys or tap a modifier…' : 'Press a key combination…'}
                 </Typography>
               ) : (
                 <>
@@ -184,23 +198,25 @@ export function DispatchSection({
           </div>
         </li>
 
-        <li className={rowClass}>
-          <div className={rowTextClass}>
-            <Typography as="span" variant="smallBody" tone="default">
-              Start voice capture on open
-            </Typography>
-            <Typography as="span" variant="caption" tone="faint" style={{ lineHeight: 1.5 }}>
-              Begin recording the moment the popup opens. Off opens it ready for typing, with the
-              microphone one click away.
-            </Typography>
-          </div>
-          <Switch
-            checked={dispatchDefaultVoice}
-            onChange={next => onSetDispatchSettings({ ...current, dispatchDefaultVoice: next })}
-            ariaLabel="Start voice capture when dispatch opens"
-            testId="settings-dispatch-voice-toggle"
-          />
-        </li>
+        {voice ? (
+          <li className={rowClass}>
+            <div className={rowTextClass}>
+              <Typography as="span" variant="smallBody" tone="default">
+                Start voice capture on open
+              </Typography>
+              <Typography as="span" variant="caption" tone="faint" style={{ lineHeight: 1.5 }}>
+                Begin recording the moment the popup opens. Off opens it ready for typing, with the
+                microphone one click away.
+              </Typography>
+            </div>
+            <Switch
+              checked={dispatchDefaultVoice}
+              onChange={next => onSetDispatchSettings({ ...current, dispatchDefaultVoice: next })}
+              ariaLabel="Start voice capture when dispatch opens"
+              testId="settings-dispatch-voice-toggle"
+            />
+          </li>
+        ) : null}
       </ul>
     </section>
   );

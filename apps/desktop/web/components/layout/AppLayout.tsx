@@ -1,6 +1,8 @@
 import { useEffect } from 'react';
 
+import { useDevice } from '../../services/device';
 import { errorMessage, primaryGeneralFocus } from '../../domain';
+import { DEFAULT_DISPATCH_SHORTCUT } from '../../services/dispatchApi';
 import { setWindowChromeTheme } from '../../services/windowChrome';
 import { refreshStateFieldColors } from '../../stateField';
 import type {
@@ -67,6 +69,7 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
   const theme = useUiStore(s => s.theme);
   const setTheme = useUiStore(s => s.setTheme);
   const appFocused = useUiStore(s => s.appFocused);
+  const { macWindowControls } = useDevice();
   const busy = useUiStore(s => s.busy);
   const writeLog = useUiStore(s => s.appendLog);
   // While the boot power-on owns the screen, hide the (still-loading) surface
@@ -93,8 +96,8 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
   // told separately; see services/windowChrome.ts for what that covers.
   useEffect(() => {
     refreshStateFieldColors();
-    void setWindowChromeTheme(theme);
-  }, [theme]);
+    if (macWindowControls) void setWindowChromeTheme(theme);
+  }, [theme, macWindowControls]);
 
   const {
     shell,
@@ -257,7 +260,9 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
         terminal.forwardWheel(event);
       }}
     >
-      <div className={windowDragStripClass} data-tauri-drag-region aria-hidden="true" />
+      {macWindowControls ? (
+        <div className={windowDragStripClass} data-tauri-drag-region aria-hidden="true" />
+      ) : null}
       {/* The ambient dot field is a backdrop for the dashboard/empty views; it is
           hidden while a terminal screen is on stage so the session reads calm.
           Kept on during the boot so the transparent power-on floats over it. */}
@@ -363,7 +368,7 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
               onSetAgentFullscreenEnabled={(kind, next) =>
                 void setAgentFullscreenEnabled(kind, next)
               }
-              dispatchShortcut={shell.workspace.dispatchShortcut ?? 'CommandOrControl+Shift+Space'}
+              dispatchShortcut={shell.workspace.dispatchShortcut ?? DEFAULT_DISPATCH_SHORTCUT}
               dispatchDefaultVoice={shell.workspace.dispatchDefaultVoice ?? true}
               dispatchWindowX={shell.workspace.dispatchWindowX ?? null}
               dispatchWindowY={shell.workspace.dispatchWindowY ?? null}

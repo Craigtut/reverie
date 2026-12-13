@@ -2,11 +2,8 @@ import { activeWorkspaceSessions, activityForSession } from '../domain';
 import type { ShellSession } from '../domain';
 import { useActivityStore, useShellStore, useTerminalStore } from '../store';
 
-// Sessions with live, in-flight agent work that a teardown (quit or an updater
-// relaunch) would interrupt. Only a session with a LIVE terminal binding can
-// have work worth warning about; a dormant session has nothing running to stop.
-// Shared by the quit confirmation (useAppQuit) and the relaunch-to-update flow
-// so both gate on the exact same definition of "busy".
+// Quitting stops agents. Only warn about in-flight work on live sessions.
+// An update relaunch preserves those sessions and skips this confirmation.
 export function collectBusySessions(): ShellSession[] {
   const sessions = activeWorkspaceSessions(useShellStore.getState().shell);
   const bindings = useTerminalStore.getState().sessionTerminalBindings;

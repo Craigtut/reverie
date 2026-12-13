@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { CaretRight, Minus, Moon, Plus, Sun } from '@phosphor-icons/react';
 
+import { useDevice } from '../../services/device';
 import { css } from '../../styled-system/css';
 import { AGENT_KIND_TO_BRIDGE_CLI } from '../../domain';
 import type {
@@ -20,13 +21,14 @@ import { Typography } from '../primitives/Typography';
 import { AboutSection } from './AboutSection';
 import { AgentsSection } from './AgentsSection';
 import { VoiceSection } from './VoiceSection';
+import { DevicesPanel } from './DevicesPanel';
 import { DispatchSection } from './DispatchSection';
 import { ArchivedProjectsSection } from './ArchivedProjectsSection';
 import { ConnectionPolicySection } from './ConnectionPolicySection';
 import { ShortcutsPanel } from './ShortcutsPanel';
 import { SoftwareUpdateSection } from './SoftwareUpdateSection';
 
-type SettingsTab = 'general' | 'agents' | 'archived' | 'shortcuts';
+type SettingsTab = 'general' | 'agents' | 'devices' | 'archived' | 'shortcuts';
 
 // The settings surface: appearance (theme) + default new-session preferences.
 // Theme and the new-session defaults are all persisted workspace settings now:
@@ -102,6 +104,7 @@ export function SettingsSurface({
   // the folder reconnects). Wired to the workspace mutation in AppLayout.
   onDeleteProject: (project: ShellProject) => void;
 }) {
+  const { keepAwake, voice } = useDevice();
   const clampedFontSize = Math.min(
     MAX_TERMINAL_FONT_SIZE,
     Math.max(MIN_TERMINAL_FONT_SIZE, Math.round(terminalFontSize)),
@@ -127,6 +130,7 @@ export function SettingsSurface({
     () => [
       { id: 'general', label: 'General' },
       { id: 'agents', label: 'Agents' },
+      { id: 'devices', label: 'Devices' },
       ...(hasArchivedProjects ? [{ id: 'archived' as const, label: 'Archived' }] : []),
       { id: 'shortcuts', label: 'Shortcuts' },
     ],
@@ -305,47 +309,19 @@ export function SettingsSurface({
               </ul>
             </section>
 
-            <section className={settingsGroupClass} aria-labelledby="settings-power-label">
-              <Typography
-                as="h2"
-                id="settings-power-label"
-                variant="tiny"
-                tone="faint"
-                uppercase
-                style={{ letterSpacing: '0.12em' }}
-              >
-                Power
-              </Typography>
-              <ul className={settingsListClass}>
-                <li className={settingsRowClass}>
-                  <div className={settingsRowTextClass}>
-                    <Typography
-                      as="span"
-                      variant="smallBody"
-                      tone="default"
-                      style={{ letterSpacing: '-0.005em' }}
-                    >
-                      Keep tasks running while I'm away
-                    </Typography>
-                    <Typography
-                      as="span"
-                      variant="caption"
-                      tone="faint"
-                      style={{ lineHeight: 1.5 }}
-                    >
-                      Holds your Mac awake while a session is running, so long tasks don't stop when
-                      you step away. Works with the lid open, or shut on an external display while
-                      plugged in. On battery with the lid closed, macOS still sleeps.
-                    </Typography>
-                  </div>
-                  <Switch
-                    checked={keepAwakeEnabled}
-                    onChange={next => onSetKeepAwake(next, keepDisplayAwake)}
-                    ariaLabel="Keep tasks running while I'm away"
-                    testId="settings-keep-awake-toggle"
-                  />
-                </li>
-                {keepAwakeEnabled ? (
+            {keepAwake ? (
+              <section className={settingsGroupClass} aria-labelledby="settings-power-label">
+                <Typography
+                  as="h2"
+                  id="settings-power-label"
+                  variant="tiny"
+                  tone="faint"
+                  uppercase
+                  style={{ letterSpacing: '0.12em' }}
+                >
+                  Power
+                </Typography>
+                <ul className={settingsListClass}>
                   <li className={settingsRowClass}>
                     <div className={settingsRowTextClass}>
                       <Typography
@@ -354,7 +330,7 @@ export function SettingsSurface({
                         tone="default"
                         style={{ letterSpacing: '-0.005em' }}
                       >
-                        Keep the screen on too
+                        Keep tasks running while I'm away
                       </Typography>
                       <Typography
                         as="span"
@@ -362,22 +338,52 @@ export function SettingsSurface({
                         tone="faint"
                         style={{ lineHeight: 1.5 }}
                       >
-                        Also stops the display from sleeping. Uses more power; leave off to let the
-                        screen sleep while tasks keep running.
+                        Holds your Mac awake while a session is running, so long tasks don't stop
+                        when you step away. Works with the lid open, or shut on an external display
+                        while plugged in. On battery with the lid closed, macOS still sleeps.
                       </Typography>
                     </div>
                     <Switch
-                      checked={keepDisplayAwake}
-                      onChange={next => onSetKeepAwake(keepAwakeEnabled, next)}
-                      ariaLabel="Keep the screen on too"
-                      testId="settings-keep-display-awake-toggle"
+                      checked={keepAwakeEnabled}
+                      onChange={next => onSetKeepAwake(next, keepDisplayAwake)}
+                      ariaLabel="Keep tasks running while I'm away"
+                      testId="settings-keep-awake-toggle"
                     />
                   </li>
-                ) : null}
-              </ul>
-            </section>
+                  {keepAwakeEnabled ? (
+                    <li className={settingsRowClass}>
+                      <div className={settingsRowTextClass}>
+                        <Typography
+                          as="span"
+                          variant="smallBody"
+                          tone="default"
+                          style={{ letterSpacing: '-0.005em' }}
+                        >
+                          Keep the screen on too
+                        </Typography>
+                        <Typography
+                          as="span"
+                          variant="caption"
+                          tone="faint"
+                          style={{ lineHeight: 1.5 }}
+                        >
+                          Also stops the display from sleeping. Uses more power; leave off to let
+                          the screen sleep while tasks keep running.
+                        </Typography>
+                      </div>
+                      <Switch
+                        checked={keepDisplayAwake}
+                        onChange={next => onSetKeepAwake(keepAwakeEnabled, next)}
+                        ariaLabel="Keep the screen on too"
+                        testId="settings-keep-display-awake-toggle"
+                      />
+                    </li>
+                  ) : null}
+                </ul>
+              </section>
+            ) : null}
 
-            <VoiceSection />
+            {voice ? <VoiceSection /> : null}
 
             <DispatchSection
               dispatchShortcut={dispatchShortcut}
@@ -512,6 +518,15 @@ export function SettingsSurface({
             {anyReverieToolsInstalled(detections, bridge.status) ? (
               <ConnectionPolicySection />
             ) : null}
+          </div>
+        ) : activeTab === 'devices' ? (
+          <div
+            role="tabpanel"
+            id="settings-panel-devices"
+            aria-labelledby="settings-tab-devices"
+            className={settingsPanelClass}
+          >
+            <DevicesPanel />
           </div>
         ) : activeTab === 'archived' ? (
           <div

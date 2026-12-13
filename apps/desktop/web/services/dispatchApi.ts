@@ -6,6 +6,10 @@ import type { DispatchLaunchPayload, DispatchRouting, WorkspaceShellSnapshot } f
 // harness, the same guard updateApi.ts uses). Classification and settings are
 // backend commands; the launch handoff rides the shared event bus.
 
+// Matches the native shortcut used when no preference exists or a stored
+// modifier tap is unavailable on this device.
+export const DEFAULT_DISPATCH_SHORTCUT = 'CommandOrControl+Shift+Space';
+
 function isTauriRuntime(): boolean {
   const globals = window as Window & {
     __TAURI_INTERNALS__?: unknown;

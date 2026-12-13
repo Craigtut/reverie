@@ -1,15 +1,8 @@
 import { create } from 'zustand';
 
-// Auto-update state for the shell. The live `Update` handle (with its
-// download/install methods) is non-serializable and lives in
-// services/updateApi.ts; this store holds only the serializable status the UI
-// renders: where we are in the check -> download -> ready flow, the running and
-// available versions, and the two user preferences (auto-check, auto-download).
-//
-// Preferences persist to localStorage rather than the workspace database: they
-// are a per-install UI choice, not workspace content, so they stay out of the
-// synced/seeded shell snapshot and need no Rust schema change.
+import type { UpdaterStatus } from '../services/updateApi';
 
+// Rust owns the staged update. Preferences stay local to this installation.
 export type UpdatePhase =
   | 'idle' // not yet checked, or updates disabled (dev channel / browser)
   | 'checking'
@@ -17,6 +10,7 @@ export type UpdatePhase =
   | 'available' // a newer version exists but is not downloaded yet
   | 'downloading'
   | 'ready' // downloaded and staged; a relaunch applies it
+  | 'installing'
   | 'error';
 
 const AUTO_CHECK_KEY = 'reverie.update.autoCheck';
@@ -53,8 +47,9 @@ interface UpdateState {
   autoCheck: boolean;
   autoDownload: boolean;
 
-  setEnvironment: (input: { enabled: boolean; currentVersion: string }) => void;
-  setPhase: (phase: UpdatePhase) => void;
+  setEnvironment: (status: UpdaterStatus) => void;
+  setInstalling: () => void;
+  setInstallError: (message: string, readyVersion: string | null) => void;
   setChecking: () => void;
   setUpToDate: () => void;
   setFound: (input: { version: string; notes: string | null }) => void;
@@ -78,8 +73,23 @@ export const useUpdateStore = create<UpdateState>(set => ({
   autoCheck: readBool(AUTO_CHECK_KEY, true),
   autoDownload: readBool(AUTO_DOWNLOAD_KEY, true),
 
-  setEnvironment: ({ enabled, currentVersion }) => set({ enabled, currentVersion }),
-  setPhase: phase => set({ phase }),
+  setEnvironment: ({ enabled, version, readyVersion }) =>
+    set({
+      enabled,
+      currentVersion: version,
+      availableVersion: readyVersion,
+      phase: readyVersion ? 'ready' : 'idle',
+      downloadProgress: readyVersion ? 1 : null,
+      error: null,
+    }),
+  setInstalling: () => set({ phase: 'installing', error: null }),
+  setInstallError: (error, readyVersion) =>
+    set({
+      error,
+      availableVersion: readyVersion,
+      phase: readyVersion ? 'ready' : 'error',
+      downloadProgress: readyVersion ? 1 : null,
+    }),
   setChecking: () => set({ phase: 'checking', error: null }),
   setUpToDate: () =>
     set({
@@ -101,7 +111,11 @@ export const useUpdateStore = create<UpdateState>(set => ({
     }),
   setDownloading: () => set({ phase: 'downloading', downloadProgress: 0, error: null }),
   setDownloadProgress: fraction =>
-    set({ phase: 'downloading', downloadProgress: Math.max(0, Math.min(1, fraction)) }),
+    set(state =>
+      state.phase === 'downloading'
+        ? { downloadProgress: Math.max(0, Math.min(1, fraction)) }
+        : state,
+    ),
   setReady: () => set({ phase: 'ready', downloadProgress: 1 }),
   setError: message => set({ phase: 'error', error: message }),
   setAutoCheck: value => {

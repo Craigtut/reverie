@@ -17,6 +17,7 @@ export function SoftwareUpdateSection() {
   const currentVersion = useUpdateStore(s => s.currentVersion);
   const phase = useUpdateStore(s => s.phase);
   const availableVersion = useUpdateStore(s => s.availableVersion);
+  const error = useUpdateStore(s => s.error);
   const progress = useUpdateStore(s => s.downloadProgress);
   const lastCheckedAt = useUpdateStore(s => s.lastCheckedAt);
   const autoCheck = useUpdateStore(s => s.autoCheck);
@@ -26,8 +27,9 @@ export function SoftwareUpdateSection() {
 
   if (!enabled) return null;
 
-  const busy = phase === 'checking' || phase === 'downloading';
-  const showRelaunch = phase === 'available' || phase === 'downloading' || phase === 'ready';
+  const busy = phase === 'checking' || phase === 'downloading' || phase === 'installing';
+  const showRelaunch =
+    phase === 'available' || phase === 'downloading' || phase === 'ready' || phase === 'installing';
 
   return (
     <section className={settingsGroupClass} aria-labelledby="settings-update-label">
@@ -53,7 +55,7 @@ export function SoftwareUpdateSection() {
               Reverie {currentVersion}
             </Typography>
             <Typography as="span" variant="caption" tone="faint" style={{ lineHeight: 1.5 }}>
-              {statusLine(phase, availableVersion, progress, lastCheckedAt)}
+              {error ?? statusLine(phase, availableVersion, progress, lastCheckedAt)}
             </Typography>
           </div>
           <div className={actionsClass}>
@@ -62,11 +64,11 @@ export function SoftwareUpdateSection() {
                 type="button"
                 className={primaryComposerButtonClass}
                 data-testid="settings-relaunch-update"
-                disabled={phase === 'downloading'}
+                disabled={busy}
                 onClick={() => void relaunchToUpdate()}
               >
                 <ArrowClockwise size={14} weight="bold" />
-                Relaunch to update
+                {phase === 'installing' ? 'Installing…' : 'Relaunch to update'}
               </button>
             ) : (
               <button
@@ -144,6 +146,8 @@ function statusLine(
         : 'Downloading update…';
     case 'available':
       return version ? `Version ${version} is available to download.` : 'An update is available.';
+    case 'installing':
+      return 'Installing the update and relaunching Reverie…';
     case 'ready':
       return version
         ? `Version ${version} is ready. It installs when you quit, or relaunch now.`

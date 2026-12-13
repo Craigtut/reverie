@@ -2796,7 +2796,7 @@ function preserveSparseAlternateResizeFrame(
   };
 }
 
-function terminalFrameMatchesSurface(frame: TerminalFrame, surface: TerminalSurface) {
+export function terminalFrameMatchesSurface(frame: TerminalFrame, surface: TerminalSurface) {
   if (Number.isFinite(frame.cols) && (frame.cols as number) > 0 && frame.cols !== surface.cols) {
     return false;
   }

@@ -134,6 +134,11 @@ export function ConnectionPanel({
               <li key={connection.id} className={connectionRowClass}>
                 <ConnectionHeader connection={connection} />
                 <Transcript
+                  localSessionId={
+                    connection.initiator.kind === 'agent' && connection.initiator.remote
+                      ? sessionId
+                      : undefined
+                  }
                   messages={transcripts[connection.id] ?? []}
                   emptyHint={
                     connection.status === 'open'
@@ -174,33 +179,50 @@ export function ConnectionPanel({
 }
 
 function ConnectionHeader({ connection }: { connection: Connection }) {
+  const remote = connection.initiator.kind === 'agent' ? connection.initiator.remote : undefined;
   return (
-    <header className={connectionHeaderClass}>
-      <Typography
-        as="span"
-        variant="tiny"
-        tone="inherit"
-        uppercase
-        className={statusPillClass}
-        data-status={connection.status}
-        style={{ letterSpacing: '0.06em' }}
-      >
-        {connection.status}
-      </Typography>
-      <Typography
-        as="span"
-        variant="smallBody"
-        tone="default"
-        className={topicLineClass}
-        title={connection.reasonOpened}
-      >
-        {connection.topic ?? connection.reasonOpened}
-      </Typography>
-    </header>
+    <>
+      <header className={connectionHeaderClass}>
+        <Typography
+          as="span"
+          variant="tiny"
+          tone="inherit"
+          uppercase
+          className={statusPillClass}
+          data-status={connection.status}
+          style={{ letterSpacing: '0.06em' }}
+        >
+          {connection.status}
+        </Typography>
+        <Typography
+          as="span"
+          variant="smallBody"
+          tone="default"
+          className={topicLineClass}
+          title={connection.reasonOpened}
+        >
+          {connection.topic ?? connection.reasonOpened}
+        </Typography>
+      </header>
+      {remote ? (
+        <Typography as="p" variant="smallBody" tone="muted" style={{ overflowWrap: 'anywhere' }}>
+          <bdi>{remote.localTitle}</bdi> on this computer and <bdi>{remote.remoteTitle}</bdi> on{' '}
+          <bdi>{remote.deviceName}</bdi>
+        </Typography>
+      ) : null}
+    </>
   );
 }
 
-function Transcript({ messages, emptyHint }: { messages: ConnectionMessage[]; emptyHint: string }) {
+function Transcript({
+  messages,
+  emptyHint,
+  localSessionId,
+}: {
+  messages: ConnectionMessage[];
+  emptyHint: string;
+  localSessionId?: string;
+}) {
   if (messages.length === 0) {
     return (
       <Typography
@@ -219,27 +241,35 @@ function Transcript({ messages, emptyHint }: { messages: ConnectionMessage[]; em
       {messages.map(message => (
         <li key={message.id} className={messageClass}>
           <header className={messageHeaderClass}>
-            <Typography
-              as="code"
-              variant="caption"
-              tone="muted"
-              title={message.fromSession}
-              style={{ fontFamily: 'var(--font-mono)' }}
-            >
-              {shortId(message.fromSession)}
-            </Typography>
-            <Typography as="span" variant="caption" tone="faint" aria-hidden>
-              {' → '}
-            </Typography>
-            <Typography
-              as="code"
-              variant="caption"
-              tone="muted"
-              title={message.toSession}
-              style={{ fontFamily: 'var(--font-mono)' }}
-            >
-              {shortId(message.toSession)}
-            </Typography>
+            {localSessionId ? (
+              <Typography as="span" variant="caption" tone="muted">
+                {message.fromSession === localSessionId ? 'Sent' : 'Received'}
+              </Typography>
+            ) : (
+              <>
+                <Typography
+                  as="code"
+                  variant="caption"
+                  tone="muted"
+                  title={message.fromSession}
+                  style={{ fontFamily: 'var(--font-mono)' }}
+                >
+                  {shortId(message.fromSession)}
+                </Typography>
+                <Typography as="span" variant="caption" tone="faint" aria-hidden>
+                  {' → '}
+                </Typography>
+                <Typography
+                  as="code"
+                  variant="caption"
+                  tone="muted"
+                  title={message.toSession}
+                  style={{ fontFamily: 'var(--font-mono)' }}
+                >
+                  {shortId(message.toSession)}
+                </Typography>
+              </>
+            )}
             <Typography
               as="time"
               variant="caption"
@@ -322,7 +352,12 @@ const listClass = css({
   gap: '20px',
   overflow: 'auto',
 });
-const connectionRowClass = css({ display: 'grid', gap: '10px' });
+const connectionRowClass = css({
+  display: 'grid',
+  minWidth: 0,
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  gap: '10px',
+});
 const connectionHeaderClass = css({
   display: 'flex',
   alignItems: 'center',

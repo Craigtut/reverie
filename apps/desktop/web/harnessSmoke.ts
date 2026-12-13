@@ -2,6 +2,7 @@ import { createTerminalGpuRenderer } from './terminal-gpu-renderer';
 import { makeSyntheticFrame, percentile, TERMINAL_SURFACE } from './terminal-canvas-renderer';
 import type { RenderMetrics } from './domain';
 import type { TerminalFrame } from './terminalTypes';
+import { terminalInsetPx } from './terminalScrollback';
 
 type HarnessScenario =
   | 'launch-settings'
@@ -310,12 +311,17 @@ async function runEmptyOnboardingScenario() {
   await closeActiveSessionTab();
   await waitFor(
     () =>
-      ![...document.querySelectorAll('[data-testid="session-tab"]')].some(tab =>
-        tab.textContent?.includes('Claude'),
+      ![...document.querySelectorAll<HTMLElement>('[data-testid="session-tab"]')].some(tab =>
+        tab.title.includes('Claude'),
       ),
     'closing a top tab hides it from active tabs',
   );
   assertions.push('closing a top tab hides it from active tabs');
+  requireSelector<HTMLButtonElement>('#sidebar-Projects').click();
+  await waitFor(
+    () => !requireSelector<HTMLElement>('#panel-Projects').hidden,
+    'the Projects tab shows the project tree',
+  );
   await clickTestId('nav-focus-open');
   await expectTestId('session-history-surface', 'opening the topic shows its dashboard');
   // Archives are collapsed by default; open the disclosure to reach the row.
@@ -394,11 +400,16 @@ async function runAssertPersistedScenario() {
     'persisted workspace opens to the dashboard after reload',
   );
   await waitFor(() => {
-    const card = [
-      ...document.querySelectorAll<HTMLElement>('[data-testid="dashboard-session-card"]'),
-    ].find(candidate => candidate.textContent?.includes('Codex'));
-    if (!card) return false;
-    card.click();
+    // Idle sessions use compact rows. Active sessions use full cards.
+    const session = [
+      ...document.querySelectorAll<HTMLElement>(
+        '[data-testid="dashboard-session-card"], [data-testid="dashboard-session-row"]',
+      ),
+    ].find(
+      candidate => candidate.getClientRects().length && candidate.textContent?.includes('Codex'),
+    );
+    if (!session) return false;
+    session.click();
     return true;
   }, 'persisted Codex session is visible on the dashboard after reload');
   assertions.push('persisted Codex session is visible on the dashboard after reload');
@@ -416,7 +427,7 @@ async function runAssertPersistedScenario() {
 
 interface FixtureHook {
   stopStream(terminalId: string): void;
-  emitTerminalFrame(terminalId: string, lines: string[]): void;
+  emitTerminalFrame(terminalId: string, lines: string[], cols: number, rows: number): void;
   emitRawTerminalFrame(terminalId: string, frame: TerminalFrame, seq?: number): void;
   finishTerminal(terminalId: string, childSuccess?: boolean): void;
   frontendActivityEvents(): Array<{ terminalId: string; active: boolean }>;
@@ -612,25 +623,41 @@ async function runTerminalResizeStormScenario() {
     assertCanvasGeometry(canvas, `resize-storm canvas geometry stays valid at ${cols}x${rows}`);
   }
 
-  const summary = debug.summary();
-  const counts = summary.traceCounts ?? {};
-  const mountStarts = counts['renderer_mount:start'] ?? 0;
-  const rendererDisposes = Object.entries(counts)
-    .filter(([key]) => key.startsWith('renderer_dispose'))
-    .reduce((sum, [, count]) => sum + count, 0);
-  const surfaceChanges = counts.surface_change ?? 0;
-  if (mountStarts !== 0 || rendererDisposes !== 0) {
-    throw new Error(
-      `within-capacity resize remounted renderer: mountStarts=${mountStarts} disposes=${rendererDisposes}`,
-    );
-  }
+  const surfaceChanges = debug.summary().traceCounts?.surface_change ?? 0;
   if (surfaceChanges < stormSizes.length) {
     throw new Error(
       `resize storm did not report enough surface changes: ${surfaceChanges}/${stormSizes.length}`,
     );
   }
-  assertions.push('within-capacity resize storm does not remount the renderer');
-  assertions.push('within-capacity resize storm keeps the terminal canvas painted');
+  // The renderer mounts at the exact column count. After the final resize
+  // settles, a same-size update must paint without recreating it.
+  const settledFrame = (label: string) =>
+    terminalFrameFromLines(Array.from({ length: 40 }, (_, i) => `${label} row ${i}`));
+  fixture.emitRawTerminalFrame(terminalId, settledFrame('settled'), 40_001);
+  await waitFor(
+    () => debug.visibleRows().some(row => row.text.startsWith('settled row')),
+    'resize storm reaches the final frame',
+  );
+  await flushDom();
+  await expectCanvasPainted(canvas, 'resize storm leaves the terminal painted');
+  debug.clear();
+  const before = canvasRowFingerprint(canvas, 0);
+  fixture.emitRawTerminalFrame(terminalId, settledFrame('updated'), 40_002);
+  await waitFor(
+    () => canvasRowFingerprint(canvas, 0) !== before,
+    'terminal repaints after the resize storm',
+  );
+  const counts = debug.summary().traceCounts ?? {};
+  const mountStarts = counts['renderer_mount:start'] ?? 0;
+  const rendererDisposes = Object.entries(counts)
+    .filter(([key]) => key.startsWith('renderer_dispose'))
+    .reduce((sum, [, count]) => sum + count, 0);
+  if (mountStarts !== 0 || rendererDisposes !== 0) {
+    throw new Error(
+      `post-resize update remounted renderer: mountStarts=${mountStarts} disposes=${rendererDisposes}`,
+    );
+  }
+  assertions.push('same-size update reuses the renderer after resize');
 }
 
 function assertCanvasGeometry(canvas: HTMLCanvasElement, label: string) {
@@ -653,8 +680,10 @@ async function setTerminalViewportSize(
   rows: number,
   label: string,
 ) {
-  const width = cols * TERMINAL_SURFACE.cellWidth;
-  const height = rows * TERMINAL_SURFACE.cellHeight;
+  const metrics = { ...TERMINAL_SURFACE, ...terminalDebugHook().summary().surface };
+  const inset = terminalInsetPx(metrics);
+  const width = Math.ceil(cols * metrics.cellWidth);
+  const height = Math.ceil(rows * metrics.cellHeight + inset.top + inset.bottom);
   viewport.style.width = `${width}px`;
   viewport.style.maxWidth = viewport.style.width;
   viewport.style.height = `${height}px`;
@@ -702,7 +731,13 @@ async function runTerminalInteractionScenario() {
   const canvas = requireTestId<HTMLCanvasElement>('terminal-canvas');
   const textInput = requireTestId<HTMLTextAreaElement>('terminal-text-input');
   await expectPrimaryDirtyPaintPreservesStablePixels(fixture, terminalId, canvas);
-  fixture.emitTerminalFrame(terminalId, ['hello https://reverie.test/docs world']);
+  const surface = terminalDebugHook().summary().surface ?? TERMINAL_SURFACE;
+  fixture.emitTerminalFrame(
+    terminalId,
+    ['hello https://reverie.test/docs world'],
+    surface.cols,
+    surface.rows,
+  );
   await flushDom();
   const viewport = requireTestId('terminal-viewport');
   viewport.scrollTop = 0;
@@ -975,7 +1010,13 @@ async function runTerminalAlternateScreenScenario() {
   fixture.stopStream(terminalId);
   const canvas = requireTestId<HTMLCanvasElement>('terminal-canvas');
 
-  fixture.emitTerminalFrame(terminalId, ['primary stale row zero', 'primary stale row one']);
+  const surface = terminalDebugHook().summary().surface ?? TERMINAL_SURFACE;
+  fixture.emitTerminalFrame(
+    terminalId,
+    ['primary stale row zero', 'primary stale row one'],
+    surface.cols,
+    surface.rows,
+  );
   await flushDom();
   const viewport = requireTestId('terminal-viewport');
   viewport.scrollTop = 0;
@@ -1065,7 +1106,8 @@ function terminalFrameFromLines(
 ): TerminalFrame {
   const rowOffset = options.rowOffset ?? 0;
   const dirty = options.dirty ?? 'full';
-  const totalRows = Math.max(TERMINAL_SURFACE.rows, rowOffset + lines.length);
+  const viewportRows = terminalDebugHook().summary().surface?.rows ?? TERMINAL_SURFACE.rows;
+  const totalRows = Math.max(viewportRows, rowOffset + lines.length);
   return {
     dirty,
     rows: lines.map((line, lineIndex) => ({
@@ -1077,15 +1119,16 @@ function terminalFrameFromLines(
     modes: { alternateScreen: options.alternateScreen === true },
     scrollback: {
       totalRows,
-      scrollbackRows: Math.max(0, totalRows - TERMINAL_SURFACE.rows),
+      scrollbackRows: Math.max(0, totalRows - viewportRows),
       viewportOffset: 0,
-      viewportRows: TERMINAL_SURFACE.rows,
+      viewportRows,
       atBottom: true,
     },
   };
 }
 
 function terminalWideCellFrame(text: 'A界B'): TerminalFrame {
+  const viewportRows = terminalDebugHook().summary().surface?.rows ?? TERMINAL_SURFACE.rows;
   return {
     dirty: 'full',
     rows: [
@@ -1101,10 +1144,10 @@ function terminalWideCellFrame(text: 'A界B'): TerminalFrame {
     ],
     cursor: { visible: false, row: 0, col: 0, position: { row: 0, col: 0 } },
     scrollback: {
-      totalRows: TERMINAL_SURFACE.rows,
+      totalRows: viewportRows,
       scrollbackRows: 0,
       viewportOffset: 0,
-      viewportRows: TERMINAL_SURFACE.rows,
+      viewportRows,
       atBottom: true,
     },
   };
@@ -1219,8 +1262,9 @@ async function waitForTerminalId(label: string) {
 }
 
 async function clickSessionTabWithText(text: string) {
+  // Compact inactive tabs keep their label in the tooltip.
   const tab = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="session-tab"]')].find(
-    candidate => candidate.textContent?.includes(text),
+    candidate => candidate.title.includes(text),
   );
   if (!tab) throw new Error(`Could not find session tab containing ${text}`);
   tab.click();

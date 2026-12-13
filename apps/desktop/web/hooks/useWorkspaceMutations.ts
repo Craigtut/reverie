@@ -6,7 +6,6 @@ import {
   folderNameFromPath,
   isFollowingUp,
   rollupSessionStates,
-  shortId,
 } from '../domain';
 import type {
   AgentKind,
@@ -18,7 +17,7 @@ import type {
   ShellWorkspace,
   WorkspaceShellSnapshot,
 } from '../domain';
-import { invoke } from '../services/runtime';
+import { appRuntimeMode, invoke } from '../services/runtime';
 import { terminateSession } from '../services/terminalApi';
 import {
   useActivityStore,
@@ -40,7 +39,7 @@ interface WorkspaceMutationsOptions {
 
 // Workspace-record mutations that persist a change and reconcile the navigation
 // selection: launch defaults and overrides, tab show/hide, session deletion, and focus/project
-// archival (terminating any bound CLIs first). Each reads the live terminal
+// archival. Each reads the live terminal
 // bindings via getState so it sees processes started after this render.
 // How long a restart waits for the old process's exit before detaching it anyway.
 const RELAUNCH_EXIT_WAIT_MS = 3_000;
@@ -584,22 +583,9 @@ export function useWorkspaceMutations({
   }
 
   async function performArchiveSession(session: ShellSession) {
-    const binding = useTerminalStore.getState().sessionTerminalBindings[session.id];
-    if (binding) {
-      try {
-        await terminateSession(binding.terminalId);
-      } catch (error) {
-        appendLog(
-          `Close requested terminal stop first; stop failed for ${shortId(binding.terminalId)}: ${errorMessage(error)}`,
-        );
-      }
-    }
-    // Release this session's terminal binding + active-terminal claim and forget
-    // its cached buffer synchronously, so the canvas/keyboard cannot keep driving
-    // the just-closed process while we re-point the view below (the async
-    // terminal_exit cleanup otherwise races this re-selection).
-    terminal.detachSession(session.id);
+    await stopHarnessSessions([session]);
     await setSessionArchived(session, true);
+    terminal.detachSession(session.id);
     if (selectedSessionId === session.id) {
       // Closing the session you're viewing returns you to its topic's dashboard
       // (the topic's own session overview), not to another session in the topic.
@@ -638,14 +624,7 @@ export function useWorkspaceMutations({
   }
 
   async function performRemoveSession(session: ShellSession) {
-    const binding = useTerminalStore.getState().sessionTerminalBindings[session.id];
-    if (binding) {
-      await terminateSession(binding.terminalId).catch(error => {
-        appendLog(
-          `Delete requested terminal stop first; stop failed for ${shortId(binding.terminalId)}: ${errorMessage(error)}`,
-        );
-      });
-    }
+    await stopHarnessSessions([session]);
     const snapshot = await invoke<WorkspaceShellSnapshot>('remove_session', {
       sessionId: session.id,
     });
@@ -658,7 +637,10 @@ export function useWorkspaceMutations({
     appendLog(`Deleted session record: ${session.title}.`);
   }
 
-  async function terminateBoundSessions(sessions: ShellSession[]) {
+  // Desktop mutations own the stop and workspace write together. The browser
+  // harness still has separate fixture storage and terminal transports.
+  async function stopHarnessSessions(sessions: ShellSession[]) {
+    if (appRuntimeMode() === 'tauri') return;
     for (const session of sessions) {
       const binding = useTerminalStore.getState().sessionTerminalBindings[session.id];
       if (!binding) continue;
@@ -689,8 +671,10 @@ export function useWorkspaceMutations({
   }
 
   async function performArchiveFocus(focus: ShellFocus) {
-    await terminateBoundSessions(shell.sessions.filter(session => session.focusId === focus.id));
+    const affected = shell.sessions.filter(session => session.focusId === focus.id);
+    await stopHarnessSessions(affected);
     const snapshot = await invoke<WorkspaceShellSnapshot>('archive_focus', { focusId: focus.id });
+    for (const session of affected) terminal.detachSession(session.id);
     setShell(snapshot);
     if (selectedFocusId === focus.id) {
       setSelectedFocusId(null);
@@ -722,8 +706,10 @@ export function useWorkspaceMutations({
   }
 
   async function performDeleteFocus(focus: ShellFocus) {
-    await terminateBoundSessions(shell.sessions.filter(session => session.focusId === focus.id));
+    const affected = shell.sessions.filter(session => session.focusId === focus.id);
+    await stopHarnessSessions(affected);
     const snapshot = await invoke<WorkspaceShellSnapshot>('delete_focus', { focusId: focus.id });
+    for (const session of affected) terminal.detachSession(session.id);
     setShell(snapshot);
     if (selectedFocusId === focus.id) {
       setSelectedFocusId(null);
@@ -758,12 +744,12 @@ export function useWorkspaceMutations({
     const projectFocusIds = new Set(
       shell.focuses.filter(focus => focus.projectId === project.id).map(focus => focus.id),
     );
-    await terminateBoundSessions(
-      shell.sessions.filter(session => projectFocusIds.has(session.focusId)),
-    );
+    const affected = shell.sessions.filter(session => projectFocusIds.has(session.focusId));
+    await stopHarnessSessions(affected);
     const snapshot = await invoke<WorkspaceShellSnapshot>('archive_project', {
       projectId: project.id,
     });
+    for (const session of affected) terminal.detachSession(session.id);
     setShell(snapshot);
     if (selectedProjectId === project.id) {
       setSelectedProjectId(null);
@@ -822,12 +808,12 @@ export function useWorkspaceMutations({
     const projectFocusIds = new Set(
       shell.focuses.filter(focus => focus.projectId === project.id).map(focus => focus.id),
     );
-    await terminateBoundSessions(
-      shell.sessions.filter(session => projectFocusIds.has(session.focusId)),
-    );
+    const affected = shell.sessions.filter(session => projectFocusIds.has(session.focusId));
+    await stopHarnessSessions(affected);
     const snapshot = await invoke<WorkspaceShellSnapshot>('delete_project', {
       projectId: project.id,
     });
+    for (const session of affected) terminal.detachSession(session.id);
     setShell(snapshot);
     if (selectedProjectId === project.id) {
       setSelectedProjectId(null);

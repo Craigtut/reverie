@@ -1,11 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
+import { useDevice } from '../../services/device';
 import { css } from '../../styled-system/css';
 import { dispatchRootClass } from '../../themes/dispatchShell';
 import { Typography } from '../primitives/Typography';
 import { AgentBadge } from './AgentBadge';
 import { DestinationChip } from './DestinationChip';
 import {
+  DEFAULT_DISPATCH_SHORTCUT,
   classifyDispatch,
   emitDispatchLaunch,
   hideDispatchWindow,
@@ -16,7 +18,8 @@ import {
 } from '../../services/dispatchApi';
 import { fetchWorkspaceShell, listAgentClis } from '../../services/shellApi';
 import { onSpeechError } from '../../services/speechApi';
-import { useSpeechCapture, useSpeechEngine } from '../../hooks';
+import { useSpeechCapture } from '../../hooks/useSpeechCapture';
+import { useSpeechEngine } from '../../hooks/useSpeechEngine';
 import { useSpeechEngineStore } from '../../store';
 import { provisioningLabel, voiceAvailability } from '../../domain';
 import type {
@@ -59,6 +62,7 @@ export function DispatchOverlay() {
   // wakes this suspended page on every main-window focus change. WebKit can then
   // misread the suspended page as a hung GPU process and kill the GPU process,
   // which wipes every canvas in the main window.
+  const { voice } = useDevice();
   const [open, setOpen] = useState(false);
   useSpeechEngine(open);
   const engine = useSpeechEngineStore(state => state.engine);
@@ -108,7 +112,7 @@ export function DispatchOverlay() {
 
   const theme = snapshot?.workspace.theme ?? 'dark';
   const generalLabel = snapshot?.workspace.generalLabel ?? 'General';
-  const voiceEnabled = snapshot?.workspace.voiceEnabled !== false;
+  const voiceEnabled = voice && snapshot?.workspace.voiceEnabled !== false;
   const dispatchDefaultVoice = snapshot?.workspace.dispatchDefaultVoice !== false;
   // Collapsed availability so the disabled mic can explain itself: "still setting
   // up" vs "not available" vs "failed", instead of one opaque dimmed button.
@@ -173,9 +177,10 @@ export function DispatchOverlay() {
     const save = () => {
       timer = undefined;
       const workspace = snapshotRef.current?.workspace;
+      if (!workspace) return;
       void saveDispatchWindowPosition({
-        dispatchShortcut: workspace?.dispatchShortcut ?? 'CommandOrControl+Shift+Space',
-        dispatchDefaultVoice: workspace?.dispatchDefaultVoice !== false,
+        dispatchShortcut: workspace.dispatchShortcut ?? DEFAULT_DISPATCH_SHORTCUT,
+        dispatchDefaultVoice: workspace.dispatchDefaultVoice !== false,
       });
     };
     void import('@tauri-apps/api/window')
@@ -285,7 +290,7 @@ export function DispatchOverlay() {
   // keeps a stale/foreign error from tearing down a healthy recording or
   // stamping an error onto a transcript that actually succeeded.
   useEffect(() => {
-    if (!open) return;
+    if (!open || !voice) return;
     let unlisten: (() => void) | undefined;
     let active = true;
     void onSpeechError(payload => {
@@ -304,7 +309,7 @@ export function DispatchOverlay() {
       unlisten?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, voice]);
 
   // Begin listening. `start` is a synchronous no-op if a capture is live or
   // already starting (the hook's in-flight guard).
@@ -365,7 +370,7 @@ export function DispatchOverlay() {
     // engine (or the refreshed setting) isn't ready this instant, the catch-up
     // effect below starts it as soon as it is.
     refreshSnapshot();
-    pendingVoiceRef.current = true;
+    pendingVoiceRef.current = voice;
     maybeAutoStart();
   };
   useEffect(() => {
@@ -510,7 +515,7 @@ export function DispatchOverlay() {
         ? 'Transcribing'
         : action === 'speak'
           ? 'Start voice input'
-          : action === 'send'
+          : action === 'send' || !voiceEnabled
             ? 'Send to agent'
             : availability === 'provisioning'
               ? 'Voice is still setting up'

@@ -428,7 +428,7 @@ const surfaceViewportClass = css({
   background: 'var(--terminal-bg, #0B0A09)',
 });
 
-const terminalScrollSpacerClass = css({
+export const terminalScrollSpacerClass = css({
   position: 'relative',
   minHeight: '100%',
   // Center the terminal grid within a wider viewport so the content keeps its
@@ -483,7 +483,7 @@ const bottomFadeClass = css({
   background: 'linear-gradient(to top, var(--terminal-bg) 0%, transparent 100%)',
 });
 
-const terminalTextInputClass = css({
+export const terminalTextInputClass = css({
   position: 'absolute',
   left: 0,
   top: 0,

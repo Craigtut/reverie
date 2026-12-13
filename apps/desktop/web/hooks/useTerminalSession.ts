@@ -12,6 +12,8 @@ import {
   type WheelEvent,
 } from 'react';
 
+import { useDevice } from '../services/device';
+import { useTerminalRecovery } from './useTerminalRecovery';
 import { listen, type UnlistenFn } from '../services/runtime';
 import {
   readClipboardImage,
@@ -75,6 +77,7 @@ import { CRT_GLASS_PRESET } from '../terminalCrt';
 import { openExternalUrl } from '../services/openApi';
 import {
   createTerminalController,
+  terminalFrameMatchesSurface,
   type TerminalController,
   type TerminalHistoryRowsRequest,
   type TimedTerminalControllerTraceEvent,
@@ -376,6 +379,7 @@ export function useTerminalSession(params: {
   isTauriRuntime: boolean;
 }) {
   const { selectedSession, writeLog, loadWorkspaceShell, setBusy, isTauriRuntime } = params;
+  const { platform } = useDevice();
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const terminalTextInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -1138,9 +1142,19 @@ export function useTerminalSession(params: {
     markSessionTerminalContentReady(sessionId);
   }
 
+  const subscriptions = useRef(new Map<string, () => void>());
+  const discoverTerminals = useTerminalRecovery(isTauriRuntime, {
+    hasSubscription: sessionId => subscriptions.current.has(sessionId),
+    subscribe: attachRuntimeSessionListeners,
+    activate: activateSession,
+    detach: detachSession,
+    resetView: sessionId => controller.seedEmptyView(sessionId),
+  });
+
   async function attachRuntimeSessionListeners(
     terminalId: string,
     session: ShellSession,
+    recovering = false,
   ): Promise<{ cleanup: () => void; onFrame: unknown }> {
     controller.tryMountRenderer();
     const interEventTimings = createTerminalMetricSamples();
@@ -1157,14 +1171,26 @@ export function useTerminalSession(params: {
     let latestGeneration = 0;
     let pendingTerminalFramePayloads: { frame: TerminalFrame }[] = [];
     let terminalFrameRaf = 0;
-    let awaitingFullFrame = false;
+    let awaitingFullFrame = recovering;
+    let needsSeed = recovering;
     let resyncRequested = false;
     const renderAggregate = createTerminalRenderAggregate();
     const frameBatchAggregate = createTerminalFrameBatchAggregate();
     const unlisteners: UnlistenFn[] = [];
     const store = useTerminalStore.getState();
 
+    const streams = subscriptions.current;
+    streams.get(session.id)?.();
+    streams.set(session.id, cleanup);
+    const current = () => streams.get(session.id) === cleanup;
+    function register(unlisten: UnlistenFn) {
+      if (current()) unlisteners.push(unlisten);
+      else unlisten();
+    }
+
     function cleanup() {
+      if (!current()) return;
+      streams.delete(session.id);
       if (terminalFrameRaf) {
         cancelAnimationFrame(terminalFrameRaf);
         terminalFrameRaf = 0;
@@ -1231,6 +1257,24 @@ export function useTerminalSession(params: {
         payloads.map(payload => payload.frame),
         isActive,
       );
+      if (
+        needsSeed &&
+        payloads.some(
+          ({ frame }) =>
+            frame.dirty === 'full' &&
+            (!isActive || terminalFrameMatchesSurface(frame, controller.getSurface())),
+        )
+      ) {
+        needsSeed = false;
+        setSessionTerminalInputReady(true);
+        // An old WebView may have left this terminal in the foreground even
+        // though the restored window opens on a dashboard.
+        if (!isActive) {
+          void setTerminalFrontendActive(terminalId, false).catch(error =>
+            writeLog(`Terminal priority update failed: ${errorMessage(error)}`),
+          );
+        }
+      }
       if (isActive) markSessionTerminalContentReadyIfPainted(session.id);
       const frameEnded = performance.now();
       recordTerminalFrameBatch(frameBatchAggregate, payloads.length, frameEnded - frameStarted);
@@ -1273,25 +1317,28 @@ export function useTerminalSession(params: {
       syncTerminalFrontendActivity(nextActiveTerminalId);
     }
 
-    unlisteners.push(
-      await listen<TerminalStreamStartedPayload>('terminal_stream_started', event => {
-        if (event.payload.terminalId !== terminalId) return;
-        startedPayload = event.payload;
-        receiveStarted = performance.now();
-        setSessionTerminalInputReady(true);
-        syncTerminalFrontendActivity(useTerminalStore.getState().activeTerminalId);
-        requestAnimationFrame(() => controller.focusCanvas());
-        writeLog(
-          `Runtime session started: terminal=${shortId(terminalId)} session=${shortId(session.id)} cols=${startedPayload.cols} rows=${startedPayload.rows}.`,
-        );
-        void loadWorkspaceShell();
-      }),
-    );
+    if (!recovering) {
+      register(
+        await listen<TerminalStreamStartedPayload>('terminal_stream_started', event => {
+          if (!current() || event.payload.terminalId !== terminalId) return;
+          startedPayload = event.payload;
+          receiveStarted = performance.now();
+          setSessionTerminalInputReady(true);
+          syncTerminalFrontendActivity(useTerminalStore.getState().activeTerminalId);
+          requestAnimationFrame(() => controller.focusCanvas());
+          writeLog(
+            `Runtime session started: terminal=${shortId(terminalId)} session=${shortId(session.id)} cols=${startedPayload.cols} rows=${startedPayload.rows}.`,
+          );
+          void loadWorkspaceShell();
+        }),
+      );
+    }
 
     // Apply the wire-protocol generation rules to one decoded frame, then queue
     // it for the existing rAF-batched ingest path. Shared by both transports
     // (Tauri Channel + harness SSE bridge) so they behave identically.
     function handleDecodedFrame(decoded: DecodedTerminalFrame) {
+      if (!current()) return;
       terminalEventDebugRef.current.frameEventsSeen += 1;
       terminalEventDebugRef.current.lastFrameTerminalId = terminalId;
 
@@ -1390,7 +1437,7 @@ export function useTerminalSession(params: {
       // emits a synthetic frame with no generation). Derive both fields so the
       // generation rules apply uniformly: fixtures have no resizes, so they sit
       // at generation 1, and the frame carries its own dirty kind.
-      unlisteners.push(
+      register(
         await listen<Partial<TerminalBridgeFramePayload> & { frame: TerminalFrame }>(
           'terminal_frame',
           event => {
@@ -1409,10 +1456,10 @@ export function useTerminalSession(params: {
       );
     }
 
-    unlisteners.push(
+    register(
       await listen<TerminalExitPayload>('terminal_exit', event => {
         const finished = event.payload;
-        if (finished.terminalId !== terminalId) return;
+        if (!current() || finished.terminalId !== terminalId) return;
 
         if (pendingTerminalFramePayloads.length > 0) {
           if (terminalFrameRaf) {
@@ -1462,10 +1509,10 @@ export function useTerminalSession(params: {
       }),
     );
 
-    unlisteners.push(
+    register(
       await listen<TerminalFailedPayload>('terminal_failed', event => {
         const failedTerminalId = event.payload?.terminalId;
-        if (failedTerminalId && failedTerminalId !== terminalId) return;
+        if (!current() || failedTerminalId !== terminalId) return;
         cleanup();
         clearActiveTerminal();
         writeLog(`Runtime session failed: ${event.payload?.message || 'terminal session failed'}`);
@@ -1520,18 +1567,29 @@ export function useTerminalSession(params: {
     options: { manageBusy?: boolean; initialPrompt?: string } = {},
   ) {
     const store = useTerminalStore.getState();
-    const existing = store.sessionTerminalBindings[session.id];
+    // The shell and a tab click can race the initial inventory. Check again
+    // whenever the local binding is missing, including after a failed attach.
+    if (isTauriRuntime && !store.sessionTerminalBindings[session.id]) {
+      try {
+        const live = await discoverTerminals();
+        if (live.has(session.id)) return;
+      } catch (error) {
+        useOverlayStore.getState().pushToast({
+          message: `Couldn't check running terminals: ${errorMessage(error)}`,
+        });
+        throw error;
+      }
+    }
+    const latest = useTerminalStore.getState();
+    const existing = latest.sessionTerminalBindings[session.id];
     if (existing) {
       activateSession(session);
       writeLog(`${session.title} already owns terminal ${shortId(existing.terminalId)}.`);
       return;
     }
-    // The binding is only registered after the first await below, so two
-    // launches for the same session in one tick would both pass the check
-    // above and each spawn a PTY (and a transcript writer) for that session,
-    // whose writers then race on the same chunk seq. `launchingSessionId` is
-    // set synchronously, so guarding on it collapses concurrent launches to one.
-    if (store.launchingSessionId === session.id) {
+    // Listener setup reserves the session before the first asynchronous
+    // subscription, including when several different tabs launch at once.
+    if (subscriptions.current.has(session.id) || latest.launchingSessionId === session.id) {
       writeLog(`${session.title} is already launching; ignoring duplicate request.`);
       return;
     }
@@ -1547,6 +1605,7 @@ export function useTerminalSession(params: {
     try {
       const listeners = await attachRuntimeSessionListeners(terminalId, session);
       cleanup = listeners.cleanup;
+      if (subscriptions.current.get(session.id) !== cleanup) return;
       // Spawn at the live viewport geometry when it is already measured, so the CLI
       // renders its first frame at the final size instead of being resized off the
       // default moments later (avoids the leading edge of the startup resize storm).
@@ -1582,7 +1641,8 @@ export function useTerminalSession(params: {
       await startSession(request, listeners.onFrame);
       void loadWorkspaceShell();
     } catch (error) {
-      cleanup?.();
+      if (cleanup && subscriptions.current.get(session.id) !== cleanup) return;
+      subscriptions.current.get(session.id)?.();
       const currentStore = useTerminalStore.getState();
       const nextBindings = { ...currentStore.sessionTerminalBindings };
       delete nextBindings[session.id];
@@ -1620,6 +1680,7 @@ export function useTerminalSession(params: {
   function detachSession(sessionId: string) {
     const store = useTerminalStore.getState();
     const binding = store.sessionTerminalBindings[sessionId];
+    subscriptions.current.get(sessionId)?.();
     const releasingActive = Boolean(binding) && store.activeTerminalId === binding?.terminalId;
     const nextBindings = { ...store.sessionTerminalBindings };
     delete nextBindings[sessionId];
@@ -1764,8 +1825,18 @@ export function useTerminalSession(params: {
     }
   }
 
+  // Let WebView2 issue the paste event and the shell handle Ctrl+K. Neither
+  // shortcut should also send a control byte or a kitty release to the agent.
+  function isWindowShortcut(event: KeyboardEvent) {
+    if (platform !== 'windows' || !event.ctrlKey || event.metaKey || event.altKey) return false;
+    const key = event.key.toLowerCase();
+    return key === 'v' || (key === 'k' && !event.shiftKey);
+  }
+
   function handleTerminalKeyDown(event: KeyboardEvent<HTMLCanvasElement | HTMLTextAreaElement>) {
     if (terminalTextComposingRef.current || event.nativeEvent.isComposing) return;
+
+    if (isWindowShortcut(event)) return;
 
     // Selection-aware shortcuts take precedence while a selection exists. We do
     // not intercept a plain Ctrl-C (that stays SIGINT); copy is Cmd-C (macOS) or
@@ -1801,6 +1872,7 @@ export function useTerminalSession(params: {
   // "report event types" flag; otherwise this is a no-op for every keystroke.
   function handleTerminalKeyUp(event: KeyboardEvent<HTMLCanvasElement | HTMLTextAreaElement>) {
     if (terminalTextComposingRef.current || event.nativeEvent.isComposing) return;
+    if (isWindowShortcut(event)) return;
     const input = terminalInputForKeyUp(event, controller.getLastFrameModes());
     if (!input || !inputReady()) return;
     event.preventDefault();
@@ -2202,10 +2274,14 @@ export function useTerminalSession(params: {
   // Newly-created sessions launch as soon as the terminal surface mounts.
   function autostartSession(session: ShellSession, options: { initialPrompt?: string } = {}) {
     let attempts = 0;
+    let timer: number;
     const tryLaunch = () => {
+      // An inventory response can bind this tab while the canvas mounts.
+      // Do not steal focus from a later selection or replay a launch prompt.
+      if (useTerminalStore.getState().sessionTerminalBindings[session.id]) return;
       if (!canvasRef.current || !surfaceViewportRef.current) {
         attempts += 1;
-        if (attempts <= 12) window.setTimeout(tryLaunch, 25);
+        if (attempts <= 12) timer = window.setTimeout(tryLaunch, 25);
         else
           writeLog(
             `Autostart session delayed: terminal surface did not mount for ${session.title}.`,
@@ -2217,7 +2293,8 @@ export function useTerminalSession(params: {
         writeLog(`Autostart session failed: ${errorMessage(error)}`),
       );
     };
-    window.setTimeout(tryLaunch, 0);
+    timer = window.setTimeout(tryLaunch, 0);
+    return () => window.clearTimeout(timer);
   }
 
   return {

@@ -2,12 +2,14 @@ import { css } from '../../styled-system/css';
 import { SHORTCUT_GROUPS } from '../../domain';
 import { ShortcutKeys } from '../primitives/Kbd';
 import { Typography } from '../primitives/Typography';
+import { useDevice } from '../../services/device';
 
 // The Settings → Shortcuts tab: a read-only reference of every keyboard shortcut
 // the app handles, grouped by area. Not configurable; it mirrors the catalog in
 // domain/shortcuts.ts. Reuses the settings list visual language (uppercase group
 // label + hairline-bordered rows) so it sits flush with the other tabs.
 export function ShortcutsPanel() {
+  const { platform } = useDevice();
   return (
     <div className={panelClass} data-testid="settings-shortcuts">
       {SHORTCUT_GROUPS.map(group => (
@@ -33,7 +35,14 @@ export function ShortcutsPanel() {
                 >
                   {shortcut.label}
                 </Typography>
-                <ShortcutKeys chords={shortcut.chords} />
+                {/* Plain Ctrl+C remains the terminal interrupt. */}
+                <ShortcutKeys
+                  chords={
+                    platform !== 'macos' && shortcut.id === 'copy'
+                      ? shortcut.chords.filter(chord => !chord.includes('⌘'))
+                      : shortcut.chords
+                  }
+                />
               </li>
             ))}
           </ul>

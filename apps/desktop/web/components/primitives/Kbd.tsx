@@ -1,5 +1,6 @@
 import { Fragment } from 'react';
 
+import { useDevice } from '../../services/device';
 import { css, cx } from '../../styled-system/css';
 import { Typography } from './Typography';
 
@@ -7,6 +8,15 @@ import { Typography } from './Typography';
 // (authored mac-style in the shortcuts catalog); the actual handlers live in the
 // hooks that own each behavior. Text still renders through Typography so the cap
 // only owns the chrome (border, fill, size), never the type metrics.
+const KEY_NAMES: Record<string, string> = {
+  '⌘': 'Ctrl',
+  '⌃': 'Ctrl',
+  '⇧': 'Shift',
+  '⌥': 'Alt',
+  '⏎': 'Enter',
+  '⇥': 'Tab',
+};
+
 export function Kbd({
   keys,
   tone = 'muted',
@@ -16,9 +26,11 @@ export function Kbd({
   tone?: 'muted' | 'faint';
   className?: string;
 }) {
+  const { platform } = useDevice();
+  const labels = platform === 'macos' ? keys : keys.map(key => KEY_NAMES[key] ?? key);
   return (
-    <span className={cx(rowClass, className)} aria-label={spokenLabel(keys)} role="img">
-      {keys.map(key => (
+    <span className={cx(rowClass, className)} aria-label={spokenLabel(labels)} role="img">
+      {labels.map(key => (
         <Typography
           // A combo never presses the same key twice, so the glyph is a stable key.
           key={key}

@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 
+import { useDevice } from '../services/device';
 import type { ShellSession } from '../domain';
 
 interface SessionTabShortcutOptions {
@@ -18,6 +19,7 @@ interface SessionTabShortcutOptions {
 // Registered in the capture phase so it runs before the terminal canvas can claim
 // the keystroke, and only stops propagation for the combos it actually handles.
 export function useSessionTabShortcuts(options: SessionTabShortcutOptions) {
+  const { platform } = useDevice();
   const latest = useRef(options);
   latest.current = options;
 
@@ -25,16 +27,17 @@ export function useSessionTabShortcuts(options: SessionTabShortcutOptions) {
     function handleKey(event: globalThis.KeyboardEvent) {
       const { enabled, sessions, selectedSessionId, onSelect } = latest.current;
       if (!enabled || sessions.length === 0) return;
+      if (event.target instanceof Element && event.target.closest('dialog[open]')) return;
 
-      if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
-        if (event.key >= '1' && event.key <= '9') {
-          const slot = Number(event.key);
-          const target = slot === 9 ? sessions[sessions.length - 1] : sessions[slot - 1];
-          if (!target) return;
-          event.preventDefault();
-          event.stopPropagation();
-          onSelect(target);
-        }
+      const primary =
+        platform === 'macos' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      if (primary && !event.altKey && !event.shiftKey && /^[1-9]$/.test(event.key)) {
+        const slot = Number(event.key);
+        const target = slot === 9 ? sessions[sessions.length - 1] : sessions[slot - 1];
+        if (!target) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onSelect(target);
         return;
       }
 
@@ -51,5 +54,5 @@ export function useSessionTabShortcuts(options: SessionTabShortcutOptions) {
 
     window.addEventListener('keydown', handleKey, true);
     return () => window.removeEventListener('keydown', handleKey, true);
-  }, []);
+  }, [platform]);
 }

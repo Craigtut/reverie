@@ -2,19 +2,54 @@ import { useEffect, useRef } from 'react';
 
 import { activityForSession, errorMessage } from '../domain';
 import type { ShellSession } from '../domain';
-import { listen, type UnlistenFn } from '../services/runtime';
+import { invoke, listen, type UnlistenFn } from '../services/runtime';
 import { confirmQuit } from '../services/terminalApi';
-import { hasPendingUpdate, installPendingUpdate } from '../services/updateApi';
-import { useActivityStore, useOverlayStore, useUpdateStore } from '../store';
+import { useActivityStore, useOverlayStore } from '../store';
 import { collectBusySessions } from './busyGuard';
 
-// Bridges the deferred app-quit (window close button / Cmd-Q) to a humane
-// confirmation. The Rust side prevents the default the first time and emits
-// `app_quit_requested`; here we check for in-flight agent work and either ask
-// the user to confirm or finalize the quit immediately via `confirm_quit`
-// (which gracefully stops every session's process tree and exits). Reverie
-// keeps idle sessions alive, so quitting is the one moment we stop them; we only
-// interrupt the user when an agent is mid-work or waiting on a decision.
+interface QuitRequest {
+  requestId: number;
+  busy: boolean;
+}
+
+// The owner uses the acknowledgment to decide whether to show a native
+// fallback. Both replies must belong to the request the user actually saw.
+export async function handleQuitRequest(request: QuitRequest, writeLog: (line: string) => void) {
+  const { requestId } = request;
+  try {
+    const accepted = await invoke<boolean | null>('acknowledge_quit', { requestId });
+    if (accepted === false) return;
+  } catch (error) {
+    writeLog(`Quit acknowledgment failed: ${errorMessage(error)}`);
+    return;
+  }
+
+  const finalizeQuit = () => {
+    // Rust verifies the stop before applying any staged update.
+    void confirmQuit(requestId).catch(error => {
+      const message = `Quit failed: ${errorMessage(error)}`;
+      writeLog(message);
+      useOverlayStore.getState().pushToast({ message });
+    });
+  };
+
+  const busy = collectBusySessions();
+  if (!request.busy && busy.length === 0) {
+    finalizeQuit();
+    return;
+  }
+  // Native activity may already be live while the shell is still restoring
+  // its bindings. The generic copy covers that gap.
+  const cortexActivity = useActivityStore.getState().cortexActivity;
+  useOverlayStore.getState().requestConfirm({
+    ...quitConfirmCopy(busy, cortexActivity),
+    confirmLabel: 'Quit and stop agents',
+    cancelLabel: 'Keep Reverie open',
+    danger: true,
+    onConfirm: finalizeQuit,
+  });
+}
+
 export function useAppQuit(writeLog: (line: string) => void) {
   // Keep the latest logger reachable without resubscribing the event listener.
   const writeLogRef = useRef(writeLog);
@@ -24,45 +59,10 @@ export function useAppQuit(writeLog: (line: string) => void) {
     let cancelled = false;
     let unlisten: UnlistenFn | null = null;
 
-    const finalizeQuit = () => {
-      void (async () => {
-        // Install-on-quit: if a downloaded update is staged, apply it during the
-        // normal shutdown (best effort) so the next launch is already updated.
-        // The user never has to relaunch explicitly to get the new version.
-        if (useUpdateStore.getState().phase === 'ready' && hasPendingUpdate()) {
-          try {
-            await installPendingUpdate();
-          } catch (error) {
-            writeLogRef.current(`Update install on quit failed: ${errorMessage(error)}`);
-          }
-        }
-        await confirmQuit().catch(error =>
-          writeLogRef.current(`Quit failed: ${errorMessage(error)}`),
-        );
-      })();
-    };
-
     void (async () => {
       try {
-        const fn = await listen('app_quit_requested', () => {
-          if (cancelled) return;
-          const cortexActivity = useActivityStore.getState().cortexActivity;
-          const busy = collectBusySessions();
-
-          if (busy.length === 0) {
-            finalizeQuit();
-            return;
-          }
-
-          const { title, body } = quitConfirmCopy(busy, cortexActivity);
-          useOverlayStore.getState().requestConfirm({
-            title,
-            body,
-            confirmLabel: 'Quit and stop agents',
-            cancelLabel: 'Keep Reverie open',
-            danger: true,
-            onConfirm: finalizeQuit,
-          });
+        const fn = await listen<QuitRequest>('app_quit_requested', event => {
+          if (!cancelled) void handleQuitRequest(event.payload, writeLogRef.current);
         });
         if (cancelled) {
           fn();

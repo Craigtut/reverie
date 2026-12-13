@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 
+import { useDevice } from '../services/device';
 import { useSpeechEngineStore } from '../store';
 import {
   onSpeechEngineState,
@@ -14,11 +15,12 @@ import {
 // without each owning a subscription. `enabled: false` drops the subscription
 // (the store keeps its last state) and re-seeds when it turns back on.
 export function useSpeechEngine(enabled = true): void {
+  const { voice } = useDevice();
   const setEngine = useSpeechEngineStore(s => s.setEngine);
   const setMicPermission = useSpeechEngineStore(s => s.setMicPermission);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || !voice) return;
     let active = true;
     let unlisten: (() => void) | undefined;
 
@@ -48,5 +50,5 @@ export function useSpeechEngine(enabled = true): void {
       active = false;
       unlisten?.();
     };
-  }, [enabled, setEngine, setMicPermission]);
+  }, [enabled, voice, setEngine, setMicPermission]);
 }

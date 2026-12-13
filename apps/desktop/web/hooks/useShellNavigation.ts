@@ -115,7 +115,12 @@ export function useShellNavigation({ model, terminal }: ShellNavigationOptions) 
   const creationMode = useNavigationStore(s => s.creationMode);
   useEffect(() => {
     if (surfaceMode !== 'terminal' || creationMode || !selectedSession) return;
-    if (selectedTerminalBinding || isLaunchingSelectedSession) return;
+    if (selectedTerminalBinding || isLaunchingSelectedSession) {
+      // Recovered runs count as opened too. Their exit must leave the session
+      // idle until the user explicitly opens or resumes it again.
+      autoLaunchedSessionIdRef.current = selectedSession.id;
+      return;
+    }
     if (selectedSession.status === 'restore_failed') return;
     if (autoLaunchedSessionIdRef.current === selectedSession.id) return;
     // Record the selection as auto-launched before starting it. Without this the
@@ -124,7 +129,11 @@ export function useShellNavigation({ model, terminal }: ShellNavigationOptions) 
     // effect, and relaunches in a loop, flickering the bloom against the idle
     // Run/Resume card. Marking it here rests on that idle card as the manual retry.
     autoLaunchedSessionIdRef.current = selectedSession.id;
-    terminal.autostartSession(selectedSession);
+    const cancel = terminal.autostartSession(selectedSession);
+    return () => {
+      cancel();
+      autoLaunchedSessionIdRef.current = null;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- mirrors the original effect deps.
   }, [
     surfaceMode,

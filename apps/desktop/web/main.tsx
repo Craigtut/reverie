@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 
 import './styled-system/styles.css';
 import './main.css';
+import { DeviceContext, loadDeviceCapabilities } from './services/device';
 import { App } from './App';
 
 // Suppress the WebView's native right-click menu in production. WKWebView's
@@ -26,8 +27,13 @@ if (!root) {
   throw new Error('Reverie root element is missing');
 }
 
-createRoot(root).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>,
-);
+const application = createRoot(root);
+void loadDeviceCapabilities().then(device => {
+  application.render(
+    <React.StrictMode>
+      <DeviceContext.Provider value={device}>
+        <App />
+      </DeviceContext.Provider>
+    </React.StrictMode>,
+  );
+});

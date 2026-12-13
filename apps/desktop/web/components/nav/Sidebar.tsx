@@ -43,13 +43,12 @@ import { useGitStatusStore, useNavigationStore } from '../../store';
 import { useMinuteClock, useSidebarFolderDrop, SIDEBAR_PROJECT_DROP_ZONE } from '../../hooks';
 import { ReverieMark, TrafficLights } from '../chrome';
 import { Typography } from '../primitives/Typography';
-import { OverlayScrollbar } from '../primitives/OverlayScrollbar';
 import { ProjectGroup } from './ProjectGroup';
 import { SidebarDropOverlay } from './SidebarDropOverlay';
 import { UpdateNavRow } from './UpdateNavRow';
 import { FocusRow } from './FocusRow';
 import { SessionRow } from './SessionRow';
-import { NowSection } from './NowSection';
+import { SidebarViews } from './SidebarViews';
 import { NavContextMenu, type NavMenuItem, type NavMenuModel } from './NavContextMenu';
 import { buildSessionMenuItems } from './sessionMenu';
 import { liveIconAttrs, liveStatusIconClass, rowAddClass, sectionLabelClass } from './navStyles';
@@ -66,6 +65,7 @@ import {
   topicSortId,
   topicsContainer,
 } from './navDnd';
+import { useDevice } from '../../services/device';
 
 export interface SidebarProps {
   shell: WorkspaceShellSnapshot;
@@ -148,8 +148,6 @@ export function Sidebar({
   // The whole rail is a folder drop zone (marked on the <aside> below). A folder
   // dropped anywhere on it adds a project; the visual is confined to the panel.
   const folderDrop = useSidebarFolderDrop({ onDropFolders: onAddProjectsFromFolders });
-  // The nav list scroller, reflected by the auto-hiding OverlayScrollbar beside it.
-  const navScrollRef = useRef<HTMLElement | null>(null);
   const gitIntentRefreshAt = useRef(new Map<string, number>());
   const selectedSessionId = useNavigationStore(s => s.selectedSessionId);
   const selectedProjectId = useNavigationStore(s => s.selectedProjectId);
@@ -214,6 +212,7 @@ export function Sidebar({
   // both live here because the rows and the menu all render inside this rail. A rename commit clears the id
   // and forwards the value; the editor's blur path commits too, so clicking away
   // saves rather than discards.
+  const { macWindowControls, platform } = useDevice();
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [menu, setMenu] = useState<NavMenuModel | null>(null);
 
@@ -324,7 +323,7 @@ export function Sidebar({
       },
       {
         id: 'reveal',
-        label: 'Reveal folder in Finder',
+        label: platform === 'macos' ? 'Reveal folder in Finder' : 'Show folder in File Explorer',
         icon: <FolderOpen size={15} />,
         dividerBefore: true,
         onSelect: () => onRevealPath(project.path),
@@ -467,15 +466,17 @@ export function Sidebar({
       data-drop-zone={SIDEBAR_PROJECT_DROP_ZONE}
       data-drop-id="sidebar"
     >
-      <div className={titlebarClass} data-tauri-drag-region>
-        {/* Reverie's own window controls, not macOS's. The window is natively
+      {macWindowControls ? (
+        <div className={titlebarClass} data-tauri-drag-region>
+          {/* Reverie's own window controls, not macOS's. The window is natively
             decorated (for the resize edges and the system corner radius) but its
             real traffic lights are hidden in window_chrome.rs, because AppKit
             re-lays out the titlebar on every resize and drags them back to the
             corner. Drawing them here is the only way to keep them in the panel. */}
-        <TrafficLights />
-        <ReverieMark />
-      </div>
+          <TrafficLights />
+          <ReverieMark />
+        </div>
+      ) : null}
 
       {/* Search and Home share the fixed header row. Home is an icon now: the
           Now section below carries the working set, so Home is the expanded
@@ -483,7 +484,7 @@ export function Sidebar({
           icon keeps the workspace rollup tint (amber while anything needs you,
           a green breath while agents work), so it still signals when Now has
           scrolled out of view. */}
-      <div className={headerRowClass}>
+      <div className={headerRowClass} style={macWindowControls ? undefined : { marginTop: '14px' }}>
         <button
           type="button"
           className={searchClass}
@@ -496,7 +497,7 @@ export function Sidebar({
             Search topics, sessions…
           </Typography>
           <Typography as="span" variant="tiny" tone="faint" className={searchShortcutClass}>
-            ⌘K
+            {platform === 'macos' ? '⌘K' : 'Ctrl+K'}
           </Typography>
         </button>
         <button
@@ -518,205 +519,201 @@ export function Sidebar({
         </button>
       </div>
 
-      <div className={navViewportClass}>
-        <nav className={navClass} data-testid="workspace-nav" ref={navScrollRef}>
-          <NowSection
-            runs={nowRuns}
-            earlierRuns={earlierRuns}
-            generalLabel={shell.workspace.generalLabel}
-            renderRow={session => renderListRow(session, 'now')}
-            renderEarlierRow={session => renderListRow(session, 'earlier')}
-          />
-          <NavDndProvider shell={shell}>
-            <ProjectGroup
-              title={shell.workspace.generalLabel}
-              count={generalRollup.total}
-              age={freshestAge(generalSessions)}
-              attention={generalRollup.attention}
-              finished={generalRollup.finished}
-              expanded={!generalCollapsed}
-              onToggle={toggleGeneralCollapsed}
-              onAdd={
-                generalFocus
-                  ? (event: MouseEvent<HTMLElement>) => {
-                      event.stopPropagation();
-                      onCreateSession(null, generalFocus.id);
-                    }
-                  : undefined
-              }
-              addTitle="New session"
-              addTestId="general-add-session-button"
-              testId="general-group-toggle"
-            >
-              {generalFocus ? renderSessionList(generalFocus.id, null, generalSessions) : null}
-            </ProjectGroup>
+      <SidebarViews
+        key={shell.workspace.id}
+        runs={nowRuns}
+        earlierRuns={earlierRuns}
+        generalLabel={shell.workspace.generalLabel}
+        lastTurn={session => infoFor(session).lastTurnMs}
+        renderRow={session => renderListRow(session, 'now')}
+        renderEarlierRow={session => renderListRow(session, 'earlier')}
+      >
+        <NavDndProvider shell={shell}>
+          <ProjectGroup
+            title={shell.workspace.generalLabel}
+            count={generalRollup.total}
+            age={freshestAge(generalSessions)}
+            attention={generalRollup.attention}
+            finished={generalRollup.finished}
+            expanded={!generalCollapsed}
+            onToggle={toggleGeneralCollapsed}
+            onAdd={
+              generalFocus
+                ? (event: MouseEvent<HTMLElement>) => {
+                    event.stopPropagation();
+                    onCreateSession(null, generalFocus.id);
+                  }
+                : undefined
+            }
+            addTitle="New session"
+            addTestId="general-add-session-button"
+            testId="general-group-toggle"
+          >
+            {generalFocus ? renderSessionList(generalFocus.id, null, generalSessions) : null}
+          </ProjectGroup>
 
-            <div className={sectionLabelClass}>
-              <Typography
-                as="span"
-                variant="tiny"
-                tone="faint"
-                uppercase
-                style={{ letterSpacing: '0.08em' }}
-              >
-                Projects
-              </Typography>
-              <button
-                type="button"
-                title="Add project"
-                data-testid="add-project-button"
-                disabled={busy || !canUseAppServices}
-                onClick={() => onOpenCreation('project')}
-              >
-                <Plus size={13} />
-              </button>
-            </div>
-
-            <SortableContext
-              items={sortedProjects.map(project => projectSortId(project.id))}
-              strategy={verticalListSortingStrategy}
+          <div className={sectionLabelClass}>
+            <Typography
+              as="span"
+              variant="tiny"
+              tone="faint"
+              uppercase
+              style={{ letterSpacing: '0.08em' }}
             >
-              {sortedProjects.map(project => {
-                const projectFocuses = shell.focuses
-                  .filter(focus => !focus.archived && focus.projectId === project.id)
-                  .sort((a, b) => a.sortOrder - b.sortOrder);
-                const projectFocusIds = new Set(projectFocuses.map(focus => focus.id));
-                const projectSessions = shell.sessions.filter(
-                  session => projectFocusIds.has(session.focusId) && !session.archived,
-                );
-                const projectRollup = rollupSessionStates(
-                  projectSessions,
-                  sessionTerminalBindings,
-                  cortexActivity,
-                  viewedSessionId,
-                );
-                const expanded = !collapsedProjectIds.has(project.id);
-                const gitDirty = repoStatus[project.id]?.dirty;
-                return (
-                  <SortableRow
-                    key={project.id}
-                    id={projectSortId(project.id)}
-                    data={{
-                      kind: 'project',
-                      entityId: project.id,
-                      containerId: PROJECTS_CONTAINER,
+              Projects
+            </Typography>
+            <button
+              type="button"
+              title="Add project"
+              data-testid="add-project-button"
+              disabled={busy || !canUseAppServices}
+              onClick={() => onOpenCreation('project')}
+            >
+              <Plus size={13} />
+            </button>
+          </div>
+
+          <SortableContext
+            items={sortedProjects.map(project => projectSortId(project.id))}
+            strategy={verticalListSortingStrategy}
+          >
+            {sortedProjects.map(project => {
+              const projectFocuses = shell.focuses
+                .filter(focus => !focus.archived && focus.projectId === project.id)
+                .sort((a, b) => a.sortOrder - b.sortOrder);
+              const projectFocusIds = new Set(projectFocuses.map(focus => focus.id));
+              const projectSessions = shell.sessions.filter(
+                session => projectFocusIds.has(session.focusId) && !session.archived,
+              );
+              const projectRollup = rollupSessionStates(
+                projectSessions,
+                sessionTerminalBindings,
+                cortexActivity,
+                viewedSessionId,
+              );
+              const expanded = !collapsedProjectIds.has(project.id);
+              const gitDirty = repoStatus[project.id]?.dirty;
+              return (
+                <SortableRow
+                  key={project.id}
+                  id={projectSortId(project.id)}
+                  data={{
+                    kind: 'project',
+                    entityId: project.id,
+                    containerId: PROJECTS_CONTAINER,
+                  }}
+                >
+                  <ProjectGroup
+                    icon={expanded ? <FolderOpen size={15} /> : <Folder size={15} />}
+                    title={project.name}
+                    count={projectRollup.total}
+                    age={freshestAge(projectSessions)}
+                    attention={projectRollup.attention}
+                    finished={projectRollup.finished}
+                    live={projectRollup.active > 0}
+                    gitInsertions={gitDirty?.insertions ?? 0}
+                    gitDeletions={gitDirty?.deletions ?? 0}
+                    folderMissing={project.folderMissing ?? false}
+                    expanded={expanded}
+                    active={surfaceMode === 'project-dashboard' && selectedProjectId === project.id}
+                    renaming={renamingId === project.id}
+                    onToggle={() => toggleProjectCollapsed(project.id)}
+                    onOpen={() => {
+                      refreshProjectGitOnIntent(project.id);
+                      onOpenProject(project.id);
                     }}
+                    onIntent={() => refreshProjectGitOnIntent(project.id)}
+                    onAdd={(event: MouseEvent<HTMLElement>) => {
+                      event.stopPropagation();
+                      onOpenCreation('focus', project.id);
+                    }}
+                    onStartRename={() => setRenamingId(project.id)}
+                    onCommitRename={value => {
+                      setRenamingId(null);
+                      onRenameProject(project, value);
+                    }}
+                    onCancelRename={() => setRenamingId(null)}
+                    onContextMenu={event => openMenu(event, projectMenuItems(project))}
+                    addTitle={`New topic in ${project.name}`}
                   >
-                    <ProjectGroup
-                      icon={expanded ? <FolderOpen size={15} /> : <Folder size={15} />}
-                      title={project.name}
-                      count={projectRollup.total}
-                      age={freshestAge(projectSessions)}
-                      attention={projectRollup.attention}
-                      finished={projectRollup.finished}
-                      live={projectRollup.active > 0}
-                      gitInsertions={gitDirty?.insertions ?? 0}
-                      gitDeletions={gitDirty?.deletions ?? 0}
-                      folderMissing={project.folderMissing ?? false}
-                      expanded={expanded}
-                      active={
-                        surfaceMode === 'project-dashboard' && selectedProjectId === project.id
-                      }
-                      renaming={renamingId === project.id}
-                      onToggle={() => toggleProjectCollapsed(project.id)}
-                      onOpen={() => {
-                        refreshProjectGitOnIntent(project.id);
-                        onOpenProject(project.id);
-                      }}
-                      onIntent={() => refreshProjectGitOnIntent(project.id)}
-                      onAdd={(event: MouseEvent<HTMLElement>) => {
-                        event.stopPropagation();
-                        onOpenCreation('focus', project.id);
-                      }}
-                      onStartRename={() => setRenamingId(project.id)}
-                      onCommitRename={value => {
-                        setRenamingId(null);
-                        onRenameProject(project, value);
-                      }}
-                      onCancelRename={() => setRenamingId(null)}
-                      onContextMenu={event => openMenu(event, projectMenuItems(project))}
-                      addTitle={`New topic in ${project.name}`}
+                    <SortableContext
+                      items={projectFocuses.map(focus => topicSortId(focus.id))}
+                      strategy={verticalListSortingStrategy}
                     >
-                      <SortableContext
-                        items={projectFocuses.map(focus => topicSortId(focus.id))}
-                        strategy={verticalListSortingStrategy}
-                      >
-                        {projectFocuses.map(focus => {
-                          const focusSessions = activeSessionsInFocus(shell, focus.id);
-                          const focusRollup = rollupSessionStates(
-                            focusSessions,
-                            sessionTerminalBindings,
-                            cortexActivity,
-                            viewedSessionId,
-                          );
-                          return (
-                            <SortableRow
-                              key={focus.id}
-                              id={topicSortId(focus.id)}
-                              data={{
-                                kind: 'topic',
-                                entityId: focus.id,
-                                containerId: topicsContainer(project.id),
+                      {projectFocuses.map(focus => {
+                        const focusSessions = activeSessionsInFocus(shell, focus.id);
+                        const focusRollup = rollupSessionStates(
+                          focusSessions,
+                          sessionTerminalBindings,
+                          cortexActivity,
+                          viewedSessionId,
+                        );
+                        return (
+                          <SortableRow
+                            key={focus.id}
+                            id={topicSortId(focus.id)}
+                            data={{
+                              kind: 'topic',
+                              entityId: focus.id,
+                              containerId: topicsContainer(project.id),
+                            }}
+                          >
+                            <FocusRow
+                              focus={focus}
+                              rollup={focusRollup}
+                              age={freshestAge(focusSessions)}
+                              active={
+                                focus.id === selectedFocusId &&
+                                surfaceMode !== 'dashboard' &&
+                                surfaceMode !== 'project-dashboard'
+                              }
+                              expanded={expandedFocusIds.has(focus.id)}
+                              renaming={renamingId === focus.id}
+                              onToggle={() => toggleFocusExpanded(focus.id)}
+                              onOpen={() => onOpenFocus(project.id, focus.id)}
+                              onStartRename={() => setRenamingId(focus.id)}
+                              onCommitRename={value => {
+                                setRenamingId(null);
+                                onRenameFocus(focus, value);
+                              }}
+                              onCancelRename={() => setRenamingId(null)}
+                              onContextMenu={event => openMenu(event, focusMenuItems(focus))}
+                              onAddSession={(event: MouseEvent<HTMLElement>) => {
+                                event.stopPropagation();
+                                onCreateSession(project.id, focus.id);
                               }}
                             >
-                              <FocusRow
-                                focus={focus}
-                                rollup={focusRollup}
-                                age={freshestAge(focusSessions)}
-                                active={
-                                  focus.id === selectedFocusId &&
-                                  surfaceMode !== 'dashboard' &&
-                                  surfaceMode !== 'project-dashboard'
-                                }
-                                expanded={expandedFocusIds.has(focus.id)}
-                                renaming={renamingId === focus.id}
-                                onToggle={() => toggleFocusExpanded(focus.id)}
-                                onOpen={() => onOpenFocus(project.id, focus.id)}
-                                onStartRename={() => setRenamingId(focus.id)}
-                                onCommitRename={value => {
-                                  setRenamingId(null);
-                                  onRenameFocus(focus, value);
-                                }}
-                                onCancelRename={() => setRenamingId(null)}
-                                onContextMenu={event => openMenu(event, focusMenuItems(focus))}
-                                onAddSession={(event: MouseEvent<HTMLElement>) => {
-                                  event.stopPropagation();
-                                  onCreateSession(project.id, focus.id);
-                                }}
-                              >
-                                {renderSessionList(focus.id, project.id, focusSessions)}
-                              </FocusRow>
-                            </SortableRow>
-                          );
-                        })}
-                      </SortableContext>
-                      {/* The "add topic" affordance lives on the project row's
+                              {renderSessionList(focus.id, project.id, focusSessions)}
+                            </FocusRow>
+                          </SortableRow>
+                        );
+                      })}
+                    </SortableContext>
+                    {/* The "add topic" affordance lives on the project row's
                           hover plus; the in-list line shows only when the
                           project has no topics yet, so an empty project still
                           has a visible way in. */}
-                      {projectFocuses.length === 0 ? (
-                        <button
-                          className={rowAddClass}
-                          type="button"
-                          data-testid="create-project-focus-button"
-                          disabled={busy || !canUseAppServices}
-                          onClick={() => onOpenCreation('focus', project.id)}
-                        >
-                          <Plus size={13} />
-                          <Typography as="span" variant="smallBody" tone="inherit">
-                            New topic
-                          </Typography>
-                        </button>
-                      ) : null}
-                    </ProjectGroup>
-                  </SortableRow>
-                );
-              })}
-            </SortableContext>
-          </NavDndProvider>
-        </nav>
-        <OverlayScrollbar scrollRef={navScrollRef} />
-      </div>
+                    {projectFocuses.length === 0 ? (
+                      <button
+                        className={rowAddClass}
+                        type="button"
+                        data-testid="create-project-focus-button"
+                        disabled={busy || !canUseAppServices}
+                        onClick={() => onOpenCreation('focus', project.id)}
+                      >
+                        <Plus size={13} />
+                        <Typography as="span" variant="smallBody" tone="inherit">
+                          New topic
+                        </Typography>
+                      </button>
+                    ) : null}
+                  </ProjectGroup>
+                </SortableRow>
+              );
+            })}
+          </SortableContext>
+        </NavDndProvider>
+      </SidebarViews>
 
       <div className={leftFooterClass}>
         <UpdateNavRow />
@@ -815,30 +812,6 @@ const searchShortcutClass = css({
   borderRadius: '4px',
   background: 'var(--surface-1)',
   flexShrink: 0,
-});
-
-// The scroll viewport: a flex row holding the nav list and the auto-hiding
-// OverlayScrollbar's reserved gutter beside it. Owns the flex-grow and stacking
-// the nav used to carry, so the bar pins to the panel viewport (it never scrolls
-// away with the content).
-const navViewportClass = css({
-  flex: 1,
-  minHeight: 0,
-  display: 'flex',
-  position: 'relative',
-  zIndex: 2,
-});
-
-const navClass = css({
-  flex: 1,
-  minWidth: 0,
-  overflowY: 'auto',
-  padding: '4px 8px 12px',
-  position: 'relative',
-  // The native scrollbar is hidden; the OverlayScrollbar sibling reflects position
-  // in its own gutter and auto-hides like the terminal's custom bar.
-  scrollbarWidth: 'none',
-  '&::-webkit-scrollbar': { width: 0, height: 0 },
 });
 
 // The Home button beside search: square, the same height as the search field.

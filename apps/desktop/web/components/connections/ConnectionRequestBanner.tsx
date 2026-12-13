@@ -55,6 +55,7 @@ function RequestCard({
   onAccept: () => void;
   onDeny: (reason: string | null) => void;
 }) {
+  const remote = connection.initiator.kind === 'agent' ? connection.initiator.remote : undefined;
   const initiator =
     connection.initiator.kind === 'agent' ? connection.initiator.sessionId : 'A teammate';
   const target =
@@ -105,31 +106,46 @@ function RequestCard({
           </Typography>
         ) : null}
       </header>
-      <p className={routeClass}>
-        <Typography
-          as="code"
-          variant="caption"
-          tone="muted"
-          className={sessionTagClass}
-          title={initiator}
-          style={{ fontFamily: 'var(--font-mono)' }}
-        >
-          {short(initiator)}
-        </Typography>
-        <Typography as="span" variant="caption" tone="inherit" aria-hidden>
-          {' → '}
-        </Typography>
-        <Typography
-          as="code"
-          variant="caption"
-          tone="muted"
-          className={sessionTagClass}
-          title={target}
-          style={{ fontFamily: 'var(--font-mono)' }}
-        >
-          {short(target)}
-        </Typography>
-      </p>
+      {remote ? (
+        <div className={remoteRouteClass}>
+          <Typography as="p" variant="smallBody">
+            From <bdi>{remote.remoteTitle}</bdi> on <bdi>{remote.deviceName}</bdi>
+          </Typography>
+          <Typography as="p" variant="smallBody">
+            To <bdi>{remote.localTitle}</bdi> on this computer
+          </Typography>
+          <Typography as="p" variant="caption" tone="muted">
+            Both agents can send messages across devices. Messages appear in the connection
+            transcript.
+          </Typography>
+        </div>
+      ) : (
+        <p className={routeClass}>
+          <Typography
+            as="code"
+            variant="caption"
+            tone="muted"
+            className={sessionTagClass}
+            title={initiator}
+            style={{ fontFamily: 'var(--font-mono)' }}
+          >
+            {short(initiator)}
+          </Typography>
+          <Typography as="span" variant="caption" tone="inherit" aria-hidden>
+            {' → '}
+          </Typography>
+          <Typography
+            as="code"
+            variant="caption"
+            tone="muted"
+            className={sessionTagClass}
+            title={target}
+            style={{ fontFamily: 'var(--font-mono)' }}
+          >
+            {short(target)}
+          </Typography>
+        </p>
+      )}
       <Typography
         as="p"
         variant="smallBody"
@@ -216,6 +232,11 @@ const topicClass = css({
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
 });
+const remoteRouteClass = css({
+  display: 'grid',
+  gap: '4px',
+  overflowWrap: 'anywhere',
+});
 const routeClass = css({
   margin: 0,
   display: 'flex',
@@ -228,6 +249,7 @@ const sessionTagClass = css({
   background: 'var(--surface-hover, rgba(0,0,0,0.05))',
 });
 const reasonClass = css({
+  overflowWrap: 'anywhere',
   margin: 0,
 });
 const footerClass = css({

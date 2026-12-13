@@ -18,6 +18,22 @@ export function startSession(request: StartSessionRequest, onFrame?: unknown) {
   return invoke<string>('start_session', { request, onFrame });
 }
 
+// A process can outlive its WebView. Only the runtime inventory identifies
+// the terminal that can be rebound, never the persisted session status.
+export interface TerminalSessionRecord {
+  sessionId: string | null;
+  terminalId: string;
+  status: 'starting' | 'running' | 'exited' | 'failed';
+}
+
+export function listTerminalSessions() {
+  return invoke<TerminalSessionRecord[]>('list_terminal_sessions');
+}
+
+export function attachTerminal(terminalId: string, onFrame: unknown) {
+  return invoke<void>('attach_terminal', { terminalId, onFrame });
+}
+
 export function terminateSession(terminalId: string) {
   return invoke('terminate_session', { terminalId });
 }
@@ -26,8 +42,8 @@ export function terminateSession(terminalId: string) {
 // process tree, persists them as resumable, then exits the app. Invoked after
 // the user confirms (or when there is no in-flight work to confirm). The promise
 // may not resolve, since the process exits.
-export function confirmQuit() {
-  return invoke('confirm_quit');
+export function confirmQuit(requestId: number) {
+  return invoke<void>('confirm_quit', { requestId });
 }
 
 export function writeTerminalInput(terminalId: string, input: string) {

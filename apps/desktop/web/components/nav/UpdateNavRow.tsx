@@ -7,30 +7,33 @@ import { Typography } from '../primitives/Typography';
 
 // The ambient "Relaunch to update" affordance, anchored just above Settings in
 // the rail footer. It appears only once an update has been found, never
-// interrupts work, and hands the relaunch to the in-flight-work gate. While the
+// interrupts work, and hands the relaunch to the desktop runtime. While the
 // bundle is still downloading it shows quiet progress and stays inert.
 export function UpdateNavRow() {
   const phase = useUpdateStore(s => s.phase);
   const version = useUpdateStore(s => s.availableVersion);
   const progress = useUpdateStore(s => s.downloadProgress);
 
-  const visible = phase === 'available' || phase === 'downloading' || phase === 'ready';
+  const busy = phase === 'downloading' || phase === 'installing';
+  const visible = phase === 'available' || busy || phase === 'ready';
   if (!visible) return null;
 
-  const downloading = phase === 'downloading';
-  const label = downloading
-    ? `Downloading update${progress != null ? ` ${Math.round(progress * 100)}%` : '…'}`
-    : version
-      ? `Relaunch to update to ${version}`
-      : 'Relaunch to update';
+  const label =
+    phase === 'installing'
+      ? 'Installing update…'
+      : phase === 'downloading'
+        ? `Downloading update${progress != null ? ` ${Math.round(progress * 100)}%` : '…'}`
+        : version
+          ? `Relaunch to update to ${version}`
+          : 'Relaunch to update';
 
   return (
     <button
       type="button"
       className={rowClass}
       data-testid="relaunch-to-update-button"
-      disabled={downloading}
-      aria-busy={downloading}
+      disabled={busy}
+      aria-busy={busy}
       onClick={() => void relaunchToUpdate()}
     >
       <ArrowClockwise size={15} weight="bold" />

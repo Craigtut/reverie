@@ -13,7 +13,15 @@ export type ConnectionPolicy =
   | 'auto_allow_project'
   | 'auto_allow_workspace';
 
-export type ConnectionInitiator = { kind: 'agent'; sessionId: string } | { kind: 'user' };
+export interface RemoteConnection {
+  deviceName: string;
+  remoteTitle: string;
+  localTitle: string;
+}
+
+export type ConnectionInitiator =
+  | { kind: 'agent'; sessionId: string; remote?: RemoteConnection }
+  | { kind: 'user' };
 
 export type ConnectionClosedBy =
   | { kind: 'agent'; sessionId: string }

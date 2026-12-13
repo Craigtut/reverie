@@ -152,6 +152,7 @@ export function terminalSurfaceForBounds(
   width: number,
   height: number,
   fallback: TerminalSurface,
+  inset = terminalInsetPx(fallback),
 ): TerminalSurface {
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
     return fallback;
@@ -165,7 +166,6 @@ export function terminalSurfaceForBounds(
   // would fill the full viewport and a full-screen TUI's top/bottom rows would
   // sit behind the chrome. The leftover slack (< the insets) is the scroll
   // padding the inset also draws as.
-  const inset = terminalInsetPx(fallback);
   const gridHeight = height - inset.top - inset.bottom;
   return {
     ...fallback,

@@ -2,13 +2,14 @@ import { useEffect } from 'react';
 
 import { setStateFieldBatteryMode } from '../stateField';
 import { fetchPowerStatus } from '../services/shellApi';
-import { appRuntimeMode } from '../services/runtime';
+import { useDevice } from '../services/device';
 
 const POWER_STATUS_INTERVAL_MS = 60_000;
 
 export function usePowerStatus() {
+  const { powerStatus } = useDevice();
   useEffect(() => {
-    if (appRuntimeMode() !== 'tauri') {
+    if (!powerStatus) {
       setStateFieldBatteryMode(false);
       return;
     }
@@ -42,5 +43,5 @@ export function usePowerStatus() {
       document.removeEventListener('visibilitychange', refreshWhenVisible);
       setStateFieldBatteryMode(false);
     };
-  }, []);
+  }, [powerStatus]);
 }

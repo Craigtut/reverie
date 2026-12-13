@@ -1,16 +1,13 @@
 import { useEffect } from 'react';
 
 import { errorMessage } from '../domain';
-import { invoke } from '../services/runtime';
 import {
   checkForUpdate,
   downloadPendingUpdate,
   fetchUpdaterStatus,
-  installPendingUpdate,
-  relaunchNow,
+  installUpdateAndRelaunch,
 } from '../services/updateApi';
 import { useOverlayStore, useUpdateStore } from '../store';
-import { collectBusySessions } from './busyGuard';
 
 // How long after boot the first auto-check runs, and the steady-state re-check
 // interval. The first check waits for the workspace to seed so it never competes
@@ -23,19 +20,27 @@ const RECHECK_INTERVAL_MS = 6 * 60 * 60 * 1_000; // 6 hours
 export async function runUpdateCheck(opts?: { manual?: boolean }): Promise<void> {
   const store = useUpdateStore.getState();
   if (!store.enabled) return;
-  if (store.phase === 'checking' || store.phase === 'downloading') return;
+  // A staged update belongs to the runtime until installation. Never replace
+  // it with a periodic check, including the first check after a reload.
+  if (
+    store.phase === 'ready' ||
+    store.phase === 'installing' ||
+    store.phase === 'checking' ||
+    store.phase === 'downloading'
+  )
+    return;
 
   store.setChecking();
   try {
     const result = await checkForUpdate();
-    if (result.kind !== 'update') {
+    if (!result) {
       useUpdateStore.getState().setUpToDate();
       if (opts?.manual) {
         useOverlayStore.getState().pushToast({ message: 'Reverie is up to date.' });
       }
       return;
     }
-    useUpdateStore.getState().setFound({ version: result.version, notes: result.notes });
+    useUpdateStore.getState().setFound(result);
     if (useUpdateStore.getState().autoDownload) {
       await downloadStagedUpdate();
     }
@@ -49,13 +54,14 @@ export async function runUpdateCheck(opts?: { manual?: boolean }): Promise<void>
 
 // Download the staged update and, once ready, surface the informational toast.
 // The toast only informs; the persistent sidebar affordance is the place to act.
-async function downloadStagedUpdate(): Promise<void> {
+async function downloadStagedUpdate(installNow = false): Promise<void> {
   useUpdateStore.getState().setDownloading();
   try {
     await downloadPendingUpdate(fraction =>
       useUpdateStore.getState().setDownloadProgress(fraction),
     );
     useUpdateStore.getState().setReady();
+    if (installNow) return;
     const version = useUpdateStore.getState().availableVersion;
     useOverlayStore.getState().pushToast({
       message: version
@@ -65,49 +71,31 @@ async function downloadStagedUpdate(): Promise<void> {
     });
   } catch (error) {
     useUpdateStore.getState().setError(errorMessage(error));
+    if (installNow) {
+      useOverlayStore
+        .getState()
+        .pushToast({ message: 'Could not download the update. Try again in Settings.' });
+    }
   }
 }
 
-// The explicit "Relaunch to update" action. Ensures the bundle is downloaded,
-// installs it, then routes the relaunch through the same in-flight-work gate the
-// quit flow uses so live agent sessions are never torn down without consent.
+// Only the native owner can decide whether the next release can reconnect
+// to the running hosts. A deferred update may still be staged for retry.
 export async function relaunchToUpdate(): Promise<void> {
   const store = useUpdateStore.getState();
   if (!store.enabled) return;
+  if (store.phase === 'available') await downloadStagedUpdate(true);
+  if (useUpdateStore.getState().phase !== 'ready') return;
 
-  if (store.phase === 'available') {
-    await downloadStagedUpdate();
+  store.setInstalling();
+  try {
+    await installUpdateAndRelaunch();
+  } catch (error) {
+    const message = `Reverie couldn't install the update. ${errorMessage(error)}`;
+    useOverlayStore.getState().pushToast({ message, durationMs: 10_000 });
+    const { readyVersion } = await fetchUpdaterStatus();
+    store.setInstallError(message, readyVersion);
   }
-  if (useUpdateStore.getState().phase !== 'ready') return; // still downloading, or it failed
-
-  const proceed = async () => {
-    try {
-      // Swap the bundle first: if this fails, sessions are untouched.
-      await installPendingUpdate();
-      // Stop sessions gracefully + flag shutdown so restart() is not re-deferred.
-      await invoke('prepare_update_relaunch');
-      await relaunchNow();
-    } catch (error) {
-      useUpdateStore.getState().setError(errorMessage(error));
-      useOverlayStore.getState().pushToast({ message: 'The update could not be installed.' });
-    }
-  };
-
-  const busy = collectBusySessions();
-  if (busy.length === 0) {
-    await proceed();
-    return;
-  }
-
-  useOverlayStore.getState().requestConfirm({
-    title:
-      busy.length === 1 ? `“${busy[0].title}” is still working` : 'Some agents are still working',
-    body: 'Relaunching to update will stop them. Your conversations are saved, so you can pick up where you left off, but anything in progress right now won’t finish.',
-    confirmLabel: 'Relaunch and stop agents',
-    cancelLabel: 'Not now',
-    danger: true,
-    onConfirm: () => void proceed(),
-  });
 }
 
 // Lifecycle: learn the build's update environment, then (production channel
@@ -123,9 +111,7 @@ export function useAutoUpdate() {
     void (async () => {
       const status = await fetchUpdaterStatus();
       if (cancelled) return;
-      useUpdateStore
-        .getState()
-        .setEnvironment({ enabled: status.enabled, currentVersion: status.version });
+      useUpdateStore.getState().setEnvironment(status);
       if (!status.enabled) return;
 
       firstCheckTimer = window.setTimeout(() => {

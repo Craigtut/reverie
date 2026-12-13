@@ -7,44 +7,83 @@ import type { ShellSession } from '../../domain';
 import { Typography } from '../primitives/Typography';
 import { caretIconClass } from './navStyles';
 
-// The sidebar's working set: every session that is live, needs you, or is still
-// in play, pinned above the project tree so the handful of agents you are
-// bouncing between never get buried in it. Rows keep the tree's order and carry
-// a small "project / topic" label per run, so a session reads in the same place
-// and context it has in the tree. Below it, a collapsed "Earlier" list holds
-// sessions that left Now in the past week (aged out, or marked done for now),
-// which is also the way back to one you set aside by mistake.
-//
-// No heading: the section is set off by the header hairline above it and its own
-// hairline below, so it reads as a distinct block without a label. When nothing
-// is in play it renders nothing at all, not an empty state (Earlier included: it
-// only makes sense under a live working set).
-//
-// Layout only: the Sidebar owns state derivation, menus, and rename, and hands
-// each row back through `renderRow`.
+import type { mixedNow, RemoteSelection } from '../../store/peerNavigation';
+import { RemoteRow } from './DeviceProjects';
+
+export interface LocalNow {
+  runs: NowRun[];
+  earlierRuns: NowRun[];
+  generalLabel: string;
+  renderRow: (session: ShellSession) => ReactNode;
+  renderEarlierRow: (session: ShellSession) => ReactNode;
+  lastTurn: (session: ShellSession) => number | null;
+}
+
 export function NowSection({
   runs,
   earlierRuns,
   generalLabel,
   renderRow,
   renderEarlierRow,
-}: {
-  runs: NowRun[];
-  earlierRuns: NowRun[];
-  generalLabel: string;
-  renderRow: (session: ShellSession) => ReactNode;
-  renderEarlierRow: (session: ShellSession) => ReactNode;
+  mixed,
+  open,
+  showProjects,
+  localName,
+}: LocalNow & {
+  mixed: ReturnType<typeof mixedNow> | null;
+  open: (selection: RemoteSelection) => void;
+  showProjects: () => void;
+  localName: string;
 }) {
   const [earlierOpen, setEarlierOpen] = useState(false);
   const earlierCount = earlierRuns.reduce((sum, run) => sum + run.sessions.length, 0);
 
-  if (runs.length === 0) return null;
-
   return (
     <section className={sectionClass} aria-label="Now" data-testid="now-section">
-      {runs.map(run => (
-        <Run key={run.key} run={run} generalLabel={generalLabel} render={renderRow} />
-      ))}
+      {!(mixed ?? runs).length && (
+        <div className={emptyClass}>
+          <Typography variant="smallBody" tone="muted">
+            No sessions in play
+          </Typography>
+          <button type="button" className={browseClass} onClick={showProjects}>
+            <Typography variant="caption" tone="inherit">
+              Browse projects
+            </Typography>
+          </button>
+        </div>
+      )}
+      {mixed
+        ? mixed.map(entry => (
+            <div className={runClass} key={entry.key}>
+              <Typography
+                variant="tiny"
+                tone="faint"
+                className={runLabelClass}
+                title={entry.label}
+                data-testid="now-run-label"
+              >
+                {entry.label}
+              </Typography>
+              {entry.kind === 'local' ? (
+                renderRow(entry.session)
+              ) : (
+                <RemoteRow
+                  session={entry.session}
+                  online
+                  onOpen={() =>
+                    open({
+                      deviceId: entry.deviceId,
+                      topicId: entry.session.topicId,
+                      sessionId: entry.session.id,
+                    })
+                  }
+                />
+              )}
+            </div>
+          ))
+        : runs.map(run => (
+            <Run key={run.key} run={run} generalLabel={generalLabel} render={renderRow} />
+          ))}
 
       {earlierCount > 0 ? (
         <>
@@ -58,8 +97,8 @@ export function NowSection({
             <span className={caretIconClass(earlierOpen)}>
               <CaretRight size={9} weight="bold" />
             </span>
-            <Typography as="span" variant="caption" tone="inherit">
-              Earlier
+            <Typography as="span" variant="caption" tone="inherit" truncate>
+              {mixed ? `Earlier on ${localName}` : 'Earlier'}
             </Typography>
             <Typography as="span" variant="caption" tone="ghost" className={countClass}>
               {earlierCount}
@@ -108,17 +147,18 @@ function Run({
   );
 }
 
-// Closed off from the tree below by a hairline matching the header's, with
-// enough air on both sides that the two blocks never run together. The negative
-// side margins carry the line out to the nav list's inset edges, the same width
-// as the header hairline above.
+const emptyClass = css({ display: 'grid', justifyItems: 'center', gap: '8px', padding: '24px 0' });
+const browseClass = css({
+  cursor: 'pointer',
+  padding: '4px 9px',
+  borderRadius: '8px',
+  background: 'var(--surface-2)',
+  _hover: { background: 'var(--surface-3)' },
+});
 const sectionClass = css({
   display: 'grid',
   gridTemplateColumns: 'minmax(0, 1fr)',
   gap: '1px',
-  margin: '0 -2px 16px',
-  padding: '8px 2px 16px',
-  borderBottom: '1px solid var(--line-faint)',
 });
 
 const runClass = css({
