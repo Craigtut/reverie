@@ -4,6 +4,8 @@
 
 ## Current status
 
+Remote desktop parity is incomplete. Use the [desktop workflow review](#desktop-workflow-review) for the remaining work. A successful protocol trial covers only the actions actually exercised.
+
 The development builds cover local session continuity, Windows hosting and two-way device access. On both systems, the same terminal child and MCP helper answered requests after the desktop update. The installed Mac and Windows desktops also ran paired sessions in the main workspace. Remaining checks cover Mac pairing after a Developer ID update, interactive agent accounts and physical lock and wake. The existing Mac release workflow owns signing and notarization. Both platforms use Tauri-signed updates. Windows requires no Authenticode certificate. See the [pre-release review](#pre-release-security-review) for the remaining checks by risk.
 
 An offline [release feed](../../../scripts/release-feed.mjs) rehearsal staged an ad hoc Mac trial archive with a test version overlay and a normal Windows x64 installer. A disposable key signed both. An independent check verified both platform aliases, URLs, signatures and trusted comments, then rejected a modified byte in each payload. The trial used no production keys or hosted release assets. The Windows installer's SHA-256 matched after transfer from the native build machine.
@@ -19,7 +21,7 @@ The later batches describe the original plan. This table tracks the implementati
 | Reconnection | [Startup](../../../apps/desktop/src-tauri/src/workspace_startup.rs) protects recorded rows during normalization. The [audit](../../../apps/desktop/src-tauri/src/terminal/runtime/audit.rs) isolates damaged records and retries delayed hosts. A separate launch record protects session identity. Healthy hosts stay usable. [The viewer](../../../apps/desktop/web/hooks/useTerminalRecovery.ts) binds by terminal ID and waits for a full frame. | The tray shows recovery details and offers retry. Missing or conflicting identity evidence can require restoring the original record. |
 | Agent integration | [Ingress](../../../apps/desktop/src-tauri/src/terminal/ingress.rs) keeps hook and bridge addresses alive. While detached, a host holds up to 64 lifecycle messages and eight permission requests with their original timeouts. | The queue is in memory. A host exit can lose pending messages and a lost acknowledgement can cause redelivery. Bridge mutations in flight are never retried automatically. Verify real CLIs and pending decisions across releases. |
 | Lifecycle | [Quit](../../../apps/desktop/src-tauri/src/lifecycle.rs) handles native termination, the menu bar and busy confirmation. The [updater](../../../apps/desktop/src-tauri/src/updates.rs) checks signed contents and compatibility before preserving sessions. | Exercise a notarized release and the physical fallback dialog with an unresponsive WebView. |
-| Storage | [Schema upgrades](../../../packages/reverie-persistence/src/upgrade.rs) back up older databases and verify existing data before committing. The host registry lives alongside the v32 database. SQLite commits new sessions and session edits with their operation receipts. [Rollback checks](../../../packages/reverie-persistence/src/atomic_moves.rs) cover list reorders, session moves and project relocation. | Database transactions do not include external filesystem moves. |
+| Storage | [Schema upgrades](../../../packages/reverie-persistence/src/upgrade.rs) back up older databases and verify existing data before committing. The host registry lives alongside the v33 database. SQLite commits new topics, new sessions and session edits with their operation receipts. [Rollback checks](../../../packages/reverie-persistence/src/atomic_moves.rs) cover list reorders, session moves and project relocation. | Database transactions do not include external filesystem moves. |
 
 ### Evidence from the macOS development build
 
@@ -102,6 +104,22 @@ Wire startup recovery and explicit quit into the dev desktop for hosted sessions
 
 Windows has a working [native development build](platforms.md#native-windows-development-build). See [installed desktop pairing](#installed-desktop-pairing) for the current workflow.
 
+### Desktop workflow review
+
+The wire v6 trials started agents in existing topics with eligible defaults. They missed empty projects, sessions without a terminal and workspaces configured for Bypass. The remote sidebar had no topic creation action. Launch policy filtering could hide every agent and terminal. Selecting a stopped session required another click even with an available resume.
+
+| Workflow | Current behavior | Remaining work |
+| --- | --- | --- |
+| Choose a computer | Projects groups work by device. Now and search mix devices. A remote route keeps its owner through creation, receipt and attachment. | Dashboard and dispatch still start from local data. Add an explicit device destination there. Remote project and topic rows only expand. They lack the local overview and management actions. |
+| Create work | Wire v7 adds New topic on an existing project, then opens New session. General needs no project. The composer shows the owner’s agents and launch settings. | Add a project folder on its own computer today. The remote topic flow still has a separate submit step and inherits the workspace policy. Local topic creation can choose defaults and launch directly. |
+| Open and control | Selection attaches to an existing run or starts or resumes once. Bypass works on paired computers. A missing conversation ID cannot silently start a different conversation. | Check live handoff and actual CLI history on both installed builds with inherited Bypass and an Ask override. Remote settings changes require an idle session. File drops and clipboard images remain local. |
+| Organize and recover | Session rename, follow-up, set aside, stop and archive target the owner. The owner keeps durable receipts. | Restore an archived session on the owner. A viewer restart loses the pending operation ID. A surviving viewer can query the outcome after a network interruption. The last workspace projection is held in memory. |
+| Supervision and release | See the [status table](#current-status) for host recovery, updates and bridge delivery. | Complete 4F with real accounts, lock and wake, a network interruption and update under load. Finish the [security review](#pre-release-security-review) before release. Mobile and headless distribution remain deferred. |
+
+The focused checks cover v32 receipt migration, launch arguments, paired protocol behavior and navigation. A browser trial with a simulated owner exercised the project plus, topic submit, agent choice and reopening a saved session. It recorded one command per action, all for the intended owner. This trial stops at the command boundary.
+
+For the next installed trial, start with an empty project on one machine and General on the other. Create a topic and session from the opposite desktop. Confirm the native process and folder on the owner, then stop and reopen the same conversation from Projects. Verify the previous history and a new terminal ID. Repeat with the roles reversed. Open a live Bypass run and verify a takeover keeps its PID. Closing a neighboring tab must leave dormant work asleep.
+
 ### Earlier transport trials
 
 The first prototype connected a read-only Devices panel to an opt-in owner. A test viewer reached a disposable owner over system SSH with the actual bundled relay binary staged in its expected location. A fresh code matched before approval. The viewer loaded 50 visible sessions across three pages and excluded an archived session. Killing just the SSH subprocess cleared the view. A new SSH connection restored it without another approval, and explicit disconnect closed the owner's grant. This trial used a fixture repository and the native client. It did not exercise an interactive desktop or the reverse connection.
@@ -141,7 +159,7 @@ Repeat with real CLI accounts, including history and hook installation, after a 
 | --- | --- | --- |
 | 4A. Windows desktop | Platform probes, host and lifecycle | Real installed Windows build, native PTYs, hooks, tray, no speech affordances, per-CLI results, installed update under load. |
 | 4B. Device transport | Typed operations, projection tests | SSH relay, host verification, local grant enrollment, revocation, reconnect and framing tests. No open network listener added to Reverie. |
-| 4C. Remote operations | Writer, lease contracts, command receipts | Create on target, authorize, query uncertain outcome, resume and stop exact run. Race two clients. Deny privilege changes. |
+| 4C. Remote operations | Writer, lease contracts, command receipts | Create on target, authorize, query uncertain outcome, resume and stop exact run. Race two clients. Honor Bypass and per-session overrides. Reject stale revisions. |
 | 4D. Multi-machine UI | Client reducer, capability fixtures | Machine selection, scoped creation and navigation, aggregate attention, offline and control states, foreground reclaim and correct terminal handoff. |
 | 4E. [Cross-device MCP](connections.md#cross-device-mcp-messaging) | Device link and connection service | A Mac agent discovers a Windows agent and exchanges messages both ways using the existing bridge. Verify reconnect, duplicate delivery and removal. |
 | 4F. Integration | All five areas | Two real machines exercise each direction, including upgrade, loss of network and local quit while viewing remote work. |
