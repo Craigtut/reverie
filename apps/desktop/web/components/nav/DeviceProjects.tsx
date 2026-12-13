@@ -170,6 +170,7 @@ function remoteCell(session: RemoteSession): CellSessionState {
   if (session.status === 'Not started') return 'fresh';
   if (session.status === 'Restore failed') return 'error';
   if (session.status !== 'Running') return 'idle';
+  if (session.approval) return 'attention';
   switch (session.activity) {
     case 'error':
       return 'error';
@@ -201,7 +202,11 @@ export function RemoteRow({
       : session.agent === 'Codex CLI'
         ? 'codex_cli'
         : 'cortex_code';
-  const status = online ? session.status : 'Offline';
+  const permission =
+    online &&
+    (session.approval ||
+      (session.status === 'Running' && session.activity === 'awaiting_permission'));
+  const status = permission ? 'Needs permission' : online ? session.status : 'Offline';
   return (
     <div className={rowShellClass}>
       <button
@@ -216,6 +221,11 @@ export function RemoteRow({
         <Typography variant="smallBody" tone="inherit" className={rowLabelClass}>
           {session.title}
         </Typography>
+        {permission && (
+          <Typography variant="tiny" tone="warn">
+            Permission
+          </Typography>
+        )}
         <StateCell state={state} size={24} />
       </button>
     </div>

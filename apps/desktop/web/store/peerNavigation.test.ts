@@ -1,7 +1,18 @@
-import { describe, expect, it } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import { RemoteDialog } from '../components/nav/RemoteSession';
+import { RemoteRow } from '../components/nav/DeviceProjects';
 import type { NowRun, ShellSession } from '../domain';
 import type { PeerDevice } from './peerDevices';
 import { deviceTree, mixedNow, remoteTerminalTarget } from './peerNavigation';
+
+vi.mock('../services/runtime', () => ({ listen: vi.fn() }));
+
+vi.mock('../components/session/TerminalSurface', () => ({
+  terminalScrollSpacerClass: '',
+  terminalTextInputClass: '',
+}));
 
 function device(id: string, phase: PeerDevice['phase'] = 'online'): PeerDevice {
   return {
@@ -45,6 +56,16 @@ function device(id: string, phase: PeerDevice['phase'] = 'online'): PeerDevice {
         connection: 'epoch',
         targets: [{ topicId: 't', agent: 'Codex CLI', policyRevision: 'rev' }],
         runs: [{ sessionId: 's', terminalId: 'term' }],
+        resumes: [{ sessionId: 'finished', revision: 'previous' }],
+        approvals: [
+          {
+            sessionId: 's',
+            terminalId: 'term',
+            requestId: 'request',
+            toolName: 'Read',
+            displaySummary: 'notes.md',
+          },
+        ],
       },
     },
   };
@@ -79,6 +100,32 @@ describe('cross-device sidebar', () => {
     expect(tree.general[0].canCreate).toBe(false);
     expect(tree.topics.has('missing')).toBe(false);
   });
+  it('binds permission requests to one live run in Now and Projects', () => {
+    const peer = device('Office');
+    const tree = deviceTree(peer);
+    const rows = mixedNow([], 'General', 'Laptop', () => 0, [tree]);
+    expect(rows[0]).toMatchObject({ session: { approval: { requestId: 'request' } } });
+    expect(tree.topics.get('t')?.sessions[0].approval?.toolName).toBe('Read');
+    const control = peer.workspace?.control;
+    if (!control) throw Error('Missing control fixture');
+    control.runs[0].terminalId = 'replacement';
+    expect(deviceTree(peer).topics.get('t')?.sessions[0].approval).toBeUndefined();
+    control.runs = [];
+    expect(deviceTree(peer).topics.get('t')?.sessions[0].approval).toBeUndefined();
+  });
+  it('offers resume only for the advertised inactive session and current revision', () => {
+    const peer = device('Office');
+    const control = peer.workspace?.control;
+    if (!control) throw Error('Missing control fixture');
+    const sessions = () => deviceTree(peer).projects[0].topics[0].sessions;
+    expect(sessions()[1].resume).toEqual({ sessionId: 'finished', revision: 'previous' });
+    control.resumes = [{ sessionId: 's', revision: 'stale' }];
+    expect(sessions().map(s => s.resume)).toEqual([undefined, undefined]);
+    control.resumes = [{ sessionId: 'finished', revision: 'next' }];
+    expect(sessions()[1].resume?.revision).toBe('next');
+    control.runs.push({ sessionId: 'finished', terminalId: 'new' });
+    expect(sessions()[1].resume).toBeUndefined();
+  });
   it('follows only the same live owner and run across connection changes', () => {
     const original = device('Studio');
     const select = (peer: PeerDevice) => {
@@ -107,7 +154,59 @@ describe('cross-device sidebar', () => {
   it('excludes stale activity and controls when a workspace goes offline', () => {
     const tree = deviceTree(device('Studio', 'offline'));
     expect(tree.control).toBeNull();
+    expect(tree.topics.get('t')?.sessions[0].approval).toBeUndefined();
+    expect(tree.topics.get('t')?.sessions[1].resume).toBeUndefined();
     expect(tree.topics.get('t')?.canCreate).toBe(false);
     expect(mixedNow([], 'General', 'Laptop', () => 0, [tree])).toEqual([]);
+  });
+});
+
+describe('remote session controls', () => {
+  function render(peer: PeerDevice, sessionId: string) {
+    const run = vi.fn();
+    const markup = renderToStaticMarkup(
+      createElement(RemoteDialog, {
+        selection: { deviceId: peer.id, topicId: 't', sessionId },
+        tree: deviceTree(peer),
+        peers: {
+          native: true,
+          state: { localName: 'Laptop', devices: [peer] },
+          busy: false,
+          error: '',
+          unavailable: false,
+          run,
+        },
+        close: vi.fn(),
+      }),
+    );
+    expect(run).not.toHaveBeenCalled();
+    return markup;
+  }
+
+  it('shows permission attention and the current card without opening a terminal', () => {
+    const peer = device('Office');
+    const session = deviceTree(peer).projects[0].topics[0].sessions[0];
+    const row = renderToStaticMarkup(
+      createElement(RemoteRow, { session, online: true, onOpen: vi.fn() }),
+    );
+    expect(row).toContain('Needs permission');
+    expect(render(peer, 's')).toMatch(/Read.*notes.md.*Deny.*Approve.*Open terminal/);
+    expect(render(peer, 'finished')).toContain('Resume session');
+    expect(render(peer, 'finished')).not.toMatch(/Approve|notes.md/);
+    peer.operation = { operationId: 'busy', status: 'pending' };
+    expect(render(peer, 's')).toMatch(/disabled="".*Deny.*disabled="".*Approve/);
+    expect(render(peer, 'finished')).toMatch(/disabled="".*Resume session/);
+    peer.phase = 'offline';
+    expect(render(peer, 's')).not.toMatch(/notes.md|Approve|Deny/);
+    expect(render(peer, 'finished')).not.toContain('Resume session');
+  });
+  it('directs detect-only requests to the terminal', () => {
+    const peer = device('Office');
+    const control = peer.workspace?.control;
+    if (!control || !peer.workspace) throw Error('Missing control fixture');
+    control.approvals = [];
+    peer.workspace.sessions[0].activity = 'awaiting_permission';
+    expect(render(peer, 's')).toContain('Respond in the terminal');
+    expect(render(peer, 's')).not.toMatch(/Approve|Deny/);
   });
 });

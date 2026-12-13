@@ -11,15 +11,33 @@ export interface PeerControl {
   connection: string;
   targets: PeerTarget[];
   runs: { sessionId: string; terminalId: string }[];
+  resumes: { sessionId: string; revision: string }[];
+  approvals: {
+    sessionId: string;
+    terminalId: string;
+    requestId: string;
+    toolName: string;
+    displaySummary: string;
+  }[];
 }
 
 export type PeerAction =
   | ({ kind: 'create'; projectId: string; prompt: string } & PeerTarget)
+  | ({ kind: 'resume' } & PeerControl['resumes'][number])
+  | ({ kind: 'decide'; requestId: string; allow: boolean } & PeerControl['runs'][number])
   | ({ kind: 'stop' } & PeerControl['runs'][number]);
 
 export interface PeerOperation {
   operationId: string;
-  status: 'pending' | 'started' | 'startFailed' | 'stopped' | 'stopFailed' | 'rejected' | 'unknown';
+  status:
+    | 'pending'
+    | 'started'
+    | 'startFailed'
+    | 'stopped'
+    | 'stopFailed'
+    | 'answered'
+    | 'rejected'
+    | 'unknown';
   sessionId?: string | null;
   terminalId?: string | null;
   message?: string | null;

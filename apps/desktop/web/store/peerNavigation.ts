@@ -1,7 +1,10 @@
 import { nowRunLabel, type NowRun, type ShellSession } from '../domain';
-import type { PeerDevice, PeerWorkspace } from './peerDevices';
+import type { PeerControl, PeerDevice, PeerWorkspace } from './peerDevices';
 
-export type RemoteSession = PeerWorkspace['sessions'][number];
+export type RemoteSession = PeerWorkspace['sessions'][number] & {
+  approval?: PeerControl['approvals'][number];
+  resume?: PeerControl['resumes'][number];
+};
 export type RemoteTopic = PeerWorkspace['topics'][number] & {
   label: string;
   sessions: RemoteSession[];
@@ -39,8 +42,19 @@ export function deviceTree(device: PeerDevice) {
     topics.set(topic.id, entry);
     (project?.topics ?? general).push(entry);
   }
+  // Permission activity can lag behind a request. Only the offer for the
+  // current run carries authority, never the activity label itself.
+  const runs = new Map(control?.runs.map(run => [run.sessionId, run.terminalId]));
+  const approvals = new Map(control?.approvals.map(a => [a.sessionId, a]));
+  const resumes = new Map(control?.resumes.map(r => [r.sessionId, r]));
   for (const session of workspace?.sessions ?? []) {
-    topics.get(session.topicId)?.sessions.push(session);
+    const running = session.status === 'Running';
+    const approval = approvals.get(session.id);
+    topics.get(session.topicId)?.sessions.push({
+      ...session,
+      approval: running && approval?.terminalId === runs.get(session.id) ? approval : undefined,
+      resume: !running && !runs.has(session.id) ? resumes.get(session.id) : undefined,
+    });
   }
   return { device, projects, general, topics, control };
 }

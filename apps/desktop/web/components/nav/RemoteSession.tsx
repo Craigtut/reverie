@@ -47,6 +47,7 @@ export function RemoteDialog({
   const session = topic?.sessions.find(s => s.id === selection.sessionId);
   const terminal = remoteTerminalTarget(tree, session);
   const runKey = terminal?.runKey;
+  const { approval, resume } = session ?? {};
   // Preserve intent during transport loss only. A new connection must still
   // publish exactly the original live run before a new lease is requested.
   const [intent, setIntent] = useState<{ runKey: string; lostConnection?: string } | null>(null);
@@ -125,6 +126,18 @@ export function RemoteDialog({
                   session.activity &&
                   ` · ${session.activity.replaceAll('_', ' ')}`}
               </Typography>
+              {approval ? (
+                <RemoteApproval
+                  key={JSON.stringify([runKey, control?.connection, approval.requestId])}
+                  approval={approval}
+                  pending={pending}
+                  send={send}
+                />
+              ) : session.status === 'Running' && session.activity === 'awaiting_permission' ? (
+                <Typography variant="caption" tone="warn">
+                  Respond in the terminal.
+                </Typography>
+              ) : null}
               {terminal ? (
                 <RemoteTerminal
                   key={JSON.stringify([terminal.runKey, terminal.target.connection])}
@@ -148,6 +161,26 @@ export function RemoteDialog({
                 >
                   <StopRun run={terminal.run} title={session.title} pending={pending} send={send} />
                 </RemoteTerminal>
+              ) : resume ? (
+                <div>
+                  <button
+                    key={JSON.stringify([control?.connection, resume.sessionId, resume.revision])}
+                    type="button"
+                    className={primaryComposerButtonClass}
+                    disabled={pending}
+                    onClick={() =>
+                      void send({
+                        kind: 'resume',
+                        sessionId: resume.sessionId,
+                        revision: resume.revision,
+                      })
+                    }
+                  >
+                    <Typography variant="caption" tone="inherit">
+                      Resume session
+                    </Typography>
+                  </button>
+                </div>
               ) : (
                 <Typography variant="caption" tone="faint">
                   No live terminal is available for this session.
@@ -182,6 +215,54 @@ export function RemoteDialog({
         )}
       </div>
     </dialog>
+  );
+}
+
+function RemoteApproval({
+  approval,
+  pending,
+  send,
+}: Commands & { approval: PeerControl['approvals'][number] }) {
+  const { sessionId, terminalId, requestId, toolName, displaySummary } = approval;
+  const [submitted, setSubmitted] = useState(false);
+  // A receipt can arrive before the owner withdraws the card. Never offer a
+  // second answer for this request while waiting for the next projection.
+  function decide(allow: boolean) {
+    if (pending || submitted) return;
+    setSubmitted(true);
+    void send({ kind: 'decide', sessionId, terminalId, requestId, allow });
+  }
+  return (
+    <section className={card} aria-label="Permission request">
+      <Typography variant="smallBodyAlt" tone="warn">
+        Permission requested for <bdi>{toolName}</bdi>
+      </Typography>
+      <Typography variant="smallBody" selectable className={summary}>
+        {displaySummary}
+      </Typography>
+      <div className={fields}>
+        <button
+          type="button"
+          className={secondaryComposerButtonClass}
+          disabled={pending || submitted}
+          onClick={() => decide(false)}
+        >
+          <Typography variant="caption" tone="inherit">
+            Deny
+          </Typography>
+        </button>
+        <button
+          type="button"
+          className={primaryComposerButtonClass}
+          disabled={pending || submitted}
+          onClick={() => decide(true)}
+        >
+          <Typography variant="caption" tone="inherit">
+            Approve
+          </Typography>
+        </button>
+      </div>
+    </section>
   );
 }
 
@@ -311,6 +392,7 @@ function StopRun({
 const outcomes = {
   pending: 'Waiting for the remote device…',
   started: 'Remote session started.',
+  answered: 'Permission decision sent.',
   startFailed: 'The remote session failed to start.',
   stopped: 'Remote run stopped.',
   stopFailed: 'Could not stop the remote run.',
@@ -320,7 +402,7 @@ const outcomes = {
 
 function OperationStatus({ operation }: { operation: PeerOperation }) {
   const { status, message } = operation;
-  const success = status === 'started' || status === 'stopped';
+  const success = status === 'started' || status === 'stopped' || status === 'answered';
   return (
     <Typography
       role="status"
@@ -332,6 +414,21 @@ function OperationStatus({ operation }: { operation: PeerOperation }) {
   );
 }
 
+const card = css({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0,1fr)',
+  gap: '8px',
+  padding: '12px',
+  borderRadius: '12px',
+  border: '1px solid var(--line)',
+  background: 'var(--surface-2)',
+});
+const summary = css({
+  whiteSpace: 'pre-wrap',
+  maxHeight: '24vh',
+  overflowY: 'auto',
+  fontFamily: 'monospace',
+});
 const form = css({
   display: 'grid',
   minWidth: 0,
