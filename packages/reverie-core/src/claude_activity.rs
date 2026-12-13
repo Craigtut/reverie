@@ -8,7 +8,7 @@ use serde::Deserialize;
 use std::{
     io::Read,
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
     thread,
     time::{Duration, Instant},
 };
@@ -130,7 +130,11 @@ fn read_command(executable: &Path, args: &[&str]) -> Result<String> {
     // and runtime are bounded, and no session content is logged or retained.
     const MAX_BYTES: u64 = 512 * 1024;
     let mut output = tempfile::tempfile()?;
-    let mut child = Command::new(executable)
+    #[cfg(windows)]
+    let mut command = crate::agents::windows::background_command(executable)?;
+    #[cfg(not(windows))]
+    let mut command = std::process::Command::new(executable);
+    let mut child = command
         .args(args)
         .stdin(Stdio::null())
         .stdout(output.try_clone()?)

@@ -8,7 +8,7 @@
 use std::{
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, ExitStatus, Stdio},
+    process::{ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -199,10 +199,9 @@ fn run_with_timeout(
     timeout: Duration,
 ) -> Result<CommandOutput> {
     #[cfg(windows)]
-    let (executable, entrypoint) = crate::agents::windows::executable(executable)?;
-    let mut command = Command::new(&executable);
-    #[cfg(windows)]
-    command.args(entrypoint);
+    let mut command = crate::agents::windows::background_command(executable)?;
+    #[cfg(not(windows))]
+    let mut command = std::process::Command::new(executable);
     let mut child = command
         .args(args)
         .current_dir(cwd)

@@ -1,9 +1,21 @@
 //! Resolve a Windows agent to an executable plus an optional Node entrypoint.
 //! User prompts and paths are ordinary argv data, never cmd.exe source.
 use std::ffi::OsStr;
+use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
+use std::process::Command;
 
 use anyhow::{Context, Result, bail, ensure};
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+/// Noninteractive CLI calls from the desktop must not allocate a console.
+/// Interactive sessions have their own ConPTY launch path.
+pub(crate) fn background_command(path: &Path) -> Result<Command> {
+    let (program, entrypoint) = executable(path)?;
+    let mut command = Command::new(program);
+    command.creation_flags(CREATE_NO_WINDOW).args(entrypoint);
+    Ok(command)
+}
 
 // ConPTY can publish the full program path before the agent sets an OSC
 // title. Never persist that path or send it to a paired viewer as a label.
