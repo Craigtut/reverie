@@ -7,6 +7,17 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+### Added
+
+- Pair two computers over an existing SSH connection. See active sessions together in Now, browse Projects by device, and start, resume or control eligible sessions on the other computer.
+- Answer pending tool requests from a paired computer. Agents can also ask to exchange messages across devices through the MCP bridge.
+- A Windows development installer supports local terminal sessions and paired devices. Windows automatic updates remain disabled.
+
+### Changed
+
+- Closing the window leaves agents running. Reopen Reverie after a crash or compatible update to reconnect to the same processes. Quit stops local sessions.
+- The tray shows sessions that need recovery and offers a retry. A damaged host record no longer prevents healthy sessions from reopening.
+
 ## [0.8.0] - 2026-12-11
 
 ### Added
