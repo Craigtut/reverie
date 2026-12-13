@@ -2116,6 +2116,7 @@ export function useTerminalSession(params: {
     }
     const event = menuContext.event;
     const probe: InteractionProbe = {
+      link: menuContext.cell ? controller.linkAt(menuContext.cell) : null,
       cell: menuContext.cell,
       frame: composite,
       surface: controller.getSurface(),

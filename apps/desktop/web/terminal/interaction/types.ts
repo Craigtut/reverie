@@ -54,6 +54,7 @@ export interface LinkTarget {
 // A detected link in buffer coordinates: one row, [startCol, endCol). The
 // terminal controller stores these so hover/underline/click can resolve quickly.
 export interface BufferLinkSpan {
+  text?: string;
   row: number;
   startCol: number;
   endCol: number;
@@ -77,6 +78,7 @@ export type InteractionTargetKind = InteractionTarget['kind'];
 
 // The normalized input a resolver inspects to produce targets.
 export interface InteractionProbe {
+  link: BufferLinkSpan | null;
   cell: BufferCell | null;
   frame: TerminalFrame;
   surface: TerminalSurface;

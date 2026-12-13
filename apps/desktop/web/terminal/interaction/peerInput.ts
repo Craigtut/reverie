@@ -4,6 +4,7 @@ import {
   terminalWheelDeltaPixels,
   wheelRowsPerReport,
 } from '../../domain';
+import { openExternalUrl } from '../../services/openApi';
 import type { openPeerTerminal } from '../../services/peerTerminal';
 import { SCROLL_FOLLOW_EPSILON_PX } from '../../terminalScrollback';
 import type { TerminalController } from '../terminalController';
@@ -60,6 +61,9 @@ export function bindPeerInput({
   }
   const pointer = createTerminalInteraction({
     port: controller,
+    onActivateLink: href => {
+      void openExternalUrl(href).catch(() => notice('Couldn’t open the link in your browser.'));
+    },
     sendMouseInput: text => send(text, 'mouse'),
   });
   pointer.attach();

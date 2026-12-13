@@ -134,6 +134,20 @@ afterEach(() => {
 });
 
 describe('createTerminalInteraction mouse tracking', () => {
+  it('opens a link in the viewer without passing the click to the CLI', () => {
+    const { canvas, dispatch } = createCanvasHarness();
+    const { port } = createPort(canvas, { mouseTracking: true });
+    const href = 'https://example.test/login?state=ab-123_X';
+    port.linkAt.mockReturnValue({ row: 2, startCol: 0, endCol: 8, href });
+    const sendMouseInput = vi.fn();
+    const onActivateLink = vi.fn();
+    createTerminalInteraction({ port, sendMouseInput, onActivateLink }).attach();
+    dispatch('pointerdown', pointerEvent());
+    dispatch('pointerup', pointerEvent());
+    expect(onActivateLink).toHaveBeenCalledWith(href);
+    expect(sendMouseInput).not.toHaveBeenCalled();
+  });
+
   it('forwards pointer press, motion, and release to the PTY when mouse tracking is active', () => {
     const { canvas, dispatch } = createCanvasHarness();
     const { port } = createPort(canvas, { mouseTracking: true });

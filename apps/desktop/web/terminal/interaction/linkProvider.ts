@@ -1,11 +1,14 @@
-// Regex-based link detection over a row's reconstructed plain text. This is the
-// v1 link source: OSC 8 explicit hyperlinks (which survive wrapping) need
-// backend support that libghostty-vt does not expose yet. Detection is per-row,
-// so a URL wrapped across two visual lines is a known limitation.
+import type { TerminalRow } from '../../terminalTypes';
+import {
+  terminalRowTextLayout,
+  terminalTextRangeToCellSpan,
+  type TerminalRowTextLayout,
+} from '../cellGeometry';
+import type { BufferLinkSpan } from './types';
 
 export interface DetectedLink {
-  start: number; // inclusive column
-  end: number; // exclusive column
+  start: number; // inclusive text offset
+  end: number; // exclusive text offset
   href: string; // normalized, openable
 }
 
@@ -65,4 +68,75 @@ export function detectLinks(rowText: string): DetectedLink[] {
     match = URL_PATTERN.exec(rowText);
   }
   return links;
+}
+
+// The wire has no soft-wrap flag. Follow a URL path/query only across a
+// filled right edge into a contiguous token at column zero. Never extend a
+// host name by guessing. Include nearby cached rows when scrolling clips a
+// link, but keep work bounded even on long runs of unbroken output.
+const MAX_LINK_ROWS = 128;
+const MAX_LINK_LENGTH = 16384;
+const URL_TAIL = /(?:https?:\/\/|www\.)[^\s<>"'`/?#]+[/?#][^\s<>"'`]*$/i;
+const NEW_URL = /^(?:https?:\/\/|www\.)/i;
+
+export function terminalLinks(
+  rows: ReadonlyMap<number, TerminalRow>,
+  cols: number,
+  start: number,
+  end: number,
+): BufferLinkSpan[] {
+  const spans: BufferLinkSpan[] = [];
+  const layouts = new Map<number, TerminalRowTextLayout>();
+  function layout(id: number) {
+    const row = rows.get(id);
+    if (!row) return;
+    let cached = layouts.get(id);
+    if (!cached) {
+      cached = terminalRowTextLayout(row, cols);
+      layouts.set(id, cached);
+    }
+    return cached;
+  }
+
+  let first = start;
+  while (first > 0 && start - first < MAX_LINK_ROWS) {
+    const current = layout(first)?.text;
+    if (!current || !/^\S/.test(current) || NEW_URL.test(current)) break;
+    const previous = layout(first - 1)?.text;
+    if (!previous || !/\S$/.test(previous)) break;
+    first--;
+    if (/\s/.test(previous) || NEW_URL.test(previous)) break;
+  }
+  for (let id = first; id < end; id++) {
+    const initial = layout(id);
+    if (!initial) continue;
+    const parts = [{ row: id, layout: initial, offset: 0 }];
+    let text = initial.text;
+    while (parts.length < MAX_LINK_ROWS && text.length < MAX_LINK_LENGTH && URL_TAIL.test(text)) {
+      const next = layout(id + 1);
+      if (!next || !/^[^\s<>"'`]/.test(next.text) || NEW_URL.test(next.text)) break;
+      id++;
+      parts.push({ row: id, layout: next, offset: text.length });
+      text += next.text;
+    }
+    for (const link of detectLinks(text)) {
+      if (link.href.length > MAX_LINK_LENGTH) continue;
+      const label = text.slice(link.start, link.end);
+      for (const part of parts) {
+        if (part.row < start || part.row >= end) continue;
+        const from = Math.max(0, link.start - part.offset);
+        const to = Math.min(part.layout.text.length, link.end - part.offset);
+        if (to <= from) continue;
+        const span = terminalTextRangeToCellSpan(part.layout, from, to);
+        spans.push({ row: part.row, ...span, href: link.href, text: label });
+      }
+    }
+  }
+  return spans;
+}
+
+export function frameLinks(rows: TerminalRow[], cols: number) {
+  if (!rows.length) return [];
+  const indexed = new Map(rows.map(row => [row.index, row]));
+  return terminalLinks(indexed, cols, rows[0].index, rows[rows.length - 1].index + 1);
 }

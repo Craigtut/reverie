@@ -1,7 +1,6 @@
 import { registerAction } from './actionRegistry';
 import { registerResolver } from './targetRegistry';
-import { asUrl, detectLinks } from './linkProvider';
-import { terminalRowTextLayout, terminalTextRangeToCellSpan } from '../cellGeometry';
+import { asUrl } from './linkProvider';
 import type { GridTarget, LinkTarget, SelectionTarget } from './types';
 
 // Registers the built-in resolvers + actions. Idempotent: safe to call from the
@@ -35,26 +34,18 @@ export function registerDefaultInteractions(): void {
   });
 
   // A URL under the pointer wins over a selection, so right-clicking a link acts
-  // on the link. Detection is self-contained: scan the pointed row's text.
+  // on the link. Reuse the same full address as hover and click.
   registerResolver({
     id: 'link',
     priority: 30,
     resolve(probe) {
       if (!probe.cell) return [];
-      const row = probe.frame.rows.find(r => r.index === probe.cell?.row);
-      if (!row) return [];
-      const layout = terminalRowTextLayout(row, probe.surface.cols);
-      const hit = detectLinks(layout.text).find(link => {
-        const span = terminalTextRangeToCellSpan(layout, link.start, link.end);
-        return (
-          probe.cell !== null && probe.cell.col >= span.startCol && probe.cell.col < span.endCol
-        );
-      });
+      const hit = probe.link;
       if (!hit) return [];
       const target: LinkTarget = {
         kind: 'link',
         href: hit.href,
-        text: layout.text.slice(hit.start, hit.end),
+        text: hit.text ?? hit.href,
         cell: probe.cell,
       };
       return [target];

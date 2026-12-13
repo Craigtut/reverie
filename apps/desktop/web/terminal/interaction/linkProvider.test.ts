@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { asUrl, detectLinks, isOpenableUrl, normalizeUrl } from './linkProvider';
+import { asUrl, detectLinks, terminalLinks, isOpenableUrl, normalizeUrl } from './linkProvider';
 
 describe('normalizeUrl', () => {
   it('promotes a bare www host to https', () => {
@@ -54,5 +54,36 @@ describe('detectLinks', () => {
 
   it('ignores non-url text', () => {
     expect(detectLinks('just some words')).toEqual([]);
+  });
+});
+
+describe('terminalLinks', () => {
+  function row(index: number, value: string) {
+    return { index, cells: Array.from(value, (text, col) => ({ text, col })) };
+  }
+
+  it('opens the whole wrapped URL from any row, including a clipped viewport', () => {
+    const href =
+      'https://example.test/login?redirect=https%3A%2F%2Fexample.test%2Fcallback&state=ab-123_X';
+    const parts = ('go ' + href + '.').match(/.{1,24}/g) ?? [];
+    const rows = new Map(parts.map((part, i) => [i, row(i, part)]));
+    const spans = terminalLinks(rows, 24, 0, parts.length);
+    expect(spans.map(span => span.href)).toEqual(parts.map(() => href));
+    expect(spans[0]).toMatchObject({ startCol: 3, endCol: 24 });
+    expect(spans.at(-1)?.endCol).toBe((href.length + 3) % 24);
+    expect(terminalLinks(rows, 24, 2, 3)).toEqual([spans[2]]);
+  });
+
+  it('respects blank columns, new addresses, and gaps in the history cache', () => {
+    const full = 'https://example.test/a';
+    const lines = [full, full, ' next', full.slice(0, -1), 'text', full];
+    const rows = new Map(lines.map((line, i) => [i, row(i, line)]));
+    rows.set(7, row(7, 'text'));
+    expect(terminalLinks(rows, full.length, 0, 8).map(span => span.href)).toEqual([
+      full,
+      full,
+      full.slice(0, -1),
+      full,
+    ]);
   });
 });

@@ -49,14 +49,10 @@ import {
   selectionText,
 } from './interaction/selectionModel';
 import { rowSpanInWindow, selectionWindowSpans } from './interaction/overlayPaint';
-import { detectLinks } from './interaction/linkProvider';
+import { frameLinks, terminalLinks } from './interaction/linkProvider';
 import type { BufferCell, BufferLinkSpan, RowSpan, SelectionRange } from './interaction/types';
 import { TERMINAL_THEME, type TerminalThemeColors } from '../themes/terminalTheme';
-import {
-  terminalCellHasVisiblePaint,
-  terminalRowTextLayout,
-  terminalTextRangeToCellSpan,
-} from './cellGeometry';
+import { terminalCellHasVisiblePaint, terminalRowTextLayout } from './cellGeometry';
 
 // The terminal's default background is left transparent at the renderer so the
 // CSS-painted panel behind the canvas shows through for default cells. That CSS
@@ -709,17 +705,8 @@ export function createTerminalController(options: TerminalControllerOptions) {
     startRow: number,
     displayRows: number,
   ) {
-    const next: BufferLinkSpan[] = [];
     const endRow = Math.min(buffer.totalRows, startRow + displayRows);
-    for (let rowId = startRow; rowId < endRow; rowId += 1) {
-      if (!buffer.rowsById.has(rowId)) continue;
-      const layout = terminalRowTextLayout(buffer.rowsById.get(rowId), buffer.cols);
-      for (const link of detectLinks(layout.text)) {
-        const span = terminalTextRangeToCellSpan(layout, link.start, link.end);
-        next.push({ row: rowId, startCol: span.startCol, endCol: span.endCol, href: link.href });
-      }
-    }
-    links = next;
+    links = terminalLinks(buffer.rowsById, buffer.cols, startRow, endRow);
   }
 
   function bufferPaintWindow(
@@ -1456,32 +1443,9 @@ export function createTerminalController(options: TerminalControllerOptions) {
     return liveFollow && selection === null;
   }
 
-  // Rescan the composite frame for URLs so hover/underline/click have up-to-date
-  // spans. Cheap at viewport sizes (a regex per visible row). Called whenever the
-  // composite changes.
+  // Buffered windows compute links during paint, once the absolute row range is known.
   function recomputeLinks() {
-    if (activeBuffer) {
-      links = [];
-      return;
-    }
-    if (!lastComposite) {
-      links = [];
-      return;
-    }
-    const next: BufferLinkSpan[] = [];
-    for (const row of lastComposite.rows) {
-      const layout = terminalRowTextLayout(row, surface.cols);
-      for (const link of detectLinks(layout.text)) {
-        const span = terminalTextRangeToCellSpan(layout, link.start, link.end);
-        next.push({
-          row: row.index,
-          startCol: span.startCol,
-          endCol: span.endCol,
-          href: link.href,
-        });
-      }
-    }
-    links = next;
+    links = activeBuffer || !lastComposite ? [] : frameLinks(lastComposite.rows, surface.cols);
   }
 
   function linkAt(cell: BufferCell): BufferLinkSpan | null {

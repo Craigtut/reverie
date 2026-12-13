@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { frameLinks } from './linkProvider';
 import { buildMenuItems } from './actionRegistry';
 import { resolveTopTarget } from './targetRegistry';
 import { registerDefaultInteractions } from './defaultActions';
@@ -43,7 +44,14 @@ function fakeCtx(overrides: Partial<ActionContext> = {}): ActionContext {
 }
 
 function probe(overrides: Partial<InteractionProbe>): InteractionProbe {
+  const cell = overrides.cell;
+  const link =
+    cell &&
+    frameLinks((overrides.frame ?? frame).rows, surface.cols).find(
+      l => l.row === cell.row && cell.col >= l.startCol && cell.col < l.endCol,
+    );
   return {
+    link: link ?? null,
     cell: null,
     frame,
     surface,

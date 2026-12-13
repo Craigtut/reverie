@@ -276,13 +276,13 @@ export function createTerminalInteraction(options: TerminalInteractionOptions) {
   }
 
   function onPointerDown(event: PointerEvent) {
-    if (beginMouseTracking(event)) return;
+    // A visible link is a viewer action, even when the CLI reports mouse events.
+    const cell = event.button === 0 ? cellAtEvent(event) : null;
+    const link = cell && onActivateLink ? port.linkAt(cell) : null;
+    if (!link && beginMouseTracking(event)) return;
     if (event.button !== 0) return; // primary button only; right-click -> contextmenu
     port.focusCanvas();
-    if (!localSelectionAllowed(event)) return;
-
-    const cell = cellAtEvent(event);
-    if (!cell) return;
+    if (!cell || (!link && !localSelectionAllowed(event))) return;
 
     // Use a monotonic clock, not event.timeStamp: synthetic/replayed pointer
     // events (and some WebView event sources) carry a timeStamp whose origin is
@@ -319,7 +319,7 @@ export function createTerminalInteraction(options: TerminalInteractionOptions) {
     } else {
       anchorRange = null;
       // Remember a link under the press: a click that never drags opens it.
-      downLink = port.linkAt(cell);
+      downLink = link;
       // Fresh char drag: clear any prior selection without yanking the viewport.
       port.setSelection(null);
     }
@@ -364,8 +364,10 @@ export function createTerminalInteraction(options: TerminalInteractionOptions) {
       activePointerId = null;
     }
     // A plain click that never moved either opens a link under it or deselects.
-    if (mode === 'char' && !moved) {
-      if (downLink && onActivateLink) onActivateLink(downLink.href);
+    if (mode === 'char' && !moved && event.type !== 'pointercancel') {
+      const cell = cellAtEvent(event);
+      if (downLink && cell && port.linkAt(cell)?.href === downLink.href)
+        onActivateLink?.(downLink.href);
       else port.setSelection(null);
     }
     downLink = null;
