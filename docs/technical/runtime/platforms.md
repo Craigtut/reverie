@@ -16,7 +16,7 @@ These checks covered the CLIs directly. Repeat through Reverie with installed he
 
 ## Native Windows development build
 
-The x64 [Windows configuration](../../../apps/desktop/src-tauri/tauri.windows.conf.json) builds one NSIS installer with the desktop, `ghostty-vt.dll`, three agent helpers and the SSH relay. Signed updater artifacts and in-app update checks stay off on Windows.
+The x64 [Windows configuration](../../../apps/desktop/src-tauri/tauri.windows.conf.json) builds one NSIS installer with the desktop, `ghostty-vt.dll`, three agent helpers and the SSH relay. The release workflow adds the Tauri signature after packaging. Installed production builds use the shared update feed.
 
 The native trial used Windows x64 and Zig 0.15.2. Both Ghostty crates are pinned to 0.2.0. The runner built the web assets and debug helpers before running the Tauri debug build with the NSIS target and prebuild disabled. Unsigned test packages used a separate product name, dev identifier, installation directory, WebView2 profile and scratch home. The trial version numbers below came from Tauri config overlays. They are not published releases.
 
@@ -50,7 +50,7 @@ Use a disposable workspace and an interactive Windows login for the next trial. 
 1. On a clean machine, start a terminal in a folder without Git from the installed UI. Use the tray menu to reopen, terminate only the desktop process and recover the same child. Verify explicit Quit stops the whole local tree. Include long paths, Unicode and nested jobs imposed by launchers.
 2. Verify each installed agent with its own CLI settings, hook commands, permission requests, native history and resume. Exercise failed helper lookup and an agent that is absent. Test real WebView2 input, rendering, scrollback and focus.
 3. Test pipe rejection across OS accounts, then the separate opt-in peer endpoint under an SSH login. SSH must never relay private host control or agent bridge traffic.
-4. Verify a manual upgrade with the unsigned installer, helper invocation after replacement, multiple surviving generations, rollback and relaunch from the installed UI. The lock checks are a preflight. They cannot prevent a new helper starting mid-copy or undo partial writes after an installer failure.
+4. Verify an in-app upgrade with the release installer, helper invocation after replacement, multiple surviving generations, rollback and relaunch from the installed UI. The lock checks are a preflight. They cannot prevent a new helper starting mid-copy or undo partial writes after an installer failure.
 
 ## Platform implementation map
 

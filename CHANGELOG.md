@@ -13,7 +13,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Find paired sessions in search and Earlier. Rename them, mark them for follow-up or choose Done for now. Closing a running tab asks before stopping and archiving that session on its computer.
 - Start a session in the other computer's General topic. Compatible Cortex installations support interactive launches.
 - Answer pending tool requests from a paired computer. Agents can also ask to exchange messages across devices through the MCP bridge.
-- A Windows development installer supports local terminal sessions and paired devices. Windows automatic updates remain disabled.
+- Windows supports local terminal sessions, paired devices and automatic updates. Choose Relaunch to update to keep compatible sessions running.
 
 ### Changed
 

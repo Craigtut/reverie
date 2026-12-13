@@ -21,7 +21,9 @@ const hasUpdaterPrivateKey = Boolean(process.env.TAURI_SIGNING_PRIVATE_KEY?.trim
 const windows = process.platform === 'win32';
 
 if (windows && requireUpdaterSignature) {
-  console.error('Windows updates use the full installer. Updater packages are disabled.');
+  console.error(
+    'Use npm run bundle on Windows. The release workflow signs the installer after packaging.',
+  );
   process.exit(1);
 }
 
@@ -42,7 +44,7 @@ const args = [
 if (windows) {
   // tauri.windows.conf.json disables updater artifacts. Keep the normal
   // installer independent of any Mac signing environment.
-  console.log('[bundle] Building an unsigned Windows installer for manual installation.');
+  console.log('[bundle] Building the Windows installer without Authenticode.');
   args.push('--bundles', 'nsis', '--no-sign');
 } else if (!hasUpdaterPrivateKey) {
   console.warn(

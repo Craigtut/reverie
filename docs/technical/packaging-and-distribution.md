@@ -216,7 +216,7 @@ static-link option, then revisit.
 
 ## Windows
 
-The [Windows installer](runtime/windows-release.md) is an unsigned x64 NSIS package. Build it on Windows with `npm run bundle` or select the installer option in the manual workflow. Use the full installer for upgrades. The version tag workflow and automatic update feed remain Mac-only.
+The [Windows installer](runtime/windows-release.md) is an x64 NSIS package without Authenticode. Build it on Windows with `npm run bundle` or select the installer option in the manual workflow. The release workflow signs that same installer with the Tauri update key and adds it to the shared feed. An installed copy with the updater enabled can check, download and apply a release just like the Mac app. Older Windows builds with the updater disabled require one manual upgrade.
 
 ## On-device speech (Swift build, runtime model, microphone)
 
@@ -335,20 +335,8 @@ Releases are cut by pushing a version tag, which triggers
    git push origin vX.Y.Z
    ```
 
-5. The release workflow first verifies that the Apple signing/notarization
-   secrets and the Tauri updater signing secrets are present. It then builds the
-   macOS (Apple Silicon, `aarch64-apple-darwin`) app, signs/notarizes it, uploads
-   the signed updater artifact and `latest.json`, and creates a draft GitHub
-   Release with the artifacts. The release body is filled from CHANGELOG.md
-   automatically: a workflow step runs
-   `scripts/changelog-extract.mjs <tag>` to pull the matching `## [X.Y.Z]`
-   section and passes it to `tauri-action`'s `releaseBody`, so the changelog is
-   the single source of truth and nothing is hand-copied. A tag with no matching
-   changelog section fails the release early (before the long build), which is
-   the forcing function to keep step 2 honest. Review the
-   draft, then publish: because the updater endpoint resolves `latest`,
-   **publishing the release is what makes the update live to installed apps**, so
-   nothing auto-updates until you do.
+5. The [release workflow](../../.github/workflows/release.yml) builds the Mac app and Windows installer in parallel. The Mac job signs and notarizes the app and DMG and produces the signed updater archive. The Windows job builds the installer without signing secrets. The draft job signs the Windows update, assembles the shared manifest and uploads the packages before the manifest. It uses the matching changelog section for both the release body and updater notes.
+6. Review the draft and both platform entries before publishing. The updater resolves the latest published release. A draft stays invisible to installed clients.
 
 The macOS target is Apple Silicon only. A universal or Intel build would be a
 later addition and would require building the Ghostty native library for both
@@ -360,25 +348,10 @@ The Rust desktop owns the Tauri v2 updater and the decision to preserve or stop 
 
 ### How it works
 
-- **Two independent signatures.** Every release carries the Apple notarization
-  (Gatekeeper trust, the six `APPLE_*` secrets) *and* a Tauri minisign signature
-  (update-channel trust). The minisign keypair is generated once with
-  `tauri signer generate` and is **separate from, and unrelated to, the Apple
-  code-signing identity**. The public half is compiled into the app
-  (`tauri.conf.json` → `plugins.updater.pubkey`); the private half signs the
-  updater artifact in CI.
-- **Artifacts.** `bundle.createUpdaterArtifacts: true` makes the bundler emit a
-  `Reverie.app.tar.gz` plus a `.sig` alongside the `.app`/`.dmg`. The updater
-  downloads the *tarball*, not the DMG. The `.app` inside it is already notarized
-  and stapled, so Gatekeeper is satisfied on relaunch. Because a public updater
-  key is compiled into `tauri.conf.json`, generating updater artifacts requires
-  `TAURI_SIGNING_PRIVATE_KEY`; local `npm run bundle` disables updater artifact
-  generation when that key is absent, while release CI requires it.
-- **Manifest.** `tauri-action` generates `latest.json` (the version + tarball URL
-  + signature) and uploads it to the GitHub Release. The app checks
-  `plugins.updater.endpoints[0]`, which points at
-  `releases/latest/download/latest.json`. Because it resolves `latest`, only a
-  **published** (non-draft) release becomes live to installed apps.
+- The Tauri minisign public key in `tauri.conf.json` verifies updates on both platforms. CI holds the corresponding private key. Apple code signing and notarization apply separately to the Mac app.
+- On macOS the updater downloads the signed `.app.tar.gz`. New installations use the DMG. Local packaging without the updater key disables generation of update artifacts.
+- On Windows the same installer serves new installations and updates. The Windows runner leaves `createUpdaterArtifacts` off. The draft job names the installer `Reverie_<version>_x64_host<protocol>-setup.exe` before signing it with `tauri signer sign --app-version`. This binds the platform and host protocol to the signed file name. The updater verifies the package and the signed version before reading that name. A changed protocol defers a live upgrade until Quit.
+- [release-feed.mjs](../../scripts/release-feed.mjs) produces one `latest.json` containing both download URLs and signatures. The app uses `plugins.updater.endpoints[0]`, which points to `releases/latest/download/latest.json`.
 - **Channel gating.** Updates run on the production channel only. The dev channel
   (`com.muselab.reverie.dev`) is a bare `cargo run` binary with no installable
   bundle; the frontend reads `updater_status` (which returns `enabled: false`
