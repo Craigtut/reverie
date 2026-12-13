@@ -10,7 +10,7 @@
 //   node scripts/reset-dev-data.mjs          # delete after confirming the path
 //   node scripts/reset-dev-data.mjs --yes    # skip the prompt (for scripts/CI)
 
-import { rmSync, existsSync, statSync } from 'node:fs';
+import { rmSync, existsSync, statSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
@@ -48,5 +48,17 @@ if (!(await confirm())) {
   process.exit(0);
 }
 
+// A live host needs its record to reconnect after a dev restart. An
+// unreadable record also fails closed. A clean exit receipt is safe to reset.
+const registry = join(target, 'session-hosts');
+if (existsSync(registry)) {
+  for (const name of readdirSync(registry).filter(name => name.endsWith('.json'))) {
+    const record = JSON.parse(readFileSync(join(registry, name), 'utf8'));
+    if (typeof record.run?.exit !== 'boolean') {
+      console.error('Open Reverie Dev and quit it fully before resetting running sessions.');
+      process.exit(1);
+    }
+  }
+}
 rmSync(target, { recursive: true, force: true });
 console.log(`reset-dev-data: removed ${target}`);

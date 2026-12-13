@@ -20,7 +20,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -45,9 +45,15 @@ function hostTriple() {
 
 const profile = flag('profile', 'debug'); // debug | release
 const host = hostTriple();
-const triple = flag('triple', host);
+const triple = flag('triple', process.env.TAURI_ENV_TARGET_TRIPLE || host);
+const suffix = triple.includes('windows') ? '.exe' : '';
 
-const BINS = ['reverie-bridge', 'reverie-bridge-preturn-hook', 'reverie-codex-hook'];
+const BINS = [
+  'reverie-bridge',
+  'reverie-bridge-preturn-hook',
+  'reverie-codex-hook',
+  'reverie-peer',
+];
 
 // Build the helper crate (produces all its bins). When a non-host triple is
 // requested, build for it so the artifact's arch matches the externalBin label.
@@ -59,12 +65,14 @@ if (crossTriple) buildArgs.push('--target', crossTriple);
 console.log(`[stage-bridge] cargo ${buildArgs.join(' ')}`);
 execFileSync('cargo', buildArgs, { cwd: root, stdio: 'inherit' });
 
-const builtDir = crossTriple
-  ? join(root, 'target', crossTriple, profile)
-  : join(root, 'target', profile);
-
+const target = process.env.CARGO_TARGET_DIR && resolve(root, process.env.CARGO_TARGET_DIR);
+const builtDir = join(target || join(root, 'target'), crossTriple || '', profile);
 const binariesDir = join(root, 'apps/desktop/src-tauri/binaries');
-const nextToExeDir = join(root, 'apps/desktop/src-tauri/target', profile);
+const nextToExeDir = join(
+  target || join(root, 'apps/desktop/src-tauri/target'),
+  crossTriple || '',
+  profile,
+);
 mkdirSync(binariesDir, { recursive: true });
 mkdirSync(nextToExeDir, { recursive: true });
 
@@ -78,17 +86,17 @@ if (profile === 'release') {
 }
 
 for (const name of BINS) {
-  const src = join(builtDir, name);
+  const src = join(builtDir, name + suffix);
   if (!existsSync(src)) {
     throw new Error(`[stage-bridge] expected built binary missing: ${src}`);
   }
   // 1. externalBin staging (target-triple suffix) for the Tauri bundle.
-  const bundleDest = join(binariesDir, `${name}-${triple}`);
+  const bundleDest = join(binariesDir, `${name}-${triple}${suffix}`);
   copyFileSync(src, bundleDest);
   chmodSync(bundleDest, 0o755);
   // 2. next to the dev/run desktop exe.
-  const devDest = join(nextToExeDir, name);
-  copyFileSync(src, devDest);
+  const devDest = join(nextToExeDir, name + suffix);
+  if (src !== devDest) copyFileSync(src, devDest);
   chmodSync(devDest, 0o755);
   console.log(`[stage-bridge] staged ${name} (${triple}, ${profile})`);
 }

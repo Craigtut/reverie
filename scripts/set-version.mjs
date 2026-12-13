@@ -25,6 +25,7 @@ const TARGETS = [
   { path: 'apps/desktop/src-tauri/tauri.conf.json', kind: 'json' },
   { path: 'apps/desktop/src-tauri/Cargo.toml', kind: 'cargo' },
   { path: 'packages/reverie-core/Cargo.toml', kind: 'cargo' },
+  { path: 'packages/reverie-peer/Cargo.toml', kind: 'cargo' },
   { path: 'packages/reverie-persistence/Cargo.toml', kind: 'cargo' },
   { path: 'packages/reverie-speech/Cargo.toml', kind: 'cargo' },
   { path: 'apps/reverie-bridge/Cargo.toml', kind: 'cargo' },

@@ -26,11 +26,16 @@ if (requireUpdaterSignature && !hasUpdaterPrivateKey) {
   process.exit(1);
 }
 
-const args = [runWithZig, 'npx', 'tauri', 'build'];
+const args = [
+  runWithZig,
+  process.execPath,
+  join(root, 'node_modules/@tauri-apps/cli/tauri.js'),
+  'build',
+];
 
 if (!hasUpdaterPrivateKey) {
   console.warn(
-    '[bundle] TAURI_SIGNING_PRIVATE_KEY is not set. Building app and DMG only; updater artifacts are disabled for this local bundle.',
+    '[bundle] TAURI_SIGNING_PRIVATE_KEY is not set. Building a local package; updater artifacts are disabled for this local bundle.',
   );
   args.push('--config', JSON.stringify({ bundle: { createUpdaterArtifacts: false } }));
 }

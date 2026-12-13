@@ -19,10 +19,6 @@
 // This replaces a hardcoded `/opt/homebrew/opt/zig@0.15/bin` PATH prefix that
 // was duplicated across the npm scripts and assumed one machine's layout.
 //
-// macOS Apple Silicon is Reverie's only build *target*, but the build *host*
-// can be any Mac, which is exactly why the Homebrew prefix must be discovered
-// rather than hardcoded.
-
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
@@ -50,7 +46,7 @@ function brewKegBin() {
 // Returns the bin dir to prepend to PATH, or '' if a suitable zig is already on
 // PATH (no change needed), or null if no 0.15.x toolchain can be found.
 function resolveZigBin() {
-  const keg = brewKegBin();
+  const keg = process.platform === 'darwin' && brewKegBin();
   if (keg && zigVersion(join(keg, 'zig'))?.startsWith(REQUIRED_SERIES)) {
     return keg;
   }
