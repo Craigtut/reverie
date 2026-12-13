@@ -27,7 +27,7 @@ impl LaunchGrant {
                 .workspace
                 .disabled_agent_kinds
                 .contains(&s.agent_kind)
-            || !self.can_control(snapshot, s.id)
+            || !self.can_control_session(snapshot, s)
         {
             return None;
         }

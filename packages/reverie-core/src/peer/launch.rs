@@ -197,13 +197,18 @@ impl LaunchGrant {
     }
 
     pub fn can_control(&self, snapshot: &WorkspaceSnapshot, session_id: Uuid) -> bool {
-        let Some(session) = snapshot
+        snapshot
             .sessions
             .iter()
-            .find(|s| s.id == session_id && !s.archived)
-        else {
-            return false;
-        };
+            .find(|s| s.id == session_id)
+            .is_some_and(|session| self.can_control_session(snapshot, session))
+    }
+
+    pub(super) fn can_control_session(
+        &self,
+        snapshot: &WorkspaceSnapshot,
+        session: &Session,
+    ) -> bool {
         let Some(topic) = snapshot.focuses.iter().find(|t| t.id == session.focus_id) else {
             return false;
         };
