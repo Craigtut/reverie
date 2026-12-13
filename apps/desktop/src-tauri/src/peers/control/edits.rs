@@ -34,6 +34,14 @@ impl<H: RunHost> OwnerControl<H> {
             status: PeerStatus::Edited,
         };
         match change {
+            SessionEdit::SetLaunchPolicy { policy } => {
+                ensure!(
+                    self.host.ready_to_resume(id)
+                        && session.status != reverie_core::SessionStatus::Running,
+                    "Stop the agent before changing launch settings"
+                );
+                session.launch_policy_override = (policy != Default::default()).then_some(policy);
+            }
             SessionEdit::Rename { title } => {
                 ensure!(
                     title.chars().count() <= 160 && !title.chars().any(char::is_control),

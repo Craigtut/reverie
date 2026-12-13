@@ -3,7 +3,7 @@
 use crate::{
     AgentAdapter, Session, WorkspaceService, WorkspaceSnapshot,
     agents::{built_in_adapters, require_detected},
-    domain::{Focus, LaunchPolicy, PermissionMode, SandboxMode},
+    domain::{Focus, LaunchPolicy},
     workspace_service::AgentLaunch,
 };
 use anyhow::{Context, Result, ensure};
@@ -49,7 +49,7 @@ impl LaunchGrant {
         Ok(Uuid::from_slice(&self.fingerprint(&fields)[..16])?.to_string())
     }
 
-    fn folder(snapshot: &WorkspaceSnapshot, id: Uuid) -> Option<&Path> {
+    pub(super) fn folder(snapshot: &WorkspaceSnapshot, id: Uuid) -> Option<&Path> {
         snapshot
             .projects
             .iter()
@@ -65,9 +65,7 @@ impl LaunchGrant {
             .default_launch_policy
             .unwrap_or_default()
             .inherit(snapshot.workspace.default_launch_policy);
-        (policy.permission != Some(PermissionMode::Bypass)
-            && policy.sandbox != Some(SandboxMode::Off))
-        .then_some(policy)
+        Some(policy)
     }
 
     fn executable(snapshot: &WorkspaceSnapshot, adapter: &dyn AgentAdapter) -> Option<PathBuf> {
@@ -156,6 +154,7 @@ impl LaunchGrant {
             topic_id,
             agent,
             policy_revision,
+            launch_policy_override,
             prompt,
         } = action
         else {
@@ -198,7 +197,7 @@ impl LaunchGrant {
             agent.clone(),
             adapter.kind(),
             cwd,
-            None,
+            *launch_policy_override,
         );
         // Keep even a flag or subcommand name in the positional prompt.
         // Hook arguments are appended later, so an option terminator here
@@ -221,28 +220,7 @@ impl LaunchGrant {
         snapshot
             .sessions
             .iter()
-            .find(|s| s.id == session_id)
-            .is_some_and(|session| self.can_control_session(snapshot, session))
-    }
-
-    pub(super) fn can_control_session(
-        &self,
-        snapshot: &WorkspaceSnapshot,
-        session: &Session,
-    ) -> bool {
-        let Some(topic) = snapshot.focuses.iter().find(|t| t.id == session.focus_id) else {
-            return false;
-        };
-        let Some(policy) = self.policy(snapshot, topic) else {
-            return false;
-        };
-        let effective = session
-            .launch_policy_override
-            .unwrap_or_default()
-            .inherit(policy);
-        effective.permission != Some(PermissionMode::Bypass)
-            && effective.sandbox != Some(SandboxMode::Off)
-            && snapshot.can_run(session)
+            .any(|s| s.id == session_id && snapshot.can_run(s))
     }
 }
 
@@ -252,6 +230,7 @@ mod tests {
     use crate::{
         Project, Workspace,
         agents::{CodexCliAdapter, CortexAdapter},
+        domain::{PermissionMode, SandboxMode},
     };
 
     #[test]
@@ -271,6 +250,7 @@ mod tests {
                 .unwrap();
             assert!(folder.is_none());
             Action::Create {
+                launch_policy_override: None,
                 project_id: None,
                 topic_id: target.topic_id,
                 agent: target.agent,
@@ -346,14 +326,49 @@ mod tests {
         };
         let first = revision(&snapshot).unwrap();
         snapshot.workspace.default_launch_policy.permission = Some(PermissionMode::Bypass);
-        assert!(revision(&snapshot).is_none());
+        let elevated = revision(&snapshot).unwrap();
+        assert_ne!(first, elevated);
+        let make = |launch_policy_override| Action::Create {
+            project_id: Some(project_id),
+            topic_id: snapshot.focuses[0].id,
+            agent: CodexCliAdapter.display_name().into(),
+            policy_revision: elevated.clone(),
+            prompt: String::new(),
+            launch_policy_override,
+        };
+        let prepare = |policy| {
+            grant
+                .prepare_with(
+                    &snapshot,
+                    &make(policy),
+                    || panic!("not General"),
+                    |_, _| Some(PathBuf::from("codex")),
+                )
+                .unwrap()
+        };
+        let (session, launch) = prepare(None);
+        assert!(
+            launch
+                .spec
+                .command
+                .args
+                .iter()
+                .any(|a| a.contains("bypass"))
+        );
+        let (_, launch) = prepare(Some(LaunchPolicy {
+            permission: Some(PermissionMode::Ask),
+            sandbox: None,
+        }));
+        assert!(launch.spec.command.args.iter().any(|a| a == "on-request"));
+        snapshot.sessions.push(session);
+        assert!(grant.can_control(&snapshot, snapshot.sessions[0].id));
         snapshot.focuses[0].default_launch_policy = Some(LaunchPolicy {
             permission: Some(PermissionMode::Ask),
             sandbox: None,
         });
         assert_ne!(revision(&snapshot).unwrap(), first);
         snapshot.workspace.default_launch_policy.sandbox = Some(SandboxMode::Off);
-        assert!(revision(&snapshot).is_none());
+        assert!(revision(&snapshot).is_some());
         snapshot.workspace.default_launch_policy.sandbox = Some(SandboxMode::On);
         snapshot.projects[0].archived = true;
         assert!(revision(&snapshot).is_none());

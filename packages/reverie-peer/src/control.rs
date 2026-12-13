@@ -12,6 +12,17 @@ pub struct Control {
     pub runs: Vec<Run>,
     pub resumes: Vec<Resume>,
     pub approvals: Vec<Approval>,
+    pub unavailable: Vec<Unavailable>,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Unavailable {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub topic_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<Uuid>,
+    pub reason: String,
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -73,6 +84,8 @@ pub enum Action {
         topic_id: Uuid,
         agent: String,
         policy_revision: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        launch_policy_override: Option<crate::LaunchPolicy>,
         prompt: String,
     },
     Resume {
@@ -141,6 +154,7 @@ pub enum SessionEdit {
     Rename { title: String },
     FollowUp { marked: bool },
     SetAside,
+    SetLaunchPolicy { policy: crate::LaunchPolicy },
     Archive { terminal_id: Option<Uuid> },
 }
 

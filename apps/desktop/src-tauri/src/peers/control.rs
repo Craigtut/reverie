@@ -247,6 +247,7 @@ impl<H: RunHost> Controller for OwnerControl<H> {
             targets: vec![],
             runs: vec![],
             resumes: vec![],
+            unavailable: vec![],
             approvals: vec![],
         };
         if self.host.available() {
@@ -263,6 +264,7 @@ impl<H: RunHost> Controller for OwnerControl<H> {
                 .into_iter()
                 .filter(|run| self.grant.can_control(snapshot, run.session_id))
                 .collect();
+            self.grant.explain_unavailable(snapshot, &mut control);
             control.approvals = control
                 .runs
                 .iter()

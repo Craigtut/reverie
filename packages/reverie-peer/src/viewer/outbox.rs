@@ -234,6 +234,7 @@ mod tests {
         let control = Control {
             connection,
             resumes: vec![],
+            unavailable: vec![],
             approvals: vec![],
             runs: vec![Run {
                 session_id: Uuid::new_v4(),
@@ -251,6 +252,7 @@ mod tests {
             control: Some(control),
             projects: vec![],
             topics: vec![crate::Topic {
+                launch_policy: Default::default(),
                 id: topic_id,
                 project_id: Some(project_id),
                 title: "Topic".into(),
@@ -262,6 +264,7 @@ mod tests {
             connection,
             operation_id: Uuid::new_v4(),
             action: Action::Create {
+                launch_policy_override: None,
                 project_id: Some(project_id),
                 topic_id,
                 agent: "agent".into(),

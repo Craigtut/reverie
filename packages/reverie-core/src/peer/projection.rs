@@ -26,6 +26,10 @@ pub(super) fn project(machine_id: Uuid, snapshot: &WorkspaceSnapshot) -> Workspa
         .iter()
         .filter(|f| !f.archived && f.project_id.is_none_or(|id| project_ids.contains(&id)))
         .map(|f| Topic {
+            launch_policy: f
+                .default_launch_policy
+                .unwrap_or_default()
+                .inherit(snapshot.workspace.default_launch_policy),
             id: f.id,
             project_id: f.project_id,
             title: label(&f.title),
@@ -38,6 +42,7 @@ pub(super) fn project(machine_id: Uuid, snapshot: &WorkspaceSnapshot) -> Workspa
         .iter()
         .filter(|s| !s.archived && topic_ids.contains(&s.focus_id))
         .map(|s| Session {
+            launch_policy_override: s.launch_policy_override,
             id: s.id,
             activity: s.latest_activity.as_ref().and_then(|a| {
                 serde_json::to_value(a.status)

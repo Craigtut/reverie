@@ -12,34 +12,45 @@ use std::path::Path;
 use uuid::Uuid;
 
 impl LaunchGrant {
+    fn unavailable_session(snapshot: &WorkspaceSnapshot, s: &Session) -> Option<&'static str> {
+        if snapshot
+            .workspace
+            .disabled_agent_kinds
+            .contains(&s.agent_kind)
+        {
+            return Some("Enable this agent on the other computer.");
+        }
+        if s.status == SessionStatus::NotStarted && !crate::agents::session_should_resume(s) {
+            return None;
+        }
+        let valid = s
+            .native_session_ref
+            .as_ref()
+            .filter(|native| native.kind == s.agent_kind)
+            .and_then(|native| native.session_id.as_deref())
+            .is_some_and(|id| {
+                !id.is_empty()
+                    && id.len() <= 256
+                    && !id.starts_with('-')
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+            });
+        (!valid).then_some("The saved conversation ID is missing or invalid. Check this session on the other computer.")
+    }
+
     fn resume_offer(
         &self,
         snapshot: &WorkspaceSnapshot,
         s: &Session,
         exe: &Path,
     ) -> Option<Resume> {
-        if !matches!(
-            s.status,
-            SessionStatus::Exited | SessionStatus::Restorable | SessionStatus::RestoreFailed
-        ) || !s.cwd.is_absolute()
+        if s.status == SessionStatus::Running
+            || !snapshot.can_run(s)
             || !exe.is_absolute()
-            || snapshot
-                .workspace
-                .disabled_agent_kinds
-                .contains(&s.agent_kind)
-            || !self.can_control_session(snapshot, s)
-        {
-            return None;
-        }
-        let native = s.native_session_ref.as_ref()?;
-        let id = native.session_id.as_deref()?;
-        if native.kind != s.agent_kind
-            || id.is_empty()
-            || id.len() > 256
-            || id.starts_with('-')
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+            || !s.cwd.is_absolute()
+            || !s.cwd.is_dir()
+            || Self::unavailable_session(snapshot, s).is_some()
         {
             return None;
         }
@@ -47,7 +58,8 @@ impl LaunchGrant {
         let fields = serde_json::to_vec(&(
             "resume",
             s.id,
-            native,
+            &s.native_session_ref,
+            s.launch_mode,
             s.status,
             s.focus_id,
             topic.project_id,
@@ -85,6 +97,75 @@ impl LaunchGrant {
         offers
     }
 
+    // Give the viewer an actionable reason without exposing the owner's
+    // filesystem, CLI arguments or native conversation identifiers.
+    pub fn explain_unavailable(
+        &self,
+        snapshot: &WorkspaceSnapshot,
+        control: &mut reverie_peer::Control,
+    ) {
+        use reverie_peer::Unavailable;
+        use std::collections::HashSet;
+        let adapters = built_in_adapters();
+        let topics: HashSet<_> = control.targets.iter().map(|t| t.topic_id).collect();
+        let available: HashSet<_> = control
+            .runs
+            .iter()
+            .map(|r| r.session_id)
+            .chain(control.resumes.iter().map(|r| r.session_id))
+            .collect();
+        for t in &snapshot.focuses {
+            if t.archived || topics.contains(&t.id) {
+                continue;
+            }
+            if t.project_id
+                .is_some_and(|id| !snapshot.projects.iter().any(|p| p.id == id && !p.archived))
+            {
+                continue;
+            }
+            let reason = if t
+                .project_id
+                .is_some_and(|id| Self::folder(snapshot, id).is_none())
+            {
+                "The project folder is missing on the other computer."
+            } else {
+                "Install or enable an agent on the other computer."
+            };
+            control.unavailable.push(Unavailable {
+                topic_id: Some(t.id),
+                session_id: None,
+                reason: reason.into(),
+            });
+        }
+        for s in &snapshot.sessions {
+            if available.contains(&s.id) || !snapshot.can_run(s) {
+                continue;
+            }
+            if s.status == SessionStatus::Running {
+                continue;
+            }
+            let reason = if !s.cwd.is_absolute() || !s.cwd.is_dir() {
+                "The session folder is missing on the other computer."
+            } else if let Some(issue) = Self::unavailable_session(snapshot, s) {
+                issue
+            } else if !control.targets.iter().any(|t| {
+                t.topic_id == s.focus_id
+                    && adapters
+                        .iter()
+                        .any(|a| a.kind() == s.agent_kind && a.display_name() == t.agent)
+            }) {
+                "Check that this agent is installed and the project folder is available on the other computer."
+            } else {
+                "The other computer is still resolving this session. Try again shortly."
+            };
+            control.unavailable.push(Unavailable {
+                topic_id: None,
+                session_id: Some(s.id),
+                reason: reason.into(),
+            });
+        }
+    }
+
     pub fn prepare_resume(
         &self,
         snapshot: &WorkspaceSnapshot,
@@ -120,7 +201,7 @@ mod tests {
         domain::{LaunchPolicy, PermissionMode},
     };
     #[test]
-    fn resume_is_specific_to_the_native_conversation_and_safe_owner_policy() {
+    fn resume_is_specific_to_the_native_conversation_and_owner_policy() {
         let root = tempfile::tempdir().unwrap();
         let project = Project::new("Project", root.path().into());
         let topic = Focus::for_project(project.id, "Work", 0);
@@ -149,6 +230,12 @@ mod tests {
             permission: Some(PermissionMode::Bypass),
             sandbox: None,
         });
+        assert!(offer(&snapshot).is_some());
+        snapshot.sessions[0].native_session_ref = None;
+        assert!(offer(&snapshot).is_none());
+        snapshot.sessions[0].status = SessionStatus::NotStarted;
+        assert!(offer(&snapshot).is_some());
+        snapshot.sessions[0].launch_mode = crate::domain::LaunchMode::Resume;
         assert!(offer(&snapshot).is_none());
     }
 }

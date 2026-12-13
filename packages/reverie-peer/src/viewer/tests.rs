@@ -84,6 +84,7 @@ fn reconnect_refreshes_scope_before_query_and_view_after_receipt() {
                         connection,
                         operation_id,
                         action: Action::Create {
+                            launch_policy_override: None,
                             project_id: Some(project_id),
                             topic_id,
                             agent: "agent".into(),

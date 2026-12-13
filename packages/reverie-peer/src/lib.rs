@@ -2,6 +2,8 @@
 //! No workspace repository, Tauri, PTY, or local supervision dependencies.
 pub mod agents;
 mod control;
+mod policy;
+pub use policy::{LaunchPolicy, PermissionMode, SandboxMode};
 pub mod ssh;
 pub mod terminal;
 mod viewer;
@@ -43,6 +45,7 @@ pub struct Project {
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Topic {
+    pub launch_policy: LaunchPolicy,
     pub id: Uuid,
     pub project_id: Option<Uuid>,
     pub title: String,
@@ -50,6 +53,8 @@ pub struct Topic {
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Session {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch_policy_override: Option<LaunchPolicy>,
     pub id: Uuid,
     pub topic_id: Uuid,
     pub title: String,

@@ -40,6 +40,7 @@ impl Controller for Fixture {
             targets: vec![],
             runs: vec![],
             resumes: vec![],
+            unavailable: vec![],
             approvals: vec![],
         }
     }
