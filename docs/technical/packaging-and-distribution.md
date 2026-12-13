@@ -379,6 +379,10 @@ The Rust desktop owns the Tauri v2 updater and the decision to preserve or stop 
   when `is_dev_channel`) and never reaches out. The browser harness is disabled
   the same way (no Tauri runtime).
 
+### Check the update payload
+
+Before the DMG step, release CI verifies the app signature, stapled ticket and Apple Silicon support for the desktop, terminal library and four helpers. It extracts the updater archive, checks that copy and compares the files with the signed app. A failure leaves the release in draft. The [local rehearsal](runtime/updates-migration.md#rehearse-a-live-upgrade) checks a live replacement using temporary signatures.
+
 ### When an update takes effect
 
 Reverie leaves the relaunch decision to the user. The desktop binary also runs in a private session host mode. Each existing host stays in memory while the new desktop starts.

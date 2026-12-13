@@ -37,7 +37,7 @@ CONFIG
   app="$trial/$version/$product.app"
   cp -cR "$desktop/target/debug/bundle/macos/$product.app" "$app"
   /usr/bin/codesign --force --deep --sign - "$app"
-  /usr/bin/codesign --verify --deep --strict "$app"
+  scripts/verify-macos-bundle.sh "$app"
 done
 archive="$trial/next.app.tar.gz"
 COPYFILE_DISABLE=1 /usr/bin/tar -czf "$archive" -C "$trial/0.0.2" "$product.app"
