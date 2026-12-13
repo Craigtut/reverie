@@ -300,7 +300,7 @@ separate bundle identifier.
 
 - **Production stays default.** `npm run build` and `npm run bundle` pass no
   overlay, so a local `npm run build` produces a genuine production app you can
-  install and test. Only `npm run dev` carries the dev identity.
+  install and test. Use `npm run dev` for hot reload or `npm run bundle:dev` for an installable Dev build.
 
 - **Runtime adornment.** A `cargo run` dev build is a bare binary with no app
   bundle, so the badged Dock icon is set at runtime (`set_macos_dock_icon` in
@@ -313,6 +313,15 @@ separate bundle identifier.
 - **Helpers.** `npm run dev:reset` wipes the dev data folder (only ever the
   `.dev` path) for a clean schema slate; `npm run icon:dev` regenerates the
   badged icon from the production master after it changes.
+
+### Test two installed Dev builds
+
+Use the same revision on both computers. Run `npm ci` and `npm run bundle:dev` on each. The command builds optimized binaries with the Dev name, icon and workspace, bundled web assets and the normal content security policy. It needs no signing credentials. Dev ignores the production updater. It shares the workspace used by `npm run dev`. Quit an existing Dev process before switching builds.
+
+- On Mac, copy `apps/desktop/src-tauri/target/release/bundle/macos/Reverie Dev.app` to `/Applications/Reverie Dev.app`. The build signs the local bundle ad hoc and verifies its helpers.
+- On Windows, run `Reverie Dev_<version>_x64-setup.exe` from `apps/desktop/src-tauri/target/release/bundle/nsis`. Keep the default install location under `%LOCALAPPDATA%\Reverie Dev`. The [manual Windows workflow](runtime/windows-release.md) can build the same package.
+
+Open Reverie Dev on both computers. In Windows **Settings → Devices**, select **Pair this computer**. On Mac, open the same panel, enter the existing SSH alias or `user@host`, select **Windows** and click **Add device**. Compare and confirm the code on both screens. Start a new session in a disposable project. Check that you can open it on the other computer, return to the owner and resume control. Avoid resuming a conversation already in use in production. The CLI homes are shared.
 
 ## Release flow
 

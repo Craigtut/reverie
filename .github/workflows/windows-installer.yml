@@ -7,6 +7,13 @@ on:
         description: Build the unsigned Reverie installer instead of running the disposable upgrade trial
         type: boolean
         default: false
+      channel:
+        description: Channel when building an installer
+        type: choice
+        default: production
+        options:
+          - production
+          - dev
 
 permissions:
   contents: read
@@ -33,21 +40,29 @@ jobs:
         shell: pwsh
         run: ./scripts/windows-installer.ps1 -Unsigned
       - name: Build the unsigned x64 installer
+        id: build
         if: inputs.installer
         shell: pwsh
+        env:
+          CHANNEL: ${{ inputs.channel }}
         run: |
-          npm run bundle
+          $dev = $env:CHANNEL -eq 'dev'
+          if ($dev) { npm run bundle:dev } else { npm run bundle }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $out = 'apps/desktop/src-tauri/target/release/bundle/nsis'
-          $files = @(Get-ChildItem -LiteralPath $out -File -Filter 'Reverie_*_x64-setup.exe')
+          $product = if ($dev) { 'Reverie Dev' } else { 'Reverie' }
+          $files = @(Get-ChildItem -LiteralPath $out -File -Filter "${product}_*_x64-setup.exe")
           if ($files.Count -ne 1) { throw 'Expected one Reverie installer.' }
           $file = $files[0]
           $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           [IO.File]::WriteAllText("$($file.FullName).sha256", "$hash  $($file.Name)`n", [Text.Encoding]::ASCII)
+          "installer=$($file.FullName)" >> $env:GITHUB_OUTPUT
       - name: Save installer and checksum for this run
         if: inputs.installer
         uses: actions/upload-artifact@v4
         with:
-          name: Reverie-Windows-x64-unsigned
-          path: apps/desktop/src-tauri/target/release/bundle/nsis/Reverie_*_x64-setup.exe*
+          name: ${{ inputs.channel == 'dev' && 'Reverie-Dev-Windows-x64-unsigned' || 'Reverie-Windows-x64-unsigned' }}
+          path: |
+            ${{ steps.build.outputs.installer }}
+            ${{ steps.build.outputs.installer }}.sha256
           if-no-files-found: error
