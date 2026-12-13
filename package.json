@@ -35,6 +35,7 @@
     "build:desktop": "npm run build:web && npm run stage:bridge -- --profile release && node scripts/run-with-zig.mjs cargo build --release --manifest-path apps/desktop/src-tauri/Cargo.toml",
     "build:release": "npm run build:desktop",
     "bundle": "node scripts/tauri-bundle.mjs",
+    "bundle:dev": "node scripts/tauri-bundle.mjs --dev",
     "bundle:updater": "REVERIE_REQUIRE_UPDATER_SIGNATURE=1 node scripts/tauri-bundle.mjs",
     "run:release": "npm run stage:bridge -- --profile release && node scripts/run-with-zig.mjs cargo run --release --manifest-path apps/desktop/src-tauri/Cargo.toml",
     "preview": "vite preview --host 127.0.0.1 --port 1420",
