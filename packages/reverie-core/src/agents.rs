@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod cortex_cli;
+mod cortex_metadata;
 pub use cortex_cli::CortexAdapter;
+pub use cortex_metadata::{CortexSessionDiscovery, CortexSessionMetadata};
 #[cfg(windows)]
 pub(crate) mod windows;
 
@@ -182,7 +184,7 @@ pub trait AgentAdapter: Send + Sync {
 
     /// Discover the native session this CLI created for `ctx.cwd`, if any.
     /// Defaults to no discovery: adapters that record sessions on disk override
-    /// this (Cortex via `meta.json`, Claude via its transcript scanner; Codex's
+    /// this (Cortex via its metadata header, Claude via its transcript scanner; Codex's
     /// rollout reader lands with the Phase 2 watcher). The caller only persists
     /// the returned ref; it does not interpret it.
     fn discover_native_session(&self, ctx: &DiscoveryContext) -> Result<Option<NativeSessionRef>> {
@@ -311,150 +313,6 @@ pub fn derive_session_title(kind: AgentKind, raw: &str, folder_name: &str) -> Op
         .into_iter()
         .find(|adapter| adapter.kind() == kind)
         .and_then(|adapter| adapter.normalize_title(raw, folder_name))
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CortexSessionMetadata {
-    pub id: String,
-    pub mode: Option<String>,
-    pub provider: Option<String>,
-    pub model: Option<String>,
-    pub cwd: PathBuf,
-    pub created_at: Option<i64>,
-    pub updated_at: Option<i64>,
-    #[serde(flatten)]
-    pub adapter_payload: BTreeMap<String, serde_json::Value>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct CortexSessionDiscovery {
-    pub metadata_path: PathBuf,
-    pub metadata: CortexSessionMetadata,
-}
-
-impl CortexSessionMetadata {
-    pub fn from_json(encoded: &str) -> Result<Self> {
-        serde_json::from_str(encoded).context("failed to decode Cortex session metadata")
-    }
-
-    pub fn metadata_path(cortex_home: impl AsRef<Path>, session_id: &str) -> PathBuf {
-        cortex_home
-            .as_ref()
-            .join("sessions")
-            .join(session_id)
-            .join("meta.json")
-    }
-
-    pub fn discover_latest_for_cwd(
-        cortex_home: impl AsRef<Path>,
-        cwd: impl AsRef<Path>,
-        launched_after_ms: Option<i64>,
-        claimed_native_ids: &BTreeSet<String>,
-    ) -> Result<Option<CortexSessionDiscovery>> {
-        let sessions_dir = cortex_home.as_ref().join("sessions");
-        if !sessions_dir.exists() {
-            return Ok(None);
-        }
-
-        let mut best: Option<CortexSessionDiscovery> = None;
-        for entry in fs::read_dir(&sessions_dir).with_context(|| {
-            format!(
-                "failed to read Cortex sessions directory at {}",
-                sessions_dir.display()
-            )
-        })? {
-            let entry = entry.with_context(|| {
-                format!(
-                    "failed to inspect Cortex session entry under {}",
-                    sessions_dir.display()
-                )
-            })?;
-            let metadata_path = entry.path().join("meta.json");
-            if !metadata_path.is_file() {
-                continue;
-            }
-
-            let encoded = match fs::read_to_string(&metadata_path) {
-                Ok(encoded) => encoded,
-                Err(_) => continue,
-            };
-            let metadata = match Self::from_json(&encoded) {
-                Ok(metadata) => metadata,
-                Err(_) => continue,
-            };
-
-            if !same_logical_path(&metadata.cwd, cwd.as_ref()) {
-                continue;
-            }
-            // Never adopt a native id another Reverie session already owns.
-            if claimed_native_ids.contains(&metadata.id) {
-                continue;
-            }
-
-            let timestamp = metadata
-                .updated_at
-                .or(metadata.created_at)
-                .unwrap_or_default();
-            if let Some(min_timestamp) = launched_after_ms {
-                if timestamp < min_timestamp {
-                    continue;
-                }
-            }
-
-            let should_replace = best
-                .as_ref()
-                .map(|current| {
-                    let current_timestamp = current
-                        .metadata
-                        .updated_at
-                        .or(current.metadata.created_at)
-                        .unwrap_or_default();
-                    timestamp > current_timestamp
-                        || (timestamp == current_timestamp && metadata.id > current.metadata.id)
-                })
-                .unwrap_or(true);
-
-            if should_replace {
-                best = Some(CortexSessionDiscovery {
-                    metadata_path,
-                    metadata,
-                });
-            }
-        }
-
-        Ok(best)
-    }
-
-    pub fn into_native_ref(self, metadata_path: impl Into<PathBuf>) -> NativeSessionRef {
-        let mut payload = serde_json::Map::new();
-        payload.insert("cwd".to_owned(), serde_json::json!(self.cwd));
-        if let Some(mode) = self.mode {
-            payload.insert("mode".to_owned(), serde_json::json!(mode));
-        }
-        if let Some(provider) = self.provider {
-            payload.insert("provider".to_owned(), serde_json::json!(provider));
-        }
-        if let Some(model) = self.model {
-            payload.insert("model".to_owned(), serde_json::json!(model));
-        }
-        if let Some(created_at) = self.created_at {
-            payload.insert("createdAt".to_owned(), serde_json::json!(created_at));
-        }
-        if let Some(updated_at) = self.updated_at {
-            payload.insert("updatedAt".to_owned(), serde_json::json!(updated_at));
-        }
-        for (key, value) in self.adapter_payload {
-            payload.insert(key, value);
-        }
-
-        NativeSessionRef {
-            kind: AgentKind::CortexCode,
-            session_id: Some(self.id),
-            metadata_path: Some(metadata_path.into()),
-            adapter_payload: serde_json::Value::Object(payload),
-        }
-    }
 }
 
 fn workspace_sandbox_enabled(mode: SandboxMode) -> Option<bool> {
@@ -615,7 +473,7 @@ impl AgentAdapter for ClaudeCodeAdapter {
 ///
 /// This only owns launch/resume command construction. Native session discovery is
 /// still intentionally separate because Codex records sessions as JSONL under
-/// `~/.codex/sessions/YYYY/MM/DD/...`, unlike Cortex's simple `meta.json` layout.
+/// `~/.codex/sessions/YYYY/MM/DD/...`, unlike Cortex's per-session directory layout.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CodexCliAdapter;
 

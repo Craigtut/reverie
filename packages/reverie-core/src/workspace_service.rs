@@ -1091,7 +1091,7 @@ impl WorkspaceService {
         })
     }
 
-    /// Explicit Cortex capture (FE-triggered): read the session's `meta.json`,
+    /// Explicit Cortex capture (FE-triggered): read the session metadata,
     /// verify it matches the Reverie session, and attach it as a resume ref.
     pub fn capture_cortex_session(
         &self,
@@ -1104,18 +1104,9 @@ impl WorkspaceService {
         let metadata_path = metadata_path.unwrap_or_else(|| {
             CortexSessionMetadata::metadata_path(&cortex_home, &cortex_session_id)
         });
-        let encoded = std::fs::read_to_string(&metadata_path).with_context(|| {
-            format!(
-                "failed to read Cortex session metadata at {}",
-                metadata_path.display()
-            )
-        })?;
-        let metadata = CortexSessionMetadata::from_json(&encoded).with_context(|| {
-            format!(
-                "failed to parse Cortex session metadata at {}",
-                metadata_path.display()
-            )
-        })?;
+        let discovery = CortexSessionMetadata::read(metadata_path)
+            .context("failed to read Cortex session metadata")?;
+        let metadata = discovery.metadata;
         if metadata.id != cortex_session_id {
             bail!(
                 "Cortex metadata id {} does not match requested session id {}",
@@ -1124,7 +1115,7 @@ impl WorkspaceService {
             );
         }
         let metadata_cwd = metadata.cwd.clone();
-        let native_session_ref = metadata.into_native_ref(metadata_path);
+        let native_session_ref = metadata.into_native_ref(discovery.metadata_path);
         self.attach_native_session(
             shell_session_id,
             metadata_cwd,
