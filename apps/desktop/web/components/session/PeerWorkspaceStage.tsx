@@ -30,6 +30,14 @@ type Commands = {
 export function PeerWorkspaceStage({ selection }: { selection: RemoteSelection }) {
   const peers = usePeerState();
   const device = peers.state?.devices.find(d => d.id === selection.deviceId);
+  // Offline peers stay in the roster. Only a successful read that no longer
+  // contains this device means the selected workspace has been removed.
+  const removed = !!peers.state && !peers.state.loadFailed && !device;
+  useEffect(() => {
+    const navigation = useNavigationStore.getState();
+    if (removed && navigation.remoteSelection === selection) navigation.setSurfaceMode('dashboard');
+  }, [removed, selection]);
+  if (removed) return null;
   return <PeerStage selection={selection} peers={peers} tree={device && deviceTree(device)} />;
 }
 
@@ -55,9 +63,12 @@ export function PeerStage({
     () => selection.terminalId ?? terminal?.run.terminalId ?? null,
   );
   const [failure, setFailure] = useState<{ message: string; connection?: string }>();
-  const [operationId, setOperationId] = useState<string>();
+  const [sent, setSent] = useState<{
+    id: string;
+    decision?: { requestId: string; allow: boolean; updatedAt?: string | null };
+  }>();
   const operation = device?.operation;
-  const own = operation && operation.operationId === operationId ? operation : undefined;
+  const own = operation && operation.operationId === sent?.id ? operation : undefined;
   const pending = peers.busy || operation?.status === 'pending';
   const select = (s: RemoteSession) =>
     open({ deviceId: selection.deviceId, topicId: s.topicId, sessionId: s.id });
@@ -118,7 +129,13 @@ export function PeerStage({
   async function send(action: PeerAction) {
     if (!control || !device?.workspace || pending) return false;
     const id = crypto.randomUUID();
-    setOperationId(id);
+    setSent({
+      id,
+      decision:
+        action.kind === 'decide'
+          ? { requestId: action.requestId, allow: action.allow, updatedAt: session?.updatedAt }
+          : undefined,
+    });
     return peers.run({
       command: 'peer_command',
       args: {
@@ -157,7 +174,7 @@ export function PeerStage({
   const operationMessage =
     own && !['started', 'answered', 'stopped'].includes(own.status)
       ? outcomes[own.status]
-      : operationId && peers.error;
+      : sent && peers.error;
   const notice = operationMessage && (
     <Typography
       role="status"
@@ -189,6 +206,18 @@ export function PeerStage({
       : null;
   const resume = session?.resume;
   const approval = session?.approval;
+  // The decision receipt can arrive one snapshot before the activity change.
+  const answered =
+    own?.status === 'answered' &&
+    own.terminalId === terminal?.run.terminalId &&
+    sent?.decision?.updatedAt != null &&
+    sent.decision.updatedAt === session?.updatedAt;
+  const sending =
+    sent?.decision && sent.decision.requestId === approval?.requestId && (pending || answered)
+      ? sent.decision.allow
+        ? 'allow'
+        : 'deny'
+      : null;
   return (
     <>
       <SessionTabStrip
@@ -228,6 +257,7 @@ export function PeerStage({
           key={JSON.stringify([control.connection, approval.terminalId, approval.requestId])}
           agent={session.agent}
           approval={approval}
+          sending={sending}
           pending={pending}
           send={send}
         />
@@ -271,7 +301,7 @@ export function PeerStage({
         </Typography>
       )}
       {notice ||
-        (session?.activity === 'awaiting_permission' && !approval && (
+        (terminal && session?.activity === 'awaiting_permission' && !approval && !answered && (
           <Typography className={statusClass} variant="caption" tone="warn">
             Respond in the terminal.
           </Typography>
@@ -283,18 +313,22 @@ export function PeerStage({
 function RemoteApproval({
   agent,
   approval,
+  sending,
   pending,
   send,
-}: Commands & { agent: string; approval: PeerControl['approvals'][number] }) {
-  const [submitted, setSubmitted] = useState(false);
+}: Commands & {
+  agent: string;
+  approval: PeerControl['approvals'][number];
+  sending: 'allow' | 'deny' | null;
+}) {
   const { sessionId, terminalId, requestId, toolName, displaySummary } = approval;
   return (
     <SessionPermissionBanner agent={agent} toolName={toolName} summary={displaySummary}>
       <ApprovalButtons
-        busy={pending || submitted}
+        disabled={pending}
+        sending={sending}
         decide={(_event, decision) => {
-          if (pending || submitted) return;
-          setSubmitted(true);
+          if (pending || sending) return;
           void send({
             kind: 'decide',
             sessionId,

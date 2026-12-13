@@ -7,7 +7,8 @@ import type { ActivityPermissionRequest } from '../../domain';
 import { resolvePermission } from '../../services/shellApi';
 import { Typography } from '../primitives/Typography';
 
-type Phase = 'idle' | 'submitting' | 'stale';
+type Decision = 'allow' | 'deny';
+type Phase = 'idle' | Decision | 'stale';
 
 // Approve / Deny for a tool-permission request, answered from a native card or
 // the in-session banner instead of the CLI's own TUI prompt. The decision routes
@@ -36,8 +37,8 @@ export function ApprovalActions({
     // These buttons sit inside a clickable card / banner; a click here must not
     // also open the session.
     event.stopPropagation();
-    if (phase === 'submitting') return;
-    setPhase('submitting');
+    if (phase !== 'idle') return;
+    setPhase(decision);
     try {
       const delivered = await resolvePermission(sessionId, permission.id, decision);
       // When delivered, the agent proceeds and the next activity update removes
@@ -53,16 +54,19 @@ export function ApprovalActions({
     return <SignpostHint />;
   }
 
-  return <ApprovalButtons busy={phase === 'submitting'} decide={decide} />;
+  return <ApprovalButtons sending={phase === 'idle' ? null : phase} decide={decide} />;
 }
 
 export function ApprovalButtons({
-  busy,
+  sending,
+  disabled = false,
   decide,
 }: {
-  busy: boolean;
-  decide: (event: MouseEvent, decision: 'allow' | 'deny') => void;
+  sending: Decision | null;
+  disabled?: boolean;
+  decide: (event: MouseEvent, decision: Decision) => void;
 }) {
+  const busy = disabled || sending !== null;
   return (
     <div className={actionsRowClass} data-testid="approval-actions">
       <button
@@ -74,7 +78,7 @@ export function ApprovalButtons({
       >
         <X size={13} weight="bold" />
         <Typography as="span" variant="caption" tone="inherit">
-          Deny
+          {sending === 'deny' ? 'Sending…' : 'Deny'}
         </Typography>
       </button>
       <button
@@ -86,7 +90,7 @@ export function ApprovalButtons({
       >
         <Check size={13} weight="bold" />
         <Typography as="span" variant="caption" tone="inherit">
-          {busy ? 'Sending…' : 'Approve'}
+          {sending === 'allow' ? 'Sending…' : 'Approve'}
         </Typography>
       </button>
     </div>
