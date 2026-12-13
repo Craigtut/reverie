@@ -35,7 +35,7 @@ fn main() -> ExitCode {
         }
     };
 
-    let mut transport = match reverie_bridge::UnixBridgeTransport::connect(&env.socket_path) {
+    let mut transport = match reverie_bridge::LocalBridgeTransport::connect(&env.socket_path) {
         Ok(transport) => transport,
         Err(err) => {
             return run_degraded(reader, &mut writer, format!("socket: {err}"));

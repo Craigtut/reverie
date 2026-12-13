@@ -1,12 +1,12 @@
 //! Bridge protocol client: the helper's view of the desktop end.
 //!
 //! Exposes a [`BridgeTransport`] trait so the run loop is testable with a
-//! mock, plus a [`UnixBridgeTransport`] for the real (UnixStream-backed)
+//! mock, plus a [`LocalBridgeTransport`] for the real (LocalStream-backed)
 //! transport. Both speak the NDJSON wire format defined in
 //! [`reverie_core::bridge_protocol`].
 
+use reverie_core::local_ipc::LocalStream;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -58,10 +58,10 @@ pub trait BridgeTransport {
     ) -> Result<R, BridgeCallError>;
 }
 
-/// Real bridge transport backed by a Unix-domain stream.
-pub struct UnixBridgeTransport {
-    reader: BufReader<UnixStream>,
-    writer: UnixStream,
+/// Real bridge transport backed by a local socket or Windows named pipe.
+pub struct LocalBridgeTransport {
+    reader: BufReader<LocalStream>,
+    writer: LocalStream,
     next_id: AtomicI64,
 }
 
@@ -71,10 +71,10 @@ pub struct UnixBridgeTransport {
 /// kill is still owned by the parent CLI's MCP tool timeout.
 const DEFAULT_TRANSPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(700);
 
-impl UnixBridgeTransport {
+impl LocalBridgeTransport {
     /// Connect to the bridge socket at `socket_path`.
     pub fn connect(socket_path: &Path) -> Result<Self> {
-        let stream = UnixStream::connect(socket_path)
+        let stream = LocalStream::connect(socket_path)
             .with_context(|| format!("connect to bridge socket {}", socket_path.display()))?;
         // Set conservative read/write timeouts so a deadlocked desktop
         // cannot stall the helper forever. Errors here are non-fatal: an OS
@@ -157,7 +157,7 @@ impl UnixBridgeTransport {
     }
 }
 
-impl BridgeTransport for UnixBridgeTransport {
+impl BridgeTransport for LocalBridgeTransport {
     fn call<P: Serialize, R: DeserializeOwned>(
         &mut self,
         method: &str,

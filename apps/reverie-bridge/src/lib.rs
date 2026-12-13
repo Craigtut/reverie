@@ -46,7 +46,7 @@ pub mod client;
 pub mod mcp;
 pub mod tools;
 
-pub use client::{BridgeCallError, BridgeTransport, UnixBridgeTransport, handshake};
+pub use client::{BridgeCallError, BridgeTransport, LocalBridgeTransport, handshake};
 pub use mcp::{
     CallToolParams, CallToolResult, ClientInfo, InitializeParams, InitializeResult,
     ListToolsResult, McpError, McpFrame, McpId, McpNotification, McpRequest, McpResponse,
@@ -272,7 +272,8 @@ fn handle_initialize(id: McpId, params: &serde_json::Value) -> McpResponse {
             },
             instructions: Some(
                 "Reverie inter-agent connection bridge. Use `reverie.list_peers` to discover \
-sibling sessions and `reverie.request_connection` to coordinate with them. \
+local sessions or scope \"paired\" to find sessions on paired devices. \
+Use `reverie.request_connection` to coordinate with them. \
 Do not request connections without an explicit user instruction."
                     .to_owned(),
             ),
@@ -402,6 +403,7 @@ mod tests {
     fn fake_peer() -> PeerView {
         PeerView {
             session_id: Uuid::from_bytes([0x02; 16]),
+            device_name: None,
             address: SessionAddress {
                 agent_kind: AgentKind::CortexCode,
                 project_id: None,

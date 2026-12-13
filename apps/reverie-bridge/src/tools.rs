@@ -26,19 +26,20 @@ pub fn catalog() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: tool_names::LIST_PEERS.to_owned(),
             description: "\
-List sibling agent sessions currently active in the workspace. Call this \
-when the user mentions another session by name or asks you to coordinate \
-with another agent. `scope` defaults to \"focus\" (only your own focus's \
-peers); widen to \"project\" or \"workspace\" if the user names a session \
-elsewhere."
+Find agent sessions when the user names a session or asks you to coordinate. \
+The \"focus\" (default), \"project\" and \"workspace\" scopes search this computer. \
+Use \"paired\" for live sessions on directly paired devices only. Check \
+`deviceName` and the session title, then pass the opaque `sessionId` unchanged \
+to `peer_status` or `request_connection`."
                 .to_owned(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "scope": {
                         "type": "string",
-                        "enum": ["focus", "project", "workspace"],
-                        "description": "Optional. Defaults to \"focus\"."
+                        "enum": ["focus", "project", "workspace", "paired"],
+                        "default": "focus",
+                        "description": "Defaults to the current local topic. Use paired for remote sessions only."
                     }
                 },
                 "additionalProperties": false
@@ -63,11 +64,11 @@ requesting a connection."
         ToolDefinition {
             name: tool_names::REQUEST_CONNECTION.to_owned(),
             description: "\
-Open a connection to a sibling agent session so you and that agent can \
-exchange messages directly. Call this ONLY when the user has explicitly \
-asked you to coordinate with another agent; do not request connections on \
-your own initiative. The user will be prompted to accept (unless policy \
-auto-allows). Returns one of: { kind: \"allowed\", connectionId }, \
+Request two-way messaging with another agent. Call this ONLY when the user \
+has explicitly asked you to coordinate with another agent. Never request \
+connections on your own initiative. Local policy may allow a connection \
+automatically. A new cross-device connection requires approval on the \
+destination device. Returns one of: { kind: \"allowed\", connectionId }, \
 { kind: \"pending\", connectionId, requestId } (use `wait_for_decision` or \
 `poll_decision` next), or { kind: \"already_open\", connectionId }."
                 .to_owned(),
@@ -75,7 +76,11 @@ auto-allows). Returns one of: { kind: \"allowed\", connectionId }, \
                 "type": "object",
                 "required": ["targetSessionId", "reason", "ttlMs"],
                 "properties": {
-                    "targetSessionId": { "type": "string", "format": "uuid" },
+                    "targetSessionId": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Use the sessionId from list_peers for the intended session and device."
+                    },
                     "reason": {
                         "type": "string",
                         "description": "Short prose shown verbatim to the user in the accept banner.",
@@ -449,15 +454,27 @@ mod tests {
 
     #[test]
     fn list_peers_dispatch_round_trips_scope_value() {
-        let mut transport = MockBridgeTransport::new();
-        transport.push_ok(&ListPeersResult { peers: vec![] });
-        dispatch(
-            &mut transport,
-            tool_names::LIST_PEERS,
-            &json!({"scope": "workspace"}),
-        );
-        let scope: PeerScope =
-            serde_json::from_value(transport.calls[0].1["scope"].clone()).unwrap();
-        assert_eq!(scope, PeerScope::Workspace);
+        let tool = catalog()
+            .into_iter()
+            .find(|tool| tool.name == tool_names::LIST_PEERS)
+            .unwrap();
+        let schema = &tool.input_schema["properties"]["scope"];
+        assert_eq!(schema["default"], "focus");
+        for (name, scope) in [
+            ("focus", PeerScope::Focus),
+            ("project", PeerScope::Project),
+            ("workspace", PeerScope::Workspace),
+            ("paired", PeerScope::Paired),
+        ] {
+            let mut transport = MockBridgeTransport::new();
+            transport.push_ok(&ListPeersResult { peers: vec![] });
+            assert!(schema["enum"].as_array().unwrap().contains(&json!(name)));
+            dispatch(
+                &mut transport,
+                tool_names::LIST_PEERS,
+                &json!({"scope": name}),
+            );
+            assert_eq!(transport.calls[0].1["scope"], json!(scope));
+        }
     }
 }

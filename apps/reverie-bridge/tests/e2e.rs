@@ -13,8 +13,8 @@
 //! `CARGO_BIN_EXE_reverie-bridge` environment variable, which is set
 //! automatically for integration tests of binary crates.
 
+use reverie_core::local_ipc::LocalListener;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -75,10 +75,10 @@ fn end_to_end_handshake_then_list_peers_through_stdio_mcp() {
         address: peer_address.clone(),
     });
 
-    // Spin up the Unix-socket bridge server in a background thread. It only
+    // Spin up the local bridge server in a background thread. It only
     // accepts one connection (from the helper) and runs serve_connection for
     // it before exiting; the test thread joins it at the end.
-    let listener = UnixListener::bind(&socket_path).expect("bind unix socket");
+    let listener = LocalListener::bind(&socket_path).expect("bind local listener");
     let server_service = Arc::clone(&service);
     let server_thread = thread::Builder::new()
         .name("bridge-server-test".into())

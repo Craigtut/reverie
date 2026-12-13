@@ -13,7 +13,7 @@
 //!
 //! Wire shape (response, stdout):
 //! ```json
-//! {"additionalContext":"You have 1 unread message from <peer>. Call reverie.pending_messages to read."}
+//! {"additionalContext":"You have 1 unread message on connection <id>. Call reverie.pending_messages to read."}
 //! ```
 //!
 //! Failures (no env, bridge unreachable, etc.) produce an empty response so
@@ -23,11 +23,10 @@ use std::io::{Read, Write, stdin, stdout};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
-use reverie_bridge::{BridgeCallError, BridgeTransport, UnixBridgeTransport, handshake};
+use reverie_bridge::{BridgeCallError, BridgeTransport, LocalBridgeTransport, handshake};
 use reverie_core::ConnectionStatus;
 use reverie_core::bridge_protocol::{
-    ListConnectionsParams, ListConnectionsResult, PendingMessagesParams, PendingMessagesResult,
-    methods,
+    ListConnectionsParams, ListConnectionsResult, UnreadCountParams, UnreadCountResult, methods,
 };
 use serde::{Deserialize, Serialize};
 
@@ -60,7 +59,7 @@ fn real_main() -> Result<()> {
 
     let env = reverie_bridge::ensure_bridge_env()
         .context("REVERIE_* env not set; pre-turn hook cannot reach the bridge")?;
-    let mut transport = UnixBridgeTransport::connect(&env.socket_path)
+    let mut transport = LocalBridgeTransport::connect(&env.socket_path)
         .context("connecting to Reverie bridge socket")?;
     let _address = handshake(&mut transport, env.session_id, &env.secret)
         .context("authenticating bridge session")?;
@@ -74,35 +73,23 @@ fn real_main() -> Result<()> {
         if connection.status != ConnectionStatus::Open {
             continue;
         }
-        let messages: PendingMessagesResult = transport
+        // Fetching pending_messages marks them delivered. Leave that to the agent.
+        let UnreadCountResult { count } = transport
             .call(
-                methods::PENDING_MESSAGES,
-                &PendingMessagesParams {
+                methods::UNREAD_COUNT,
+                &UnreadCountParams {
                     connection_id: connection.id,
-                    since_sequence: 0,
                 },
             )
             .map_err(map_bridge_error)?;
-        let undelivered: Vec<_> = messages
-            .messages
-            .iter()
-            .filter(|message| {
-                message.to_session == env.session_id && message.delivered_at.is_none()
-            })
-            .collect();
-        if undelivered.is_empty() {
+        if count == 0 {
             continue;
         }
-        let peer_label = connection
-            .topic
-            .clone()
-            .unwrap_or_else(|| connection.reason_opened.clone());
+        // The topic and reason can come from another device. Keep them out of the prompt.
         let notice = format!(
-            "You have {n} unread message{plural} on connection \"{label}\" (id {id}). \
-Call `reverie.pending_messages` with that connection id to read them.",
-            n = undelivered.len(),
-            plural = if undelivered.len() == 1 { "" } else { "s" },
-            label = peer_label,
+            "You have {count} unread message{plural} on connection {id}. \
+Call `reverie.pending_messages` with that connection id to read.",
+            plural = if count == 1 { "" } else { "s" },
             id = connection.id,
         );
         notices.push(notice);
