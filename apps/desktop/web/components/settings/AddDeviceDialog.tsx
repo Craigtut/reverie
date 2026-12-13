@@ -129,9 +129,6 @@ export function AddDeviceDialog({ pairing, error, busy, run, setDraft }: Props) 
                   {code}
                 </Typography>
               )}
-              <Typography variant="caption" tone="muted">
-                Each computer can control the other’s terminals, run agents and change files.
-              </Typography>
             </>
           )}
         </div>

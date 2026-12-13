@@ -78,7 +78,6 @@ describe('Devices panel', () => {
     expect(markup).toContain('Air');
     expect(markup).toContain('012345');
     expect(markup).toContain('Codes match');
-    expect(markup).toContain('run agents and change files');
     expect(markup).not.toMatch(/SSH destination|Session access|Read only/);
     const incoming = { ...pairing, incoming: true };
     expect(render({ pairing: incoming })).not.toContain('<dialog');
