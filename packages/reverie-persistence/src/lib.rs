@@ -327,6 +327,23 @@ const MIGRATIONS: &[&str] = &[
      );
      CREATE INDEX peer_operations_run
         ON peer_operations(grant_id, viewer_id, status, session_id, terminal_id);",
+    // v31 -> v32: allow a completed session edit receipt. Keep the original
+    // keys and digests so a lost reply can still be looked up after upgrade.
+    "CREATE TABLE expanded_peer_operations (
+        grant_id TEXT NOT NULL,
+        viewer_id TEXT NOT NULL,
+        operation_id TEXT NOT NULL,
+        digest BLOB NOT NULL,
+        session_id TEXT NOT NULL,
+        terminal_id TEXT NOT NULL,
+        status INTEGER NOT NULL CHECK (status BETWEEN 0 AND 6),
+        PRIMARY KEY (grant_id, viewer_id, operation_id)
+     );
+     INSERT INTO expanded_peer_operations SELECT * FROM peer_operations;
+     DROP TABLE peer_operations;
+     ALTER TABLE expanded_peer_operations RENAME TO peer_operations;
+     CREATE INDEX peer_operations_run
+        ON peer_operations(grant_id, viewer_id, status, session_id, terminal_id);",
 ];
 
 const CONNECTION_COLUMNS: &str = "id, participant_a, participant_b, initiator_json, status, \

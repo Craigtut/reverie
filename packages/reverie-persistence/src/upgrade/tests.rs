@@ -198,3 +198,73 @@ fn v30_upgrade_preserves_a_pending_stop_across_reopen() {
     repo.finish_peer_operation(&key, record.status).unwrap();
     assert_eq!(repo.peer_record(&key).unwrap(), Some(record));
 }
+
+#[test]
+fn v31_upgrade_preserves_receipts_and_rejects_replayed_edits() {
+    use crate::{AgentKind, Focus, PeerKey, PeerRecord, PeerStatus, Session};
+    let fixture = Fixture::new();
+    let db = fixture.at_version(31);
+    let key = PeerKey {
+        grant: Uuid::new_v4(),
+        viewer: Uuid::new_v4(),
+        operation: Uuid::new_v4(),
+    };
+    let focus = Focus::general("General", 0);
+    let mut session = Session::new(focus.id, "First", AgentKind::CodexCli, "/repo".into());
+    let terminal = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO peer_operations VALUES (?1, ?2, ?3, X'FF', ?4, ?5, 1)",
+        rusqlite::params![
+            key.grant.to_string(),
+            key.viewer.to_string(),
+            key.operation.to_string(),
+            session.id.to_string(),
+            terminal.to_string()
+        ],
+    )
+    .unwrap();
+    drop(db);
+    let repo = SqliteWorkspaceRepository::open(fixture.path()).unwrap();
+    let _writer = repo.begin_write().unwrap();
+    assert_eq!(repo.peer_record(&key).unwrap().unwrap().terminal, terminal);
+    assert_eq!(fixture.backups().len(), 1);
+    repo.upsert_focus(&focus).unwrap();
+    repo.upsert_session(&session).unwrap();
+    let edit = PeerKey {
+        operation: Uuid::new_v4(),
+        ..key
+    };
+    let record = PeerRecord {
+        session: session.id,
+        digest: vec![9; 32],
+        terminal: Uuid::nil(),
+        status: PeerStatus::Edited,
+    };
+    session.custom_title = Some("Saved".into());
+    repo.commit_peer_edit(&edit, &record, &session).unwrap();
+    session.custom_title = None;
+    assert!(repo.commit_peer_edit(&edit, &record, &session).is_err());
+    assert_eq!(
+        repo.get_session(session.id)
+            .unwrap()
+            .unwrap()
+            .custom_title
+            .as_deref(),
+        Some("Saved")
+    );
+    let closing = PeerKey {
+        operation: Uuid::new_v4(),
+        ..key
+    };
+    let mut close = PeerRecord {
+        terminal,
+        status: PeerStatus::Stopping,
+        ..record
+    };
+    repo.reserve_peer_operation(&closing, &close, None).unwrap();
+    close.status = PeerStatus::Edited;
+    session.archived = true;
+    repo.commit_peer_edit(&closing, &close, &session).unwrap();
+    assert!(repo.get_session(session.id).unwrap().unwrap().archived);
+    assert_eq!(repo.peer_record(&closing).unwrap().unwrap(), close);
+}

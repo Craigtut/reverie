@@ -34,6 +34,7 @@ pub enum PeerStatus {
     Stopping = 3,
     Stopped = 4,
     StopFailed = 5,
+    Edited = 6,
 }
 
 impl PeerStatus {
@@ -46,6 +47,7 @@ impl PeerStatus {
             Stopping,
             Stopped,
             StopFailed,
+            Edited,
         ]
         .into_iter()
         .find(|status| *status as i64 == value)
@@ -94,6 +96,57 @@ impl SqliteWorkspaceRepository {
                 "Invalid peer reservation.".into(),
             ));
         }
+        self.insert_operation(key, record, create.map(|s| (s, SessionWrite::Insert)))
+    }
+
+    /// Write the freshly authorized row and its outcome together. A live
+    /// archive has already reserved its exact stop before releasing the writer.
+    pub fn commit_peer_edit(
+        &self,
+        key: &PeerKey,
+        record: &PeerRecord,
+        session: &Session,
+    ) -> RepoResult<()> {
+        if session.id != record.session || record.status != PeerStatus::Edited {
+            return Err(PersistenceError::Backend("Invalid peer edit.".into()));
+        }
+        if record.terminal.is_nil() {
+            return self.insert_operation(key, record, Some((session, SessionWrite::Upsert)));
+        }
+        let mut conn = self.conn()?;
+        let tx = conn.transaction().map_err(backend)?;
+        let changed = tx
+            .execute(
+                "UPDATE peer_operations SET status = ?1
+             WHERE grant_id = ?2 AND viewer_id = ?3 AND operation_id = ?4
+             AND digest = ?5 AND session_id = ?6 AND terminal_id = ?7 AND status = ?8",
+                params![
+                    PeerStatus::Edited as i64,
+                    key.grant.to_string(),
+                    key.viewer.to_string(),
+                    key.operation.to_string(),
+                    record.digest,
+                    record.session.to_string(),
+                    record.terminal.to_string(),
+                    PeerStatus::Stopping as i64
+                ],
+            )
+            .map_err(backend)?;
+        if changed != 1 || !session.archived {
+            return Err(PersistenceError::Backend(
+                "Missing archive reservation.".into(),
+            ));
+        }
+        write_session_row(&tx, session, SessionWrite::Upsert)?;
+        tx.commit().map_err(backend)
+    }
+
+    fn insert_operation(
+        &self,
+        key: &PeerKey,
+        record: &PeerRecord,
+        write: Option<(&Session, SessionWrite)>,
+    ) -> RepoResult<()> {
         let mut conn = self.conn()?;
         let tx = conn.transaction().map_err(backend)?;
         tx.execute(
@@ -111,8 +164,8 @@ impl SqliteWorkspaceRepository {
             ],
         )
         .map_err(backend)?;
-        if let Some(session) = create {
-            write_session_row(&tx, session, SessionWrite::Insert)?;
+        if let Some((session, mode)) = write {
+            write_session_row(&tx, session, mode)?;
         }
         tx.commit().map_err(backend)
     }
@@ -122,7 +175,7 @@ impl SqliteWorkspaceRepository {
         let pending = match status {
             Started | StartFailed => Starting,
             Stopped | StopFailed => Stopping,
-            Starting | Stopping => {
+            Starting | Stopping | Edited => {
                 return Err(PersistenceError::Backend(
                     "Expected a final peer outcome.".into(),
                 ));
