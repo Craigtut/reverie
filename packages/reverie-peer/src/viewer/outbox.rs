@@ -147,11 +147,19 @@ impl Outbox {
         }
     }
 
+    // Cancel only actions we still own. A sent action can complete while
+    // the viewer is away, so keep its receipt lookup alive.
+    pub fn suspend(&mut self) {
+        if self.queued.take().is_some() {
+            self.reject_unsent();
+        }
+    }
+
     pub fn offline(&mut self) {
         self.view.phase = Phase::Offline;
         self.view.workspace = None;
-        if self.queued.take().is_some() {
-            self.reject_unsent();
+        if self.queued.is_some() {
+            self.suspend();
         } else if let Some(receipt) = &mut self.view.operation {
             if receipt.status == Status::Pending {
                 receipt.session_id = None;
@@ -292,6 +300,32 @@ mod tests {
         assert!(state.accept(receipt));
         assert!(matches!(state.next(), Request::Observe {}));
         assert!(state.enqueue(command).is_err());
+    }
+
+    #[test]
+    fn suspend_cancels_only_unsent_actions() {
+        let (workspace, command) = fixture();
+        let mut state = Outbox::default();
+        state.connected(workspace);
+        state.enqueue(command.clone()).unwrap();
+        state.suspend();
+        assert!(matches!(state.next(), Request::Observe {}));
+        assert!(matches!(
+            state.view.operation.as_ref().unwrap().status,
+            Status::Rejected
+        ));
+        let id = Uuid::new_v4();
+        state
+            .enqueue(Command {
+                operation_id: id,
+                ..command
+            })
+            .unwrap();
+        assert!(matches!(state.next(), Request::Command { .. }));
+        state.suspend();
+        assert!(
+            matches!(state.next(), Request::GetOperation {operation_id, ..} if operation_id == id)
+        );
     }
 
     #[test]

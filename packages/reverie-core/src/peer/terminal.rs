@@ -40,9 +40,28 @@ struct Ticket {
 #[derive(Default)]
 pub(super) struct Queue {
     pending: VecDeque<Ticket>,
-    sent: Option<(Uuid, u64, mpsc::Sender<ResultBytes>)>,
+    sent: Option<InFlight>,
+    // Only identity and the next sequence. Never retain the previous input.
+    release: Option<TerminalRequest>,
+    suspended: bool,
+}
+
+struct InFlight {
+    attachment: Uuid,
+    sequence: u64,
+    reply: Option<mpsc::Sender<ResultBytes>>,
 }
 impl Network {
+    // The viewer can be suspended independently of its peer, incoming
+    // terminal controller and MCP conversations.
+    pub fn suspend_viewer(&self) {
+        let mut state = self.0.state.lock().unwrap();
+        for peer in state.peers.values_mut() {
+            peer.outbox.suspend();
+            peer.terminals.suspend();
+        }
+    }
+
     pub fn terminal(&self, request: TerminalRequest) -> Result<TerminalResponse, TerminalError> {
         if !request.valid() {
             return Err(TerminalError::Invalid);
@@ -69,17 +88,59 @@ impl Network {
 }
 
 impl Queue {
+    fn suspend(&mut self) {
+        self.suspended = self.release.is_some();
+        for ticket in self.pending.drain(..) {
+            let _ = ticket.reply.send(Err(TerminalError::Interrupted));
+        }
+        // Consume the reply on the wire but never forward its pixels.
+        if let Some(tx) = self.sent.as_mut().and_then(|sent| sent.reply.take()) {
+            let _ = tx.send(Err(TerminalError::Interrupted));
+        }
+    }
+
     pub fn ready(&self) -> bool {
-        !self.pending.is_empty()
+        self.suspended || !self.pending.is_empty()
     }
     pub fn next(&mut self) -> Option<TerminalRequest> {
+        if std::mem::take(&mut self.suspended)
+            && let Some(req) = self.release.take()
+        {
+            self.sent = Some(InFlight {
+                attachment: req.attachment,
+                sequence: req.sequence,
+                reply: None,
+            });
+            return Some(req);
+        }
         while let Some(ticket) = self.pending.pop_front() {
             if ticket.expires.expired() {
                 let _ = ticket.reply.send(Err(TerminalError::Interrupted));
                 continue;
             }
             let req = ticket.request;
-            self.sent = Some((req.attachment, req.sequence, ticket.reply));
+            self.sent = Some(InFlight {
+                attachment: req.attachment,
+                sequence: req.sequence,
+                reply: Some(ticket.reply),
+            });
+            // An old tab can finish closing after a new one has attached.
+            if matches!(req.action, TerminalAction::Attach { .. })
+                || self
+                    .release
+                    .as_ref()
+                    .is_some_and(|r| r.attachment == req.attachment)
+            {
+                self.release =
+                    (!matches!(req.action, TerminalAction::Release)).then_some(TerminalRequest {
+                        owner: req.owner,
+                        connection: req.connection,
+                        run: req.run,
+                        attachment: req.attachment,
+                        sequence: req.sequence + 1,
+                        action: TerminalAction::Release,
+                    });
+            }
             return Some(req);
         }
         None
@@ -87,14 +148,18 @@ impl Queue {
     pub fn receive(&mut self, reply: Option<TerminalReply>, bytes: Vec<u8>) -> io::Result<()> {
         match (self.sent.take(), reply) {
             (None, None) => Ok(()),
-            (Some((key, seq, tx)), Some(r)) if key == r.attachment && seq == r.sequence => {
+            (Some(sent), Some(r))
+                if sent.attachment == r.attachment && sent.sequence == r.sequence =>
+            {
                 let result = match r.status {
                     TerminalStatus::Ok => Ok(bytes),
                     TerminalStatus::Unavailable => Err(TerminalError::Unavailable),
                     TerminalStatus::Interrupted => Err(TerminalError::Interrupted),
                     TerminalStatus::TooLarge => Err(TerminalError::TooLarge),
                 };
-                let _ = tx.send(result);
+                if let Some(tx) = sent.reply {
+                    let _ = tx.send(result);
+                }
                 Ok(())
             }
             _ => Err(io::ErrorKind::InvalidData.into()),

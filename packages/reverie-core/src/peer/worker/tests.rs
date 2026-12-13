@@ -193,8 +193,14 @@ fn terminal_replies_cross_both_directions_and_stale_input_cannot_be_replayed() {
         send(next, 0, attach()).unwrap();
         assert!(send(key, 3, input()).is_err());
         assert!(send(next, 1, Poll).unwrap().is_empty());
-        send(next, 2, Release).unwrap();
-        assert!(send(next, 3, input()).is_err());
+        viewer.suspend_viewer();
+        // The suspended WebView cannot be relied on to send Release.
+        // Its next sequence would still work if the host kept the lease.
+        assert!(send(next, 2, input()).is_err());
+        let fresh = Uuid::new_v4();
+        send(fresh, 0, attach()).unwrap();
+        send(fresh, 1, Release).unwrap();
+        assert!(send(fresh, 2, input()).is_err());
     }
     b.remove(a.0.identity.id).unwrap();
     let _ = task.join().unwrap();
