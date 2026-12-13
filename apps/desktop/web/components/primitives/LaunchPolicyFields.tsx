@@ -11,17 +11,21 @@ export function LaunchPolicyFields({
   inherited,
   onChange,
   disabled,
+  layout = 'stacked',
 }: {
   value: LaunchPolicy;
   inherited?: LaunchPolicy;
   onChange: (policy: LaunchPolicy) => void;
   disabled?: boolean;
+  // stacked puts each label above its select; inline sets label and select on
+  // one line so both fields fit in a single compact row.
+  layout?: 'stacked' | 'inline';
 }) {
   const permission = value.permission ?? inherited?.permission ?? 'ask';
   const sandbox = value.sandbox ?? inherited?.sandbox ?? 'agent_default';
 
   return (
-    <div className={fieldsClass}>
+    <div className={fieldsClass} data-layout={layout}>
       <label className={fieldClass}>
         <Typography variant="caption" tone="faint">
           Permissions
@@ -85,11 +89,13 @@ const fieldsClass = css({
   alignItems: 'flex-end',
   flexWrap: 'wrap',
   gap: '6px',
+  '&[data-layout="inline"]': { alignItems: 'center', columnGap: '14px' },
 });
 
 const fieldClass = css({
   display: 'grid',
   gap: '4px',
+  '[data-layout="inline"] &': { display: 'flex', alignItems: 'center', gap: '7px' },
 });
 
 const selectClass = css({

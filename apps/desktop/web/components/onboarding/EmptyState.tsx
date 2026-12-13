@@ -1,21 +1,20 @@
 import { motion } from 'motion/react';
-import { Coffee, GearSix, Plus, Sparkle } from '@phosphor-icons/react';
+import { Plus } from '@phosphor-icons/react';
 
 import { useDevice } from '../../services/device';
 import type { LaunchPolicy } from '../../domain';
 import { css } from '../../styled-system/css';
 import { ReverieGlyph } from '../brand';
 import { LaunchPolicyFields } from '../primitives/LaunchPolicyFields';
+import { Switch } from '../primitives/Switch';
 import { Typography } from '../primitives/Typography';
 
-// First-run panel, shown only when the workspace has no sessions yet. It keeps
-// the few things that belong here: a way to start a session in General, create
-// a project, open settings, and set launch defaults. No per-step boxes
-// and no CLI roster (session creation surfaces the real CLI choices).
+// First-run panel, shown only when the workspace has no sessions yet. Two
+// actions and one quiet panel of defaults; everything else lives in Settings
+// (reachable from the sidebar), so this screen stays a calm starting point.
 export function EmptyState({
   createProject,
   createGeneralSession,
-  openSettings,
   workspaceDefaultLaunchPolicy,
   onSetWorkspaceDefaultLaunchPolicy,
   keepAwakeEnabled,
@@ -23,7 +22,6 @@ export function EmptyState({
 }: {
   createProject: () => void;
   createGeneralSession: () => void;
-  openSettings: () => void;
   workspaceDefaultLaunchPolicy: LaunchPolicy;
   onSetWorkspaceDefaultLaunchPolicy: (next: LaunchPolicy) => void;
   // Keep-awake primary opt-in (the screen-on sub-toggle lives in Settings only).
@@ -52,16 +50,6 @@ export function EmptyState({
             Agent orchestrator
           </Typography>
         </div>
-        <Typography
-          as="p"
-          variant="smallBody"
-          tone="inherit"
-          align="center"
-          className={proseClass}
-          style={{ lineHeight: 1.7 }}
-        >
-          A home for your terminal agent sessions, kept organized and ready to resume.
-        </Typography>
 
         <div className={actionsClass}>
           <button
@@ -81,69 +69,37 @@ export function EmptyState({
               Create project
             </Typography>
           </button>
-          <button type="button" data-testid="empty-settings-button" onClick={openSettings}>
-            <GearSix size={14} />{' '}
-            <Typography as="span" variant="smallBody" tone="inherit">
-              Settings
-            </Typography>
-          </button>
         </div>
 
-        <div className={safetyCardClass} data-testid="onboarding-safety-step">
-          <div className={safetyCopyClass}>
-            <Typography as="strong" variant="smallBodyAlt" tone="default">
-              <Sparkle size={12} weight="fill" /> Session launch defaults
+        <div className={defaultsClass}>
+          <div className={rowClass} data-testid="onboarding-safety-step">
+            <Typography as="span" variant="caption" tone="muted">
+              New sessions
             </Typography>
-            <Typography as="span" variant="caption" tone="faint" style={{ lineHeight: 1.55 }}>
-              Choose how new sessions handle approvals and sandboxing.
-            </Typography>
+            <LaunchPolicyFields
+              layout="inline"
+              value={workspaceDefaultLaunchPolicy ?? {}}
+              onChange={onSetWorkspaceDefaultLaunchPolicy}
+            />
           </div>
-          <LaunchPolicyFields
-            value={workspaceDefaultLaunchPolicy ?? {}}
-            onChange={onSetWorkspaceDefaultLaunchPolicy}
-          />
+          {keepAwake ? (
+            <div
+              className={rowClass}
+              data-testid="onboarding-keep-awake-step"
+              title="Closing the lid on battery still sleeps."
+            >
+              <Typography as="span" variant="caption" tone="muted">
+                Keep Mac awake while sessions run
+              </Typography>
+              <Switch
+                checked={keepAwakeEnabled}
+                onChange={onSetKeepAwakeEnabled}
+                ariaLabel="Keep Mac awake while sessions run"
+                testId="onboarding-keep-awake-toggle"
+              />
+            </div>
+          ) : null}
         </div>
-
-        {keepAwake ? (
-          <div className={safetyCardClass} data-testid="onboarding-keep-awake-step">
-            <div className={safetyCopyClass}>
-              <Typography as="strong" variant="smallBodyAlt" tone="default">
-                <Coffee size={12} weight="fill" /> Keep tasks running when I'm away
-              </Typography>
-              <Typography as="span" variant="caption" tone="faint" style={{ lineHeight: 1.55 }}>
-                Holds your Mac awake while a session is running, so long tasks don't stop when you
-                step away. Closing the lid on battery still sleeps.
-              </Typography>
-            </div>
-            <div className={safetyToggleClass} role="radiogroup" aria-label="Keep tasks running">
-              <button
-                type="button"
-                role="radio"
-                aria-checked={!keepAwakeEnabled}
-                data-active={!keepAwakeEnabled}
-                data-testid="onboarding-keep-awake-off"
-                onClick={() => onSetKeepAwakeEnabled(false)}
-              >
-                <Typography as="span" variant="caption" tone="inherit">
-                  Off
-                </Typography>
-              </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={keepAwakeEnabled}
-                data-active={keepAwakeEnabled}
-                data-testid="onboarding-keep-awake-on"
-                onClick={() => onSetKeepAwakeEnabled(true)}
-              >
-                <Coffee size={11} />{' '}
-                <Typography as="span" variant="caption" tone="inherit">
-                  Keep awake
-                </Typography>
-              </button>
-            </div>
-          </div>
-        ) : null}
       </motion.div>
     </div>
   );
@@ -164,8 +120,8 @@ const emptyCenterClass = css({
   zIndex: 1,
   display: 'grid',
   justifyItems: 'center',
-  gap: '18px',
-  width: 'min(440px, calc(100vw - 360px))',
+  gap: '24px',
+  width: 'min(460px, calc(100vw - 360px))',
   color: 'var(--text-2)',
   '& p': { margin: 0 },
 });
@@ -175,10 +131,6 @@ const heroClass = css({
   justifyItems: 'center',
   gap: '16px',
   marginBottom: '2px',
-});
-
-const proseClass = css({
-  maxWidth: '420px',
 });
 
 const actionsClass = css({
@@ -209,50 +161,20 @@ const actionsClass = css({
   },
 });
 
-const safetyCardClass = css({
+const defaultsClass = css({
   width: '100%',
+  marginTop: '10px',
+  borderRadius: '14px',
+  border: '1px solid var(--line)',
+  background: 'color-mix(in srgb, var(--surface-1) 70%, transparent)',
+});
+
+const rowClass = css({
+  minHeight: '48px',
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: '16px',
-  marginTop: '4px',
-  padding: '14px 16px',
-  borderRadius: '16px',
-  border: '1px solid var(--line)',
-  background: 'color-mix(in srgb, var(--surface-1) 80%, transparent)',
-  textAlign: 'left',
-});
-
-const safetyCopyClass = css({
-  display: 'grid',
-  gap: '3px',
-  minWidth: 0,
-  '& strong': { display: 'inline-flex', alignItems: 'center', gap: '6px' },
-});
-
-const safetyToggleClass = css({
-  display: 'inline-flex',
-  gap: '6px',
-  flexShrink: 0,
-  padding: '3px',
-  border: '1px solid var(--line)',
-  borderRadius: '999px',
-  background: 'color-mix(in srgb, var(--surface-2) 75%, transparent)',
-  '& button': {
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: '5px',
-    padding: '4px 11px',
-    borderRadius: '999px',
-    border: 0,
-    background: 'transparent',
-    color: 'var(--text-3)',
-    cursor: 'pointer',
-    transition: 'background 140ms ease, color 140ms ease',
-  },
-  '& button[data-active="true"]': {
-    background: 'var(--surface-hi)',
-    color: 'var(--text)',
-  },
-  '& button:hover': { color: 'var(--text)' },
+  padding: '8px 14px 8px 16px',
+  '& + &': { borderTop: '1px solid var(--line)' },
 });

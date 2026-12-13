@@ -30,7 +30,6 @@ export function DashboardSurface({
   onOpenSession,
   onCreateProject,
   onCreateGeneralSession,
-  onOpenSettings,
   onSetWorkspaceDefaultLaunchPolicy,
   keepAwakeEnabled,
   onSetKeepAwakeEnabled,
@@ -43,7 +42,6 @@ export function DashboardSurface({
   onOpenSession: (session: ShellSession) => void;
   onCreateProject: () => void;
   onCreateGeneralSession: () => void;
-  onOpenSettings: () => void;
   onSetWorkspaceDefaultLaunchPolicy: (next: LaunchPolicy) => void;
   keepAwakeEnabled: boolean;
   onSetKeepAwakeEnabled: (next: boolean) => void;
@@ -86,7 +84,6 @@ export function DashboardSurface({
       <EmptyState
         createProject={onCreateProject}
         createGeneralSession={onCreateGeneralSession}
-        openSettings={onOpenSettings}
         workspaceDefaultLaunchPolicy={shell.workspace.defaultLaunchPolicy}
         onSetWorkspaceDefaultLaunchPolicy={onSetWorkspaceDefaultLaunchPolicy}
         keepAwakeEnabled={keepAwakeEnabled}

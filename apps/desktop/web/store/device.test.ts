@@ -55,7 +55,6 @@ function render(device: ContextType<typeof DeviceContext>) {
       createElement(EmptyState, {
         createProject: noop,
         createGeneralSession: noop,
-        openSettings: noop,
         workspaceDefaultLaunchPolicy: {},
         onSetWorkspaceDefaultLaunchPolicy: noop,
         keepAwakeEnabled: true,

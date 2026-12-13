@@ -346,7 +346,6 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
               onOpenSession={openSessionFromDashboard}
               onCreateProject={() => openCreation('project')}
               onCreateGeneralSession={startGeneralSession}
-              onOpenSettings={() => setSurfaceMode('settings')}
               onSetWorkspaceDefaultLaunchPolicy={next => void setWorkspaceDefaultLaunchPolicy(next)}
               keepAwakeEnabled={shell.workspace.keepAwakeEnabled ?? false}
               onSetKeepAwakeEnabled={next =>
@@ -517,7 +516,6 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
                 <EmptyState
                   createProject={() => openCreation('project')}
                   createGeneralSession={startGeneralSession}
-                  openSettings={() => setSurfaceMode('settings')}
                   workspaceDefaultLaunchPolicy={shell.workspace.defaultLaunchPolicy}
                   onSetWorkspaceDefaultLaunchPolicy={next =>
                     void setWorkspaceDefaultLaunchPolicy(next)
