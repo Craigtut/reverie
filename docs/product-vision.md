@@ -73,7 +73,7 @@ The unit of value is parallelism plus continuity. A user might have a security a
 3. **Projects are helpful, not mandatory.** First run must not force a project.
 4. **Session continuity over feature sprawl.** The product is a resumable map of agent work, not an IDE.
 5. **A fast, native-quality terminal is core product value**, not a nice-to-have. See [`technical/terminal/`](technical/terminal/README.md).
-6. **Local-first trust.** The desktop app works fully with local state and no account. Optional remote access for the mobile companion uses a thin account-backed control plane, but session content and workspace state stay on the desktop.
+6. **Local-first trust.** The desktop works locally without an account. Optional remote access uses an authorized connection to the machine that owns the workspace. Each machine keeps its own data.
 7. **Dangerous / YOLO mode is explicit.** Off by default, opt-in, overridable per session.
 8. **Calm by default.** The interface should feel quiet and focused; the work is the agent output, not our chrome. See [`design-vision.md`](design-vision.md).
 
@@ -82,7 +82,7 @@ The unit of value is parallelism plus continuity. A user might have a security a
 - Not an IDE and not a thin wrapper around a single terminal component.
 - Not git-, worktree-, or repo-gated.
 - Not an issue tracker, PR tool, or developer-only information architecture.
-- No required accounts, cloud sync, or team features in the desktop core. The mobile companion may require an account for device introduction, signaling, push, TURN credentials, and subscription state.
+- No required accounts, cloud sync or team features in the desktop core. See the [runtime decision record](technical/runtime/README.md) for multi-machine access.
 
 ## How this evolves
 

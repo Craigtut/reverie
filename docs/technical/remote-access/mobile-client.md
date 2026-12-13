@@ -1,5 +1,7 @@
 # Remote access: the mobile client (React Native + Expo)
 
+> Superseded proposal. Keep this page for historical context. Use the [runtime decision record](../runtime/README.md) and [SSH connection design](../runtime/connections.md) for implementation. The WebRTC and hosted service approach has been retired.
+
 > The phone app is a React Native (Expo) client that renders the workspace dashboard, opens one session at a time, takes control of that session, sends input, and starts sessions. It reuses the desktop's TypeScript wire-decode logic as a shared package and renders the terminal into a `react-native-skia` canvas, not React DOM. It is open source, because the end-to-end-encryption claim is only credible if the client that does the encryption is auditable.
 
 ## Stack

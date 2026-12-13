@@ -1,5 +1,7 @@
 # Remote access: security and zero-knowledge model
 
+> Superseded proposal. Keep this page for historical context. Use the [runtime decision record](../runtime/README.md) and [SSH connection design](../runtime/connections.md) for implementation. The WebRTC and hosted service approach has been retired.
+
 > Session content is end-to-end encrypted between the user's own devices. The backend authenticates accounts and brokers the connection, but it cannot read terminal output or input, and it cannot silently man-in-the-middle a connection. This document is the threat model and the mechanisms that back the claim. It is public on purpose: an end-to-end-encryption claim is only credible if the client that performs it is open and auditable.
 
 ## What we promise, precisely

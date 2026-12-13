@@ -1,5 +1,7 @@
 # Remote access: the data-channel protocol (the boundary)
 
+> Superseded proposal. Keep this page for historical context. Use the [runtime decision record](../runtime/README.md) and [SSH connection design](../runtime/connections.md) for implementation. The WebRTC and hosted service approach has been retired.
+
 > What flows between the desktop peer and the mobile client once the WebRTC connection is up. It is the same message set the desktop WebView already consumes, retargeted from Tauri transports onto WebRTC data channels. The binary terminal-frame encoding is reused byte-for-byte; only the transport changes.
 
 This is the network analogue of [`../terminal/wire-protocol.md`](../terminal/wire-protocol.md). Read that first: the per-cell record, the frame encoding, the row-band encoding, and the generation rules are defined there and are unchanged here. This doc adds the channel layout, the control messages, and session multiplexing.

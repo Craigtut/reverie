@@ -4,6 +4,8 @@ A first-class system for sessions running different agent CLIs to coordinate wit
 
 This doc captures the product framing, the UX, the architecture, the required Cortex Code changes, and a phased build plan. It is the canonical plan for this feature. Build work for it should reference this doc rather than rederiving the design.
 
+See [cross-device MCP messaging](runtime/connections.md#cross-device-mcp-messaging) for the paired scope, destination approval and delivery rules across computers.
+
 ## Why this exists
 
 Reverie runs many terminal-based agent sessions in parallel. Users frequently want one agent to coordinate with another: hand off a design summary, ask a peer to update a diagram, share progress, pull context from a sibling investigation. Today the user is the only path between sessions: they read one terminal, paste into another. This burns time and breaks the calm-workspace feel.

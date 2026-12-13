@@ -1,5 +1,7 @@
 # Terminal
 
+> The [session host](../runtime/terminal-activity.md) owns the PTY and terminal history. A desktop restart reconnects to a live host. CLI resume applies after the host exits. The rendering and scrolling contracts below apply in both cases.
+
 Durable design docs for Reverie's terminal. This folder is the source of truth for how the terminal is built. It is written from first principles and the research, on purpose, before reading the current implementation, so we have a clean target to hold the build against.
 
 ## Scope right now
@@ -14,7 +16,7 @@ Two things that are easy to conflate, made explicit:
 Out of scope (these are simply not how Reverie works, not deferred milestones):
 
 - Search and any cross-session content index. A separate product feature; the terminal does not build for it.
-- Persisting terminal history of any kind. No transcript, no restore-from-disk, no history that survives a restart. The in-memory buffer is the whole scroll-back reach, and a restart resumes the CLI, which re-establishes its own session.
+- Persisting terminal history to disk. Scrollback lives only as long as its host.
 
 See [`decisions.md`](decisions.md) (D2) for why, and the Non-goals section in [`architecture.md`](architecture.md).
 

@@ -1,5 +1,7 @@
 # Remote access: architecture overview
 
+> Superseded proposal. Keep this page for historical context. Use the [runtime decision record](../runtime/README.md) and [SSH connection design](../runtime/connections.md) for implementation. The WebRTC and hosted service approach has been retired.
+
 > The desktop runs the agents and stays the source of truth. The phone is a remote control surface that reaches the desktop over a direct, end-to-end-encrypted WebRTC connection. A small backend authenticates the two devices and brokers the connection handshake, then gets out of the way. Session content never transits our servers.
 
 This is the contract-level view. The backend implementation is private; everything here is about the open client and the guarantees it relies on.

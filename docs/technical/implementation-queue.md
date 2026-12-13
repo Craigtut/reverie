@@ -1,5 +1,7 @@
 # Reverie Implementation Queue
 
+> Follow the [runtime status and implementation sequence](runtime/implementation.md#current-status) for the independent macOS session hosts. The older terminal sections below describe the renderer and the starting point for that work.
+
 This is the immediate build queue. It exists so the next work session starts from evidence instead of rediscovering the map. The terminal section below is current as of the v0 rebuild; the non-terminal sections predate that rebuild and carry a dated caveat where they sit.
 
 ## Terminal (v0 rebuild): current state
@@ -35,11 +37,11 @@ In rough priority order:
 
 The yardstick for "faithful to the design" is [`terminal/performance-and-acceptance.md`](terminal/performance-and-acceptance.md).
 
-## Process reaping on close/delete: Tier 1 landed, Tier 2 follow-up
+## Process cleanup on close, delete and startup
 
-**Tier 1 (landed 2026-06-03, commit `8298f91`).** Agent processes used to orphan because `set_session_archived` / `remove_session` only flipped DB flags; all termination relied on the frontend calling `terminate_session(terminalId)` with an **in-memory, frontend-only** binding that an HMR/store reset, a cold reload, or a crash drops. The backend is now authoritative: `TerminalSessionRuntime::terminate_for_session(session_id)` (`terminal/runtime.rs`) filters the live `sessions` map by session id and graceful-tree-kills each controller (the same `killpg`-on-setsid-leader path as `shutdown_all`). It is wired into three commands: `set_session_archived` (reap on archive), `remove_session` (reap before delete), and `start_session` (reap any stale process for the session *before* relaunch, so a lost binding can't leave two CLIs resuming one conversation). The focus/project cascade deletes (`delete_focus` / `delete_project`) reuse the same path via the shared `reap_session_runtime` helper, so purging a subtree leaves no orphaned CLI or live hook token. Companion to the frontend view/input desync fix (commit `3d00014`).
+The [desktop supervisor](../../apps/desktop/src-tauri/src/terminal/runtime.rs) owns termination even when no WebView is attached. Closing or deleting a session stops its live host. Archiving or deleting a topic or project stops its descendants. A duplicate launch is rejected. The viewer requests a fresh frame from the existing terminal instead.
 
-**Tier 2 (follow-up, not built).** Tier 1 only reaps processes the *current* app run still tracks. A process that survives a **crash or force-quit** (which skips the graceful `shutdown_all` / `kill_all_now` on `RunEvent::Exit`) outlives the app: after restart the in-process `sessions` map is empty, so nothing can find it. Observed in the wild: a codex `resume` from a days-old session still running after an app restart, untied to any DB row. Closing this needs **boot-time orphan reaping**: persist each spawn's process-group id plus enough identity (recorded cwd/argv) to survive PID reuse at launch, clear the record on clean exit, and on startup `SIGKILL` any survivor from a prior run whose session is gone/archived, verifying recorded identity before killing so a PID reused by an unrelated process is never hit. The separate native-session collision path is closed: Claude and Codex identity now comes from exact per-launch signals rather than cwd + mtime discovery.
+[Legacy cleanup](../../apps/desktop/src-tauri/src/terminal/orphans.rs) handles old in-process spawn records only. [Host recovery](runtime/session-host.md#boot-and-reconciliation) uses a separate registry. Losing the desktop leaves the PTY alive.
 
 ## Stack decisions now treated as settled
 
@@ -215,11 +217,8 @@ Stable stopping point:
 - Product shell texture has a first bounded pass: first-run intent, session status chips, native-resume language, empty states, cwd context, and safety/input affordance copy are present without turning the app into an IDE.
 - Cortex is the proven adapter path; Codex has command/runtime foothold; Claude is narrowed to installed-CLI validation plus metadata-only transcript capture.
 - Current next build work should be small and proof-gated: hide/relocate proof controls, replace temporary create buttons with real forms, add Codex/Claude capture scanners behind tests, and keep one adapter path boring before widening product behavior.
-- No Slack update needed unless one of those turns into a real product milestone, decision, or blocker.
 
-## Private hardening list
-
-Keep these as local builder notes unless they become a decision, blocker, or meaningful product milestone:
+## Hardening backlog
 
 - Re-check Cortex CLI version edges under longer sessions, especially `--resume`, `--model`, and dangerous/YOLO flag interactions across installed versions.
 - Tighten session-status language so captured/restorable sessions never read as dead after a controlled terminate or non-zero adapter exit. First UI hardening pass completed: session lists, terminal surface labels, and detail panels now derive status from the full session record, and native-session-backed exits show as resume-preserved instead of simply ended.
@@ -232,7 +231,6 @@ Keep these as local builder notes unless they become a decision, blocker, or mea
   - Replace the temporary `Focus`/`Session` create buttons with real forms that capture user intent, CLI choice, cwd, and dangerous-mode override without forcing Project setup. First pass completed: Focus creation now accepts a user title, Session creation captures title, agent kind, cwd, and per-session YOLO before persisting through the existing Tauri commands.
   - Make adapter failure/exit language user-facing rather than exposing raw `childSuccess=false`-style metrics too prominently.
   - Keep the next build seam focused on Cortex hardening before opening Claude/Codex adapter research, so one real adapter path becomes boring before the product widens.
-- Keep Slack quiet: share only decisions, blockers, meaningful milestones, or direct questions for Craig.
 
 ## Per-CLI lifecycle state: asymmetric by necessity
 

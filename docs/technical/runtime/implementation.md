@@ -1,0 +1,171 @@
+# Implementation sequence and handoffs
+
+[Decision record](README.md) · [Repository checks](../implementation-queue.md#checks-to-keep-green)
+
+## Current status
+
+The macOS desktop can replace its installed bundle while local terminals keep running. This covers the local user journey in batches 1 through 3. The later sections describe the target design and division of work. Use this table to distinguish implemented pieces from proposals.
+
+| Area | In the working tree | Still open |
+| --- | --- | --- |
+| Launch and supervision | [Host](../../../apps/desktop/src-tauri/src/terminal/host/mod.rs) runs the same executable in a private mode. One lock protects the workspace owner and one protects each session. The [launch helper](../../../apps/desktop/src-tauri/src/terminal/host/launch.rs) holds the real command until the host saves the process identity. | A group with no identifiable leader stays protected until it exits. A descendant that starts a separate OS session can escape process group cleanup. |
+| Shared runtime | [Session supervision](../../../packages/reverie-core/src/session_supervision.rs) owns recovery decisions and workspace transitions. [Idle policy](../../../packages/reverie-core/src/idle_policy.rs) requires positive, matching activity and resume evidence. | The desktop still wires host IPC and activity watches and owns the lifecycle lock shared by local and remote commands. |
+| Windows development build | [Native qualification](platforms.md#native-windows-development-build) covers a single x64 installer, ConPTY, Job Object cleanup, private named pipes, and reconnect through the real desktop executable. Device capabilities hide unsupported voice and power controls. | Verify interactive install, tray, WebView2, real CLI workflows and live replacement of locked files. Windows updater artifacts stay off. |
+| Device access | [Persistent pairing](connections.md#device-pairing-in-the-development-build) checks both installations and exact versions. The sidebar mixes active work in Now and groups Projects by computer. A single SSH connection carries session actions, [live terminals](connections.md#live-terminal-control) and [agent messages](connections.md#cross-device-mcp-messaging) both ways. | Rehearse installed upgrades and credential recovery with both desktop UIs. Verify live terminal handoff on two installed apps. Add remote native resume and approval cards. |
+| Reconnection | [Startup](../../../apps/desktop/src-tauri/src/workspace_startup.rs) protects recorded rows during normalization. The [audit](../../../apps/desktop/src-tauri/src/terminal/runtime/audit.rs) retries delayed hosts while healthy sessions stay usable. [The viewer](../../../apps/desktop/web/hooks/useTerminalRecovery.ts) binds by terminal ID and waits for a full frame. | The tray counts unresolved sessions. A malformed record blocks startup. Add per-session diagnostics and a safe recovery path for damaged records. |
+| Agent integration | [Ingress](../../../apps/desktop/src-tauri/src/terminal/ingress.rs) keeps hook and bridge addresses alive. While detached, a host holds up to 64 lifecycle messages and eight permission requests with their original timeouts. | The queue is in memory. A host exit can lose pending messages and a lost acknowledgement can cause redelivery. Bridge mutations in flight are never retried automatically. Verify real CLIs and pending decisions across releases. |
+| Lifecycle | [Quit](../../../apps/desktop/src-tauri/src/lifecycle.rs) handles native termination, the menu bar and busy confirmation. The [updater](../../../apps/desktop/src-tauri/src/updates.rs) checks signed contents and compatibility before preserving sessions. | Exercise a notarized release and the fallback prompt with an unresponsive WebView. |
+| Storage | [Schema upgrades](../../../packages/reverie-persistence/src/upgrade.rs) back up older databases and verify existing data before committing. The host registry lives alongside the v31 database. It stores operation receipts atomically with new sessions. | Multirow moves and reorders are serialized within the owner, but a process failure can still interrupt those SQL statements. |
+
+### Evidence from the macOS development build
+
+An isolated workspace ran a shell and a local stand-in for Claude through the normal adapter. Closing the window left the session running. After a forced desktop exit the process continued producing output. On reopen the terminal ID, child PID, native mapping and first scrollback rows matched. A hook sent while detached appeared in the recovered activity state. The original process accepted fresh input. Duplicate launch was refused. Explicit Quit cleared the run record and stopped the group, including a child that ignored SIGTERM.
+
+### Evidence from packaged macOS builds
+
+An isolated pair of debug bundles used ad hoc Apple signatures and a disposable Tauri signing key. The trial enabled a loopback update feed for its own test identifier. It used an existing build of the pinned Ghostty library after a clean Zig build failed on an undefined `INFINITY`. No production data, publishing credentials or real CLI account participated.
+
+- After a WebView reload the download remained staged. Tauri replaced the bundle and relaunched. The same stand-in CLI process accepted input, retained its earliest scrollback and sent activity through its original hook endpoint. A second session launched on the new build.
+- Changing the advertised host protocol blocked a live install. The original process kept working. Native Quit stopped the group, cleared its record and installed the staged package without reopening.
+- With one host suspended, the other session opened first. Resuming the delayed host restored it automatically. Cancelling a busy native Quit kept both alive. Confirming it stopped both groups.
+- A synthetic v29 workspace with committed data in the WAL retained session history and native references through migration and a second open. The second open created no additional backup.
+
+### Evidence after the lifecycle review
+
+- Blocked publication of the child identity on a real PTY launch. The test command never executed. With normal storage the same PID accepted input after reconnect.
+- Forced a workspace write failure during exit. The receipt stayed on disk and a duplicate launch was refused. Lifting the failure let the next audit finish. Killing the host of a separate test process that ignored hangup triggered verified group cleanup.
+- Simulated an update by preserving an expected terminal ID across a forced desktop restart while withholding its record. The app kept the journal and refused replacement. Restoring the record reattached the original process and cleared the journal.
+- Opened a private SQLite online copy of an installed v29 workspace. All pre-existing columns matched immediately after migration. The graph and native references survived normalization and a second boot. Restoring the retained backup and migrating again produced the same data. This exercised storage and workspace startup only. No CLI conversation was resumed.
+
+## How to work
+
+Deliver substantial, usable features. Keep moving through related changes until a user can do something new. During development add focused unit tests where a mistake would be costly or easy to repeat, such as launching a duplicate agent or losing a session mapping. Reuse existing checks. Build new test infrastructure only when it solves a concrete problem.
+
+At a feature boundary, walk through the real experience once with the integrated changes. The integrator owns broad checks and platform runs. Run them earlier only when a specific risk could change the implementation. Treat the scenarios throughout these documents as a reference for selecting checks. They do not each need a test, a report or a separate work item.
+
+## First milestone
+
+A user can launch a local agent, leave it working across a Reverie restart, and pick up in the same interactive terminal with its scrollback intact. Explicit Quit stops the agent. Build this path through the actual desktop before expanding into remote execution.
+
+Batches 1 and 2 are work areas for this one milestone. Start with the session identity, launch, attach and stop interfaces needed by the first real session. Connect the pieces as they become available. Defer remote protocol fixtures, platform matrices and performance sweeps until the relevant work lands or a concrete risk warrants them.
+
+## Batch 1. Extract behavior while keeping the current runtime live
+
+One integrator owns shared contracts and workspace wiring. Each implementation agent owns a working part of the feature and the focused checks that matter for it. Keep the current application operational during extraction.
+
+| Area | Owns | Hand back |
+| --- | --- | --- |
+| 1A. Runtime writer | New runtime modules, domain launch and mutation methods | Typed handlers, serialized writes, reservation and commit events. |
+| 1B. Storage | Persistence crate and migration fixtures | Backup guard, atomic version stamps, install identity, intent and receipt repository, interrupted upgrade tests. Coordinate repository traits with 1A. |
+| 1C. Terminal engine | New engine, Ghostty and wire modules, native test fixtures | One VT worker with replaceable sinks, attach Full, read rows, resize and mode tests. Keep compatibility imports for the debug example. |
+| 1D. Activity | Correlator, watch bindings, hook fact conversion and bridge registration interfaces | Run-scoped ingestion without AppHandle, replay and gap tests. Preserve CLI identity contracts. |
+| 1E. Viewing client | Client reducer, machine-qualified navigation and projection fixtures | Snapshot plus delta reducer, stale selection and binding tests, existing desktop renderer still usable. |
+| 1F. Platform adapters | OS-specific process identity, local IPC and containment | Launch and clean up the local agent independently of the window. Keep Windows support possible at the same boundary. |
+
+Integrator alone edits root manifests, shared exports, `main.rs`, `commands.rs`, existing `terminal/runtime.rs`, workspace composition and top-level scripts during this batch. Define extraction seams first, then import each area's modules. Do not have multiple people move the same worker or split a large type across files without moving state ownership. Limit compatibility wrappers to the cutover.
+
+Move directly into the independent host as each interface is ready. Keep new host work in an isolated dev workspace until recovery and cleanup work together.
+
+## Batch 2. Independent hosts and crash recovery
+
+| Area | Depends on | Work |
+| --- | --- | --- |
+| 2A. Session host | 1C, 1F | Bootstrap, exclusive lock, authenticated IPC, child containment, bind/seed, host fact cursor, exit receipt. |
+| 2B. Supervisor | 1A, 1B, 1F | Reservations, durable batches, union discovery, boot ordering, owner fencing, conflict and recovery reporting. |
+| 2C. Agent ingress | 1D, 2A contract | Move HTTP waiters and stable bridge endpoints to the host. Reconstruct runtime watchers, bridge registrations and pending decisions. |
+| 2D. Desktop bindings | 1E, 2B contract | Replace implicit restart with attach, remove frontend pre-kills, handle status while recovering, detach and resubscribe. |
+
+Wire startup recovery and explicit quit into the dev desktop for hosted sessions. Select one engine per data root. Never let the legacy and new engines launch the same session or sweep each other's records. A failed attach cannot fall through to legacy spawn.
+
+**Milestone check.** Once the desktop flow works end to end, interrupt Reverie during an active task and reopen it. Confirm the same agent process made progress, scrollback remains available and input works. Quit explicitly and verify cleanup. Extend this walkthrough for adapter-specific behavior when changing hooks or approvals.
+
+## Batch 3. Desktop lifecycle and update cutover
+
+1. Native shell owner adds tray, hide/restore, native confirmation, singleton activation and a shared Rust quit/update controller. Check windowless behavior with the WebView actually gone.
+2. Packaging owner stages the signed host and helpers, verifies old helper paths, update compatibility metadata, installation locks, old payload retention and safe cleanup. Rehearse failed install and failed relaunch.
+3. Storage owner rehearses [the migration](updates-migration.md) with copied fixtures and a second boot. Verify backup and restore using disposable roots. Record any unrecoverable legacy session cases before broad rollout.
+4. Integrator makes the recovered host path the default and removes the old unconditional exit kill and boot normalization. Move update preparation ahead of installer entry. Remove legacy UI shutdown ownership. Keep the legacy record reader isolated.
+
+**Milestone check.** Use a packaged build to update during live work, then reopen the same session and start a new one. Verify migration on a disposable copy of an existing workspace. Confirm that explicit quit with a staged update still stops local work. This delivers local continuity independently of networking.
+
+## Batch 4. Windows and multi-machine work
+
+4A has a working [native development build](platforms.md#native-windows-development-build). The first 4B slice connects the read-only Devices panel to an opt-in owner. A test viewer reached a disposable owner over system SSH with the actual bundled relay binary staged in its expected location. A fresh code matched before approval. The viewer loaded 50 visible sessions across three pages and excluded an archived session. Killing just the SSH subprocess cleared the view. A new SSH connection restored it without another approval, and explicit disconnect closed the owner's grant. This trial used a fixture repository and the native client. It did not exercise an interactive desktop or the reverse connection.
+
+The first 4C slice adds scoped creation, receipt lookup and optional exact-run stop. In a disposable workspace, a test viewer selected a project topic and Codex CLI through the SSH relay. A temporary Windows harness connected the real grant handler and SQLite store to the native session host. A stand-in executable verified the working directory and received a flag-shaped prompt as text. The trial interrupted SSH after the child started and before the reply. On reconnect the viewer recovered the original receipt under a new connection ID, saw one running session and stopped that run. The owner confirmed exit, one session row and a closed grant. This covered neither the interactive desktop binding nor a real CLI account.
+
+The [saved device implementation](connections.md#product-direction-for-saved-devices) replaces the temporary invitation and project permission picker described in the earlier trials. Pairing is manual by SSH destination. No discovery, SSH credential setup or permission tiers. A cross-platform trial used the native device managers, system SSH and the relay with fixture repositories and a test session handler. Both sides compared a fresh code and issued a create request on the same connection. Restarting the managers with serialized rosters and mismatched versions exposed no workspace. Matching versions reconnected without confirmation. Removing the viewer on the owner blocked the old pairing. A separate Windows test exercised DPAPI. The trial did not use installed interactive windows or live CLI accounts.
+
+Wire v3 adds a bounded binary terminal stream. A paired local test passed terminal data and history larger than one encrypted fragment in both directions and rejected stale input. A separate macOS trial connected the runtime lease to a real shell and Ghostty. Paste, Enter, output, resize, history and local takeover succeeded. A browser trial with a simulated peer exercised canvas input and reconnect. These checks exercised separate boundaries.
+
+Wire v4 adds a live agent directory and ordered messaging on the paired connection. The [paired runtime test](../../../packages/reverie-core/src/peer/worker/tests.rs) uses local IPC, the encrypted device protocol and two connection services. It covers matching session IDs in separate workspaces, approval on the destination, two-way messages across a reconnect and rejection after registration replacement. It uses in-memory repositories and calls the services directly. A [delivery test](../../../packages/reverie-core/src/connection_service/paired/tests.rs) drops a receipt and verifies that replay writes once, unread notifications leave the message available, and a reply racing a close gets no delivery confirmation.
+
+Next, check the complete path between two installed desktops with a real project and MCP helpers, including keychain access after a signed update. Exercise approval cards and native resume separately. Retain device capabilities and owner-side safety checks without adding a permissions form.
+
+| Area | Inputs | Exit evidence |
+| --- | --- | --- |
+| 4A. Windows desktop | Platform probes, host and lifecycle | Real installed Windows build, native PTYs, hooks, tray, no speech affordances, per-CLI results, installed update under load. |
+| 4B. Device transport | Typed operations, projection tests | SSH relay, host verification, local grant enrollment, revocation, reconnect and framing tests. No open network listener added to Reverie. |
+| 4C. Remote operations | Writer, lease contracts, command receipts | Create on target, authorize, query uncertain outcome, resume and stop exact run. Race two clients. Deny privilege changes. |
+| 4D. Multi-machine UI | Client reducer, capability fixtures | Machine selection, scoped creation and navigation, aggregate attention, offline and control states, foreground reclaim and correct terminal handoff. |
+| 4E. [Cross-device MCP](connections.md#cross-device-mcp-messaging) | Device link and connection service | A Mac agent discovers a Windows agent and exchanges messages both ways using the existing bridge. Verify reconnect, duplicate delivery and removal. |
+| 4F. Integration | All five areas | Two real machines exercise each direction, including upgrade, loss of network and local quit while viewing remote work. |
+| 4G. [Pre-release security review](#pre-release-security-review) | Installed desktop builds | Record findings and remaining risks before enabling remote access in production. |
+
+Keep remote operations behind explicit enablement. Do not make installing SSH or Tailscale a prerequisite for local use. Confirm that a remote-capable build still launches with no network and no configured account. Mobile, USB and downloadable headless builds require separate product decisions after this milestone.
+
+## Pre-release security review
+
+Use the two-machine integration exercise for these checks. Record the result and any follow-up beside each item. Use disposable data and keep keys, hostnames, terminal contents and raw SSH logs out of the report.
+
+- [ ] **Device trust and revocation.** Review Keychain and DPAPI storage, lost-device removal, key replacement and re-pairing. Confirm removal cuts off open streams and pending commands, including after reconnect. Explain that separate SSH credentials remain valid.
+- [ ] **Sensitive data.** Check logs, crash reports, diagnostics and caches for input, pasted secrets, terminal output and MCP bodies. Distinguish intentional history on the owner from temporary data on the viewer.
+- [ ] **Lock, sleep and wake.** Test both ends. Decide when to release control, hide a stale screen and require local reauthentication. Evaluate Touch ID or Windows Hello without stopping background agents. Verify no queued input is replayed.
+- [ ] **Peer input.** Review malformed and oversized frames, history and command limits, and stale connection, lease or run IDs. Verify local takeover prevents subsequent remote writes.
+- [ ] **[MCP authorization](connections.md#cross-device-mcp-messaging).** Check sender identity, cross-project consent, duplicate messages, revocation and session replacement. No forwarding to a third device or interpreting a message as tool approval.
+- [ ] **Post-quantum migration.** Verify negotiated SSH key exchange on each supported route, including reconnects. Track SSH authentication, Noise identity and key agreement, app signing and update signatures separately. Check that older peers still work when local SSH policy allows classical key exchange.
+
+### SSH key exchange finding, 2026-12-12
+
+A mixed-version OpenSSH trial negotiated classical key exchange even though the client preferred a hybrid. Requiring a hybrid failed before login. Verify the negotiated result for each supported combination.
+
+Reverie [prefers hybrid key exchange](connections.md#transport-and-persistence) and allows classical fallback within the effective SSH policy. Check both a hybrid-capable pair and the older Windows route before release. Reverie discards SSH stderr and does not display a negotiated-security badge. The [Noise layer](../../../packages/reverie-peer/src/wire.rs) still uses X25519. Hybrid SSH addresses passive recording of the network link and does not upgrade the authentication keys or protect a compromised endpoint.
+
+See [OpenSSH's migration guidance](https://www.openssh.org/pq.html) and the [NSA announcement for National Security Systems](https://www.nsa.gov/Press-Room/News-Highlights/Article/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/).
+
+## Optional scenarios by risk
+
+Pick cases when the changed code, an observed failure or a release risk calls for them. A short manual check can be enough. Automate a case when it protects an important invariant or saves repeated work.
+
+| ID | Fault or scenario | Required observation |
+| --- | --- | --- |
+| L1 | Hide, destroy and reopen window, then repeat with main process killed | Same child start identity and RunKey, monotonic progress, fresh Full, no second launch. |
+| L2 | Crash after reservation, after spawn, before Started commit and after child exit | Exactly one known outcome or a visible unresolved state. No blind replay. |
+| L3 | Partial quit during concurrent launch, archive subtree, child ignores graceful stop | Durable scope excludes new starts. All verified descendants accounted for before cleanup. |
+| L4 | PID reuse, damaged registry, duplicate host, stale record, dev/release collision | No unrelated kill, no duplicate launch, healthy sessions still accessible. |
+| L5 | Detach during approval, activity and agent-to-agent message | Same pending identity and remaining deadline, no implicit grant, no duplicate delivery claim. |
+| T1 | Continuous redraw, hidden and slow subscriptions, stale history after resize | Stable row coverage and generation, no stuck input, bounded queues and worker progress. |
+| T2 | 1, 8, 32 live fixtures with one focused | Compare CPU, private memory, handles, threads, queue depth, paint and echo latency to baseline. Investigate regressions before selecting a host cost limit. |
+| U1 | Signed update, incompatible release, launcher path replacement, installer exits early | Preserved runs or clear deferral, helper still usable, correct upgrade intent. |
+| M1 | WAL, legacy schema, missing native history, duplicate IDs and interrupted migration | IDs, edges, metadata and mappings preserved. Recovery tested twice. |
+| W1 | Native Windows build, cold install, tray reopen, update and explicit quit | No toolchain PATH reliance, no hidden voice initialization, verified native tree cleanup. |
+| R1 | Remote create reply lost, reconnect, switch machines during async lookup | One target session and one local launch on the intended owner. |
+| R2 | Simultaneous controllers, local reclaim, revoked access and stale input | At most one authority for input/resize. No stale writes or automatic privilege elevation. |
+| R3 | Offline startup, viewer quits, remote host restarts | Local work remains available. Remote processes stay under their own owner. |
+
+## Checks and operating rules
+
+Use narrow tests during each extraction. Current commands include `cargo test -p reverie-core`, `cargo test -p reverie-persistence`, `npm run test:unit`, `npm run test:web:harness` and `node scripts/run-with-zig.mjs cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml`. Keep the [existing full gate](../implementation-queue.md#checks-to-keep-green) at integration boundaries. Run `npm run test:unit` separately since the current `npm run check` script does not include it. Include the host build in the existing integration checks when it lands.
+
+Use [agent automation](../agent-automation.md) only in the gated dev channel. A real packaging test needs isolated, signed test builds and a controlled update feed. Never expose automation through the peer protocol. For local focused terminal measurement preserve the [current budgets](../terminal/performance-and-acceptance.md), including 60 fps foreground painting and echo comfortably below 50 ms. Report network latency separately. Capture medians, p95, peaks, test workload and machine class. Never include prompts, raw frames, credentials or real workspace data in shared traces.
+
+## Decisions to revisit with evidence
+
+| Question | Working choice | What changes it |
+| --- | --- | --- |
+| Cost of one process per terminal | Keep one host per run. | If resource use becomes a concern, use T2. Consider grouping only after isolating private memory and wakeup costs and quantifying larger failure scope. |
+| Owner never returns after crash | Preserve uncertain work, record exits, surface unresolved ownership on next launch. | Decide on bounded restart or independently proven idle retirement after long-detach tests. No silent timer for active work. |
+| Runtime file layout | Test bundle replacement first. | Pin immutable companion files at launch if updater, trust or file locks require it. |
+| Compatibility span | Preflight every live build and defer unproven combinations. | Set a supported window after multi-generation tests. |
+| Remote authorization | Trusted SSH user plus revocable application grant, restricted access separately qualified. | Security review and native key/relay tests before enabling remote writes. |
+| Headless and mobile | Compile boundary proofs only. | Select a shell, renderer or deployment system when the product is prioritized. |

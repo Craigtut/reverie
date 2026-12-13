@@ -1,5 +1,7 @@
 # Remote access (mobile companion)
 
+> Superseded proposal. Keep this page for historical context. Use the [runtime decision record](../runtime/README.md) and [SSH connection design](../runtime/connections.md) for implementation. The WebRTC and hosted service approach has been retired.
+
 Durable design docs for reaching a running Reverie desktop from a phone. The desktop keeps running the agents; the phone is a remote control surface. The connection is peer-to-peer WebRTC, end-to-end encrypted, brokered by a backend that can never read session content.
 
 These docs describe the **public, client-side** half of the feature: what the open-source desktop and mobile apps do, the protocol that flows between them, and the security model. The **backend** (the signaling, auth, push, TURN, and billing service) is proprietary and documented separately in a private repository. The split is deliberate and it follows the Signal posture: the client that does the encryption is open and auditable, the hosted service is the business.

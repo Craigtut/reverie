@@ -1,5 +1,7 @@
 # Remote access: the desktop peer (Rust)
 
+> Superseded proposal. Keep this page for historical context. Use the [runtime decision record](../runtime/README.md) and [SSH connection design](../runtime/connections.md) for implementation. The WebRTC and hosted service approach has been retired.
+
 > The desktop side of a remote connection is a WebRTC peer embedded in the existing Tauri app, built on the `str0m` crate, wired directly into the terminal runtime. It holds the always-on doorbell connection to the backend, answers connection requests, and once a phone takes control of a session, resizes that session and streams frames over a direct, end-to-end-encrypted data channel. This is not a new service; it runs inside the app that already owns the PTYs.
 
 ## Why the peer lives in the Rust app, not the WebView

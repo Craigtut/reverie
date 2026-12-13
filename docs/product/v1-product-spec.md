@@ -29,7 +29,7 @@ The central promise: **come back later and pick up exactly where your agent work
 4. **Projects are helpful, not mandatory**: first run must not force a project.
 5. **Generic language first**: avoid overindexing on issues, branches, worktrees, pull requests, or other developer-only concepts.
 6. **Progressive disclosure**: developer-specific features can appear later as opt-in affordances.
-7. **Local-first trust**: the desktop core stores state locally and does not require an account or cloud service. Optional mobile remote access may use a thin account-backed control plane for device introduction, signaling, push, TURN credentials, and subscription state, but it does not sync or store session content in the cloud.
+7. **Local-first trust.** The desktop core stores state locally and works without an account or cloud service. Future [remote access](../technical/runtime/connections.md) connects an authorized viewer to the machine where the agent runs.
 8. **Dangerous mode is explicit**: off by default, opt-in during onboarding/settings, overridable per session.
 
 ## Core information architecture
@@ -231,9 +231,9 @@ Needs dedicated adapter research for:
 - Project templates.
 - Session notes or summaries.
 - MCP/skills management.
-- Optional mobile remote access, gated behind sign-in for users who want it.
+- Optional mobile remote access over an existing private network.
 - Cloud sync for settings/session state.
-- Team/account features beyond the mobile remote-access control plane.
+- Team and account features remain outside v1.
 
 ## Explicit non-goals for v1
 

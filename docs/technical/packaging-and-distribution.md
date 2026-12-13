@@ -125,7 +125,7 @@ linked dylib aborts at startup if unresolved, so this is conclusive). A local
 bundle without Apple credentials is ad-hoc signed and is for install smoke tests,
 not distribution.
 
-## The reverie-bridge helper sidecar
+## Bridge helpers and peer relay
 
 The inter-agent connection bridge hands each agent CLI (Claude Code, Codex,
 Cortex) an absolute path to a helper binary (`reverie-bridge`) and lets the CLI
@@ -135,6 +135,8 @@ command hook: Codex runs it on each lifecycle event, and it forwards the hook
 JSON from stdin into the desktop app's localhost hook server at `/hooks/codex`.
 All three must exist on disk at the path written into the CLI's config, or the
 agent reports `MCP client failed to start: No such file or directory`.
+
+The fourth binary, `reverie-peer`, is the [SSH relay](runtime/connections.md#device-pairing-in-the-development-build). Only an SSH login starts it. It has no agent bridge credentials. Keep it next to the desktop executable in the default installation directory.
 
 The load-bearing invariant is **the helper lives next to the desktop binary**.
 `resolve_bridge_binaries` (in `connection_commands.rs`) writes
@@ -153,8 +155,8 @@ reverie-bridge`, no Zig needed) and copies each binary to:
 
 - `apps/desktop/src-tauri/binaries/<name>-<target-triple>` (gitignored): the
   Tauri `externalBin` staging location. `tauri.conf.json > bundle > externalBin`
-  lists `binaries/reverie-bridge`, `binaries/reverie-bridge-preturn-hook`, and
-  `binaries/reverie-codex-hook`; the bundler copies them into `Contents/MacOS/`
+  lists `binaries/reverie-bridge`, `binaries/reverie-bridge-preturn-hook`,
+  `binaries/reverie-codex-hook` and `binaries/reverie-peer`. The bundler copies them into `Contents/MacOS/`
   (triple suffix stripped) and signs them next to the main binary.
 - `apps/desktop/src-tauri/target/<profile>/<name>`: next to the dev/run desktop
   binary, so `current_exe().parent()` resolves in `npm run dev` / `run:release`.
@@ -212,21 +214,9 @@ Until then, bundling the self-contained dylib is the lower-risk path.
 Tracking item: file an upstream issue/PR on `libghostty-vt-sys` for a complete
 static-link option, then revisit.
 
-## Other platforms (out of scope)
+## Other platforms
 
-Reverie targets **macOS (Apple Silicon) only**. Windows and Linux are not
-release targets, and the CI/release pipelines build only macOS.
-
-Windows could not ship today even if it were in scope: `libghostty-vt-sys` 0.1.1
-(the latest published version) has no Windows build path. Its build script
-asserts a `.so`/`.dylib` output and `panic!`s on any non-darwin/non-linux Zig
-target, so a Windows build fails at the library step. The VT core itself is
-portable Zig and upstream lists Windows as a *planned* target, so this could
-change. If Reverie ever revisits Windows, packaging is simple: Windows has no
-rpath, and its loader searches the executable's own directory first, so the DLL
-ships next to the `.exe` via a `bundle.resources` map (the installer co-locates
-them, so users still get a single installer). Linux would mirror macOS with an
-`$ORIGIN`-relative rpath. Neither is in scope now.
+The current release workflow targets Apple Silicon macOS. The earlier Windows limitation in `libghostty-vt-sys` 0.1.1 does not describe the pinned 0.2.0 build script. Windows target mappings and DLL lookup exist. Native linking, packaging and installed updates still need verification. See [Windows qualification](runtime/platforms.md) and the proposed [desktop update sequence](runtime/updates-migration.md).
 
 ## On-device speech (Swift build, runtime model, microphone)
 
@@ -360,10 +350,7 @@ architectures and lipo-ing the dylib.
 
 ## Auto-updates
 
-Reverie updates itself through the Tauri v2 updater plugin
-(`tauri-plugin-updater` + `tauri-plugin-process`), wired so an update never
-interrupts running agent sessions. Read this before touching anything in the
-updater path.
+The Rust desktop owns the Tauri v2 updater and the decision to preserve or stop sessions. The WebView requests actions and displays progress. It has no direct installer or restart capability.
 
 ### How it works
 
@@ -392,11 +379,9 @@ updater path.
   when `is_dev_channel`) and never reaches out. The browser harness is disabled
   the same way (no Tauri runtime).
 
-### The UX, and why it never auto-relaunches
+### When an update takes effect
 
-Reverie runs many long-lived agent sessions in parallel, so an unprompted
-relaunch would be the single most destructive action in the app. The design
-keeps updates ambient and lets the user own the relaunch moment:
+Reverie leaves the relaunch decision to the user. The desktop binary also runs in a private session host mode. Each existing host stays in memory while the new desktop starts.
 
 - A delayed first check after boot, then every six hours, plus a manual **Check
   for updates** button in Settings → General (auto-check / auto-download
@@ -404,23 +389,12 @@ keeps updates ambient and lets the user own the relaunch moment:
 - A new version downloads silently in the background. When it is staged, a quiet
   informational toast appears and a persistent **Relaunch to update** affordance
   shows just above the Settings item in the rail (`UpdateNavRow`).
-- **Relaunch is user-initiated and safety-gated.** It routes through the exact
-  in-flight-work gate the quit flow uses (`collectBusySessions`): if an agent is
-  mid-work the user gets the same confirmation as on quit. On confirm the
-  frontend installs the bundle, calls `prepare_update_relaunch` (graceful session
-  teardown + shutdown flag, the `confirm_quit` teardown minus the exit so the
-  restart is not re-deferred), then `relaunch()`.
-- **Install-on-quit.** If an update is staged, a normal quit also applies it
-  (`useAppQuit` installs before `confirm_quit`), so the next launch is already
-  updated with no explicit relaunch.
+- **Relaunch to update** invokes `install_update_and_relaunch`. Rust freezes new launches, verifies live hosts and checks the protocol in the signed bundle. Compatible hosts keep running. If the contract changed, the app keeps the download staged and explains when it can install.
+- **Quit** asks about busy work, stops local hosts and verifies cleanup before installing a staged package. It stays closed.
 
-Code map: `services/updateApi.ts` (the guarded plugin calls + live `Update`
-handle), `hooks/useAutoUpdate.ts` (check/download orchestration + the
-`relaunchToUpdate` action), `store/updateStore.ts` (serializable status),
-`components/nav/UpdateNavRow.tsx` and
-`components/settings/SoftwareUpdateSection.tsx` (UI). Backend: the
-`updater_status` and `prepare_update_relaunch` commands in `commands.rs` and the
-two plugin registrations in `main.rs`.
+The updater requires a signed version. When signing a test archive manually, supply `--app-version` matching the bundle and feed. The signed archive must include the four helper executables and Ghostty. Keep `ReverieSessionHostProtocol` in Info.plist aligned with the host, frame and helper contracts. See [update compatibility](runtime/updates-migration.md) and [packaged trial results](runtime/implementation.md#evidence-from-packaged-macos-builds).
+
+[updates.rs](../../apps/desktop/src-tauri/src/updates.rs) owns the verified download and install. [lifecycle.rs](../../apps/desktop/src-tauri/src/lifecycle.rs) coordinates Quit. The frontend uses `services/updateApi.ts`, `hooks/useAutoUpdate.ts` and `store/updateStore.ts` to drive the navigation and Settings controls.
 
 ### One-time setup (key custody)
 
@@ -457,7 +431,7 @@ public key *before* the old installs can accept anything signed by the new key.
 - [x] `DYLD_LIBRARY_PATH` removed from `npm run` scripts.
 - [x] macOS `.app` + `.dmg` produced locally via `npm run bundle`.
 - [x] Release workflow fails fast unless Apple signing/notarization secrets are present.
-- [x] Updater wired: `tauri-plugin-updater` + `tauri-plugin-process`, `createUpdaterArtifacts`, capabilities, UI, install-on-quit.
+- [x] Rust updater, signed artifacts, desktop controls and install on quit are wired.
 - [x] Updater minisign public key pasted into `tauri.conf.json`.
 - [x] Release workflow fails fast unless `TAURI_SIGNING_PRIVATE_KEY` + `_PASSWORD` are present.
 - [x] `plugins.updater.endpoints[0]` points at the real release repo slug.
