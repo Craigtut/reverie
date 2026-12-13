@@ -25,7 +25,7 @@ use crate::domain::{
     ReentrySummary, Session, SessionId, SessionStateTimeline, SessionStatus, ThemeMode, Workspace,
     WorkspaceId, WorkspaceSnapshot,
 };
-use crate::repository::WorkspaceRepository;
+use crate::repository::{WorkspaceOrder, WorkspaceRepository};
 use crate::terminal::TerminalSpawnSpec;
 
 /// Stable id for the single local workspace, so it is identical across restarts
@@ -336,7 +336,6 @@ impl WorkspaceService {
             }
         }
         updated.bookmark = bookmark.or(updated.bookmark);
-        self.repo.upsert_project(&updated)?;
 
         // Repoint the cwds of this project's sessions that lived under the old
         // folder, so they reopen in place after the move. Sessions reach a
@@ -347,16 +346,15 @@ impl WorkspaceService {
             .filter(|focus| focus.project_id == Some(project_id))
             .map(|focus| focus.id)
             .collect();
-        for session in &snapshot.sessions {
-            if !focus_ids.contains(&session.focus_id) {
-                continue;
-            }
-            if let Some(new_cwd) = repoint_under(&session.cwd, &old_path, &new_path) {
-                let mut moved = session.clone();
-                moved.cwd = new_cwd;
-                self.repo.upsert_session(&moved)?;
-            }
-        }
+        let cwds: Vec<_> = snapshot
+            .sessions
+            .iter()
+            .filter(|session| focus_ids.contains(&session.focus_id))
+            .filter_map(|session| {
+                repoint_under(&session.cwd, &old_path, &new_path).map(|cwd| (session.id, cwd))
+            })
+            .collect();
+        self.repo.relocate_project(&updated, &cwds)?;
         Ok(())
     }
 
@@ -854,14 +852,8 @@ impl WorkspaceService {
     /// without renumbering the whole list.
     pub fn reorder_focuses(&self, ordered_ids: Vec<FocusId>) -> Result<WorkspaceSnapshot> {
         self.mutate(|| {
-            let snapshot = self.repo.load_snapshot()?;
-            for (index, id) in ordered_ids.iter().enumerate() {
-                if let Some(focus) = snapshot.focuses.iter().find(|focus| focus.id == *id) {
-                    let mut updated = focus.clone();
-                    updated.sort_order = (index as i64) * 10;
-                    self.repo.upsert_focus(&updated)?;
-                }
-            }
+            self.repo
+                .apply_order(WorkspaceOrder::Focuses(&ordered_ids))?;
             Ok(())
         })
     }
@@ -870,14 +862,8 @@ impl WorkspaceService {
     /// the left nav). Unknown ids are skipped; `sort_order` is spaced by 10.
     pub fn reorder_projects(&self, ordered_ids: Vec<ProjectId>) -> Result<WorkspaceSnapshot> {
         self.mutate(|| {
-            let snapshot = self.repo.load_snapshot()?;
-            for (index, id) in ordered_ids.iter().enumerate() {
-                if let Some(project) = snapshot.projects.iter().find(|project| project.id == *id) {
-                    let mut updated = project.clone();
-                    updated.sort_order = (index as i64) * 10;
-                    self.repo.upsert_project(&updated)?;
-                }
-            }
+            self.repo
+                .apply_order(WorkspaceOrder::Projects(&ordered_ids))?;
             Ok(())
         })
     }
@@ -885,14 +871,8 @@ impl WorkspaceService {
     /// Reorder sessions within a focus (topic) to match the given id order.
     pub fn reorder_sessions(&self, ordered_ids: Vec<SessionId>) -> Result<WorkspaceSnapshot> {
         self.mutate(|| {
-            let snapshot = self.repo.load_snapshot()?;
-            for (index, id) in ordered_ids.iter().enumerate() {
-                if let Some(session) = snapshot.sessions.iter().find(|session| session.id == *id) {
-                    let mut updated = session.clone();
-                    updated.sort_order = (index as i64) * 10;
-                    self.repo.upsert_session(&updated)?;
-                }
-            }
+            self.repo
+                .apply_order(WorkspaceOrder::Sessions(&ordered_ids))?;
             Ok(())
         })
     }
@@ -940,14 +920,8 @@ impl WorkspaceService {
             let index = target_index.min(order.len());
             order.insert(index, session_id);
 
-            for (position, id) in order.iter().enumerate() {
-                if let Some(session) = snapshot.sessions.iter().find(|s| s.id == *id) {
-                    let mut updated = session.clone();
-                    updated.focus_id = target_focus_id;
-                    updated.sort_order = (position as i64) * 10;
-                    self.repo.upsert_session(&updated)?;
-                }
-            }
+            self.repo
+                .apply_order(WorkspaceOrder::MoveSessions(target_focus_id, &order))?;
             Ok(())
         })
     }

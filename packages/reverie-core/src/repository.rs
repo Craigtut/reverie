@@ -6,11 +6,12 @@
 //! service's unit tests (and any future headless/harness use) without a real
 //! database, mirroring the frontend's fixture-runtime pattern.
 //!
-//! The trait is incremental and by-id: callers mutate one entity at a time and
+//! The trait is incremental and by-id: callers mutate affected rows and
 //! read the whole [`WorkspaceSnapshot`] when they need it. There is
 //! deliberately no bulk `save_snapshot`; rewriting the entire graph on every
 //! mutation was the previous design's central flaw.
 
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
 use crate::activity::ActivityState;
@@ -35,6 +36,30 @@ pub enum PersistenceError {
 
 pub type RepoResult<T> = Result<T, PersistenceError>;
 
+/// One ordered list. A session move also assigns the destination topic.
+#[derive(Clone, Copy)]
+pub enum WorkspaceOrder<'a> {
+    Projects(&'a [ProjectId]),
+    Focuses(&'a [FocusId]),
+    Sessions(&'a [SessionId]),
+    MoveSessions(FocusId, &'a [SessionId]),
+}
+
+impl WorkspaceOrder<'_> {
+    pub fn positions(self) -> impl Iterator<Item = (uuid::Uuid, i64)> {
+        let ids = match self {
+            Self::Projects(ids)
+            | Self::Focuses(ids)
+            | Self::Sessions(ids)
+            | Self::MoveSessions(_, ids) => ids,
+        };
+        ids.iter()
+            .copied()
+            .enumerate()
+            .map(|(i, id)| (id, i as i64 * 10))
+    }
+}
+
 /// Incremental, by-id persistence of the workspace graph. Implementations must
 /// be `Send + Sync` so the service can be shared as Tauri managed state.
 pub trait WorkspaceRepository: Send + Sync {
@@ -58,6 +83,12 @@ pub trait WorkspaceRepository: Send + Sync {
     fn upsert_project(&self, project: &Project) -> RepoResult<()>;
     fn upsert_focus(&self, focus: &Focus) -> RepoResult<()>;
     fn upsert_session(&self, session: &Session) -> RepoResult<()>;
+
+    /// Commit all positions and any parent change together. Skip unknown ids.
+    fn apply_order(&self, order: WorkspaceOrder<'_>) -> RepoResult<()>;
+
+    /// Commit the project's location and every repointed session cwd together.
+    fn relocate_project(&self, project: &Project, cwds: &[(SessionId, PathBuf)]) -> RepoResult<()>;
 
     /// Hard-delete a session row. Errors [`PersistenceError::NotFound`] when no
     /// such session exists.
@@ -237,6 +268,54 @@ impl WorkspaceRepository for InMemoryWorkspaceRepository {
         match state.sessions.iter_mut().find(|s| s.id == session.id) {
             Some(existing) => *existing = session.clone(),
             None => state.sessions.push(session.clone()),
+        }
+        Ok(())
+    }
+
+    fn apply_order(&self, order: WorkspaceOrder<'_>) -> RepoResult<()> {
+        let mut state = self.lock()?;
+        for (id, position) in order.positions() {
+            match order {
+                WorkspaceOrder::Projects(_) => {
+                    if let Some(p) = state.projects.iter_mut().find(|p| p.id == id) {
+                        p.sort_order = position;
+                    }
+                }
+                WorkspaceOrder::Focuses(_) => {
+                    if let Some(f) = state.focuses.iter_mut().find(|f| f.id == id) {
+                        f.sort_order = position;
+                    }
+                }
+                WorkspaceOrder::Sessions(_) | WorkspaceOrder::MoveSessions(..) => {
+                    if let Some(s) = state.sessions.iter_mut().find(|s| s.id == id) {
+                        s.sort_order = position;
+                        if let WorkspaceOrder::MoveSessions(target, _) = order {
+                            s.focus_id = target;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn relocate_project(&self, project: &Project, cwds: &[(SessionId, PathBuf)]) -> RepoResult<()> {
+        let mut state = self.lock()?;
+        let current = state
+            .projects
+            .iter_mut()
+            .find(|p| p.id == project.id)
+            .ok_or_else(|| PersistenceError::NotFound {
+                kind: "project",
+                id: project.id.to_string(),
+            })?;
+        current.name.clone_from(&project.name);
+        current.path.clone_from(&project.path);
+        current.bookmark.clone_from(&project.bookmark);
+        for (id, cwd) in cwds {
+            if let Some(session) = state.sessions.iter_mut().find(|s| s.id == *id) {
+                session.cwd.clone_from(cwd);
+            }
         }
         Ok(())
     }

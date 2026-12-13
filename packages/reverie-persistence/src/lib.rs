@@ -3,13 +3,14 @@
 //! This crate owns the only SQLite engine in the workspace. It implements the
 //! repository trait from `reverie-core` with incremental, by-id writes: one
 //! long-lived connection behind a `Mutex`, real ordered migrations keyed on
-//! `PRAGMA user_version`, and per-statement autocommit (multi-row archives run
-//! in a transaction). It replaces the previous "rewrite the whole graph on
-//! every change" store.
+//! `PRAGMA user_version`, and transactions for multi-row changes. It replaces the
+//! previous "rewrite the whole graph on every change" store.
 //!
 //! Backend errors (`rusqlite`, serde) are flattened into the core
 //! [`PersistenceError`] so callers never depend on SQLite.
 
+#[cfg(test)]
+mod atomic_moves;
 mod peer_operations;
 mod upgrade;
 
@@ -31,7 +32,7 @@ use reverie_core::domain::{
     ReentrySummary, Session, SessionId, SessionStateTimeline, SessionStatus, ThemeMode, Workspace,
     WorkspaceId, WorkspaceSnapshot,
 };
-use reverie_core::repository::{PersistenceError, RepoResult, WorkspaceRepository};
+use reverie_core::repository::{PersistenceError, RepoResult, WorkspaceOrder, WorkspaceRepository};
 
 /// Ordered schema migrations. Index `i` migrates `user_version` from `i` to
 /// `i + 1`. Never edit a shipped entry; append a new one for each change.
@@ -570,6 +571,64 @@ impl WorkspaceRepository for SqliteWorkspaceRepository {
         let conn = self.conn()?;
         write_session_row(&conn, session, SessionWrite::Upsert)?;
         Ok(())
+    }
+
+    fn apply_order(&self, order: WorkspaceOrder<'_>) -> RepoResult<()> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction().map_err(backend)?;
+        let sql = match order {
+            WorkspaceOrder::Projects(_) => "UPDATE projects SET sort_order = ?2 WHERE id = ?1",
+            WorkspaceOrder::Focuses(_) => "UPDATE focuses SET sort_order = ?2 WHERE id = ?1",
+            WorkspaceOrder::Sessions(_) => "UPDATE sessions SET sort_order = ?2 WHERE id = ?1",
+            WorkspaceOrder::MoveSessions(..) => {
+                "UPDATE sessions SET sort_order = ?2, focus_id = ?3 WHERE id = ?1"
+            }
+        };
+        {
+            let mut update = tx.prepare(sql).map_err(backend)?;
+            for (id, position) in order.positions() {
+                if let WorkspaceOrder::MoveSessions(target, _) = order {
+                    update.execute(params![id.to_string(), position, target.to_string()])
+                } else {
+                    update.execute(params![id.to_string(), position])
+                }
+                .map_err(backend)?;
+            }
+        }
+        tx.commit().map_err(backend)
+    }
+
+    fn relocate_project(&self, project: &Project, cwds: &[(SessionId, PathBuf)]) -> RepoResult<()> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction().map_err(backend)?;
+        let changed = tx
+            .execute(
+                "UPDATE projects SET name = ?2, path = ?3, bookmark = ?4 WHERE id = ?1",
+                params![
+                    project.id.to_string(),
+                    project.name,
+                    path_to_db(&project.path),
+                    project.bookmark
+                ],
+            )
+            .map_err(backend)?;
+        if changed == 0 {
+            return Err(PersistenceError::NotFound {
+                kind: "project",
+                id: project.id.to_string(),
+            });
+        }
+        {
+            let mut update = tx
+                .prepare("UPDATE sessions SET cwd = ?2 WHERE id = ?1")
+                .map_err(backend)?;
+            for (id, cwd) in cwds {
+                update
+                    .execute(params![id.to_string(), path_to_db(cwd)])
+                    .map_err(backend)?;
+            }
+        }
+        tx.commit().map_err(backend)
     }
 
     fn delete_session(&self, id: SessionId) -> RepoResult<()> {
@@ -1144,7 +1203,7 @@ fn load_focuses(conn: &Connection) -> RepoResult<Vec<Focus>> {
 }
 
 fn load_sessions(conn: &Connection) -> RepoResult<Vec<Session>> {
-    let query = format!("SELECT {SESSION_COLUMNS} FROM sessions ORDER BY rowid");
+    let query = format!("SELECT {SESSION_COLUMNS} FROM sessions ORDER BY sort_order, rowid");
     let mut statement = conn.prepare(&query).map_err(backend)?;
     let rows = statement.query_map([], read_session).map_err(backend)?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(backend)
