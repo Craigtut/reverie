@@ -254,11 +254,17 @@ try {
     }
 
     Invoke-LiveUpgrade $testBinary
+    $retired = @(Get-ChildItem -LiteralPath $updates.FullName -Directory -Filter 'payload-*')
+    if ($retired.Count -ne 1 -or
+        (Get-FileHash (Join-Path $retired[0].FullName 'reverie-bridge.exe')).Hash -ne $before['reverie-bridge.exe']) {
+        throw 'The running bridge image was not preserved.'
+    }
 
     # The same original package must be able to restore the complete payload.
     Invoke-Setup $first '/S /NS /UPDATE' 0
     Assert-Payloads $before '0.0.1'
     Invoke-Update $false
+    if (Test-Path -LiteralPath $retired[0].FullName) { throw 'Stopped bridge was not reclaimed.' }
     Read-Installation '0.0.2' | Out-Null
     Invoke-Setup $uninstall '/S' 0
     if ((Test-Path -LiteralPath $registry) -or (Test-Path -LiteralPath $install)) {

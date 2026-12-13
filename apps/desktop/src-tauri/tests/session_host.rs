@@ -14,6 +14,9 @@ use uuid::Uuid;
 #[path = "session_host/macos.rs"]
 mod macos;
 
+#[path = "session_host/bridge.rs"]
+mod bridge;
+
 #[cfg(windows)]
 #[path = "../src/terminal/host/windows_image.rs"]
 #[allow(dead_code)]
@@ -132,8 +135,9 @@ fn exercise_session(
     let id = Uuid::new_v4();
     let socket = Uuid::new_v4();
     let secret = Uuid::new_v4();
+    let session_id = Uuid::new_v4();
     let ticket = json!({
-        "run":{"terminal_id":id, "session_id":Uuid::new_v4(), "cols":80, "rows":24, "started_ms":1},
+        "run":{"terminal_id":id, "session_id":session_id, "cols":80, "rows":24, "started_ms":1},
         "host_pid":0, "gated":true, "secret":secret, "socket_id":socket
     });
     let arg = "--reverie-session-host";
@@ -167,11 +171,10 @@ fn exercise_session(
         );
         thread::sleep(Duration::from_millis(10));
     }
+    let sockets = PathBuf::from(if cfg!(windows) { "" } else { "/tmp" })
+        .join(format!("rv-{}", socket.simple()));
     let connect = || -> Result<(LocalStream, Value)> {
-        let path = PathBuf::from(if cfg!(windows) { "" } else { "/tmp" })
-            .join(format!("rv-{}", socket.simple()))
-            .join("control");
-        let mut stream = LocalStream::connect(path)?;
+        let mut stream = LocalStream::connect(sockets.join("control"))?;
         #[cfg(windows)]
         ensure!(stream.peer_pid()? == host.0.id());
         stream.set_read_timeout(Some(TIMEOUT))?;
@@ -211,17 +214,33 @@ fn exercise_session(
         "foreground":{"r":255,"g":255,"b":255},"background":{"r":0,"g":0,"b":0},
         "frontend_active":false,"window_visible":false
     });
-    send(&mut stream, json!({"Start":[config,{},{}]}))?;
+    let session = helper.map(|_| bridge::session(session_id));
+    let (registration, targets) = match &session {
+        Some(session) => (json!({"bridge":session}), bridge::upstream(session)?),
+        None => (json!({}), json!({})),
+    };
+    send(&mut stream, json!({"Start":[config,registration,targets]}))?;
     let started = receive(&mut stream)?;
     let pid = &started["Started"]["pid"];
     ensure!(pid.is_number());
     await_marker(temp.path(), "ready", "ready for reconnect")?;
+    let mut bridge = if let Some(session) = &session {
+        let mut child = bridge::launch(executable, session, &sockets)?;
+        bridge::check(&mut child, 1)?;
+        Some(child)
+    } else {
+        None
+    };
     drop(stream);
     disconnected()?;
 
     let (mut stream, hello) = connect()?;
     ensure!(&hello["run"]["pid"] == pid);
-    send(&mut stream, json!({"Recover":{}}))?;
+    let targets = match &session {
+        Some(session) => bridge::upstream(session)?,
+        None => json!({}),
+    };
+    send(&mut stream, json!({"Recover":targets}))?;
     send(
         &mut stream,
         json!({"Input":{"bytes":b"second viewer\r","request_id":2}}),
@@ -242,6 +261,9 @@ fn exercise_session(
     let deadline = Instant::now() + TIMEOUT;
     while receive(&mut stream)?["Title"] != format!("reply-{pid}") {
         ensure!(Instant::now() < deadline, "missing child output");
+    }
+    if let Some(child) = bridge.as_mut() {
+        bridge::check(child, 2)?;
     }
     eprintln!("Reattached to PID {pid} and received its reply");
     send(&mut stream, json!({"Stop":{"force":false}}))?;
