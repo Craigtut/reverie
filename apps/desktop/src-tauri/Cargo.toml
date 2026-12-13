@@ -89,7 +89,7 @@ objc2-web-kit = { version = "0.3.2", features = ["WKSnapshotConfiguration", "WKW
 [target.'cfg(windows)'.dependencies]
 dirs = "7"
 tempfile = "3"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Storage_FileSystem"] }
 zeroize = "1"
 
 [dev-dependencies]

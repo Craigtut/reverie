@@ -45,7 +45,8 @@ impl Updates {
 // In a bare cargo run the updater would resolve the build output directory
 // itself as the replacement target. Only installed bundles can be updated.
 fn enabled(app: &AppHandle) -> bool {
-    if crate::commands::is_dev_channel(app) {
+    // Only the macOS bundle has a verified live replacement contract.
+    if !cfg!(target_os = "macos") || crate::commands::is_dev_channel(app) {
         return false;
     }
     std::env::current_exe()

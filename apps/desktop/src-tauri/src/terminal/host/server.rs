@@ -201,6 +201,8 @@ impl Drop for SocketDir {
 // Read credentials exclusively from the bootstrap pipe, before Tauri, logging,
 // CLI detection or window initialization. No launch material goes into argv.
 pub fn run() -> Result<()> {
+    #[cfg(windows)]
+    let _installer_guard = super::windows_image::host_guard()?;
     let (root, mut ticket): (PathBuf, Ticket) = receive(&mut io::stdin().lock())?;
     private_dir(&root)?;
     ticket.host_pid = std::process::id();

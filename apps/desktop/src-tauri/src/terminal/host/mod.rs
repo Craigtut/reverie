@@ -8,6 +8,8 @@ pub(crate) use launch::{GATE_ARG, exec_after_release};
 mod discovery;
 mod registry;
 mod server;
+#[cfg(windows)]
+mod windows_image;
 
 use super::engine::{EngineConfig, EngineEvent};
 use super::ingress::{Registration, Targets};
@@ -25,7 +27,9 @@ use std::os::unix::process::CommandExt;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+#[cfg(unix)]
+use std::process::Command;
+use std::process::Stdio;
 use std::thread;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -63,6 +67,8 @@ impl Owner {
                 }
             }
         }
+        #[cfg(windows)]
+        windows_image::reap(&root);
         Ok(Some(Self { root, _lock: file }))
     }
     pub fn quitting(&self) -> bool {
@@ -108,9 +114,14 @@ impl Connection {
             !ticket.record(root).try_exists()? && !ticket.launch_record(root).try_exists()?,
             "terminal identity already reserved"
         );
+        #[cfg(windows)]
+        let (mut command, _installer_guard) =
+            windows_image::command(root, &std::env::current_exe()?, ARG)?;
+        #[cfg(unix)]
         let mut command = Command::new(std::env::current_exe()?);
+        #[cfg(unix)]
+        command.arg(ARG);
         command
-            .arg(ARG)
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())

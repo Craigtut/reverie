@@ -69,6 +69,15 @@ pub(super) fn inspect(bytes: &[u8], identifier: &str, version: &str) -> Result<O
 mod tests {
     #[test]
     fn advertised_contract_matches_host() {
+        let contract = format!(
+            "!define REVERIE_HOST_PROTOCOL {}",
+            crate::terminal::host::VERSION
+        );
+        assert!(
+            include_str!("../../native/installer.nsh")
+                .lines()
+                .any(|line| line == contract)
+        );
         let info =
             plist::Value::from_reader(std::io::Cursor::new(include_bytes!("../../Info.plist")))
                 .unwrap();
