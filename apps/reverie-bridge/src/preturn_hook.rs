@@ -3,7 +3,7 @@
 //! Spawned by Cortex Code (and conceptually by any CLI with a similar hook
 //! surface) at the start of each agent turn. Reads a JSON envelope from
 //! stdin, asks the desktop bridge whether the current session has any
-//! pending inbound messages on its open connections, and writes a JSON
+//! unread peer messages, and writes a JSON
 //! response on stdout.
 //!
 //! Wire shape (envelope, stdin):
@@ -13,7 +13,7 @@
 //!
 //! Wire shape (response, stdout):
 //! ```json
-//! {"additionalContext":"You have 1 unread message on connection <id>. Call reverie.pending_messages to read."}
+//! {"additionalContext":"Reverie has 1 unread peer message. Call the Reverie inbox tool."}
 //! ```
 //!
 //! Failures (no env, bridge unreachable, etc.) produce an empty response so
@@ -64,6 +64,22 @@ fn real_main() -> Result<()> {
     let _address = handshake(&mut transport, env.session_id, &env.secret)
         .context("authenticating bridge session")?;
 
+    // Runtime v2 uses the same indexed, non-consuming notice as HTTP hooks.
+    match transport.call::<_, String>("mail.notice", &serde_json::json!({})) {
+        Ok(notice) => {
+            let response = HookResponse {
+                additional_context: (!notice.is_empty()).then_some(notice),
+            };
+            println!("{}", serde_json::to_string(&response)?);
+            return Ok(());
+        }
+        Err(BridgeCallError::Server { code, .. })
+            if code == reverie_core::bridge_protocol::error_codes::METHOD_NOT_FOUND =>
+        {
+            ()
+        }
+        Err(e) => return Err(map_bridge_error(e)),
+    }
     let connections_result: ListConnectionsResult = transport
         .call(methods::LIST_CONNECTIONS, &ListConnectionsParams {})
         .map_err(map_bridge_error)?;

@@ -29,6 +29,7 @@ pub mod hook_config;
 pub mod hook_server;
 pub mod idle_policy;
 pub mod local_ipc;
+pub mod mailbox;
 pub mod peer;
 pub mod peer_endpoint;
 pub mod pty;

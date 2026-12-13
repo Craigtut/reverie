@@ -445,6 +445,22 @@ impl TerminalSessionRuntime {
                 .as_ref()
                 .unwrap()
                 .restore(app, &service, session.id);
+            #[cfg(target_os = "macos")]
+            if connection
+                .hello
+                .registration
+                .as_ref()
+                .is_some_and(|r| r.codex_wake)
+                && let Some(connections) =
+                    app.try_state::<std::sync::Arc<reverie_core::ConnectionService>>()
+            {
+                crate::codex_session::attach(
+                    &connections,
+                    &service,
+                    session.id,
+                    &connection.hello.endpoints.bridge_socket,
+                );
+            }
             connection
                 .recover(Targets::current(app))
                 .and_then(|_| self.install(app.clone(), connection, None))

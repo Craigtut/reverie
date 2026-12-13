@@ -146,8 +146,25 @@ impl Server {
         if let Some(config) = config {
             let state = self.state.clone();
             let commands = self.engine.take().unwrap();
+            #[cfg(target_os = "macos")]
+            let managed = self.registration.as_ref().is_some_and(|r| r.codex_wake);
             thread::spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    #[cfg(target_os = "macos")]
+                    let (config, _server) = {
+                        let mut config = config;
+                        let server = if managed {
+                            let dir = state.lock().unwrap().ticket.socket_dir();
+                            crate::codex_session::Server::start(
+                                &mut config.spawn_spec.command,
+                                &dir,
+                            )
+                            .ok()
+                        } else {
+                            None
+                        };
+                        (config, server)
+                    };
                     let _ = run_engine_with_spawn(
                         *config,
                         commands,

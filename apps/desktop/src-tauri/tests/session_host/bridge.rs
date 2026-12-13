@@ -40,21 +40,25 @@ pub fn upstream(session: &RegisteredSession) -> Result<Value> {
     thread::spawn(move || {
         #[cfg(unix)]
         let _directory = directory;
-        let (socket, _) = listener.accept().unwrap();
-        serve_connection(
-            service,
-            Arc::new(SystemClock),
-            BufReader::new(socket.try_clone().unwrap()),
-            socket,
-        )
-        .unwrap();
+        // New helpers probe capabilities first. The session host opens
+        // a separate upstream socket per request.
+        for _ in 0..2 {
+            let (socket, _) = listener.accept().unwrap();
+            serve_connection(
+                service.clone(),
+                Arc::new(SystemClock),
+                BufReader::new(socket.try_clone().unwrap()),
+                socket,
+            )
+            .unwrap();
+        }
     });
     Ok(json!({"bridge_socket":path}))
 }
 
 pub fn launch(exe: &Path, session: &RegisteredSession, sockets: &Path) -> Result<Host> {
     let path = sockets.join("bridge");
-    Ok(Host(
+    let mut child = Host(
         Command::new(exe.with_file_name(format!("reverie-bridge{}", std::env::consts::EXE_SUFFIX)))
             .env("REVERIE_SESSION_ID", session.session_id.to_string())
             .env("REVERIE_SESSION_SECRET", &session.secret)
@@ -62,7 +66,22 @@ pub fn launch(exe: &Path, session: &RegisteredSession, sockets: &Path) -> Result
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?,
-    ))
+    );
+    let stdin = child.0.stdin.as_mut().unwrap();
+    writeln!(
+        stdin,
+        "{}",
+        json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"upgrade","version":"1"}}})
+    )?;
+    let mut line = String::new();
+    BufReader::new(child.0.stdout.as_mut().unwrap()).read_line(&mut line)?;
+    ensure!(serde_json::from_str::<Value>(&line)?["result"]["capabilities"]["tools"].is_object());
+    writeln!(
+        stdin,
+        "{}",
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )?;
+    Ok(child)
 }
 
 pub fn check(helper: &mut Host, id: u32) -> Result<()> {

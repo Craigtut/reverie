@@ -19,7 +19,7 @@ name = "reverie-bridge-preturn-hook"
 path = "src/preturn_hook.rs"
 
 # Codex lifecycle-hook forwarder: reads hook JSON on stdin, POSTs it to the
-# desktop app's localhost hook server. std-only, no crate deps.
+# desktop app's localhost hook server.
 [[bin]]
 name = "reverie-codex-hook"
 path = "src/codex_hook.rs"
@@ -35,6 +35,8 @@ serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 thiserror.workspace = true
+rmcp = { version = "3.13", default-features = false, features = ["base64", "server", "transport-io"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }
 
 [dev-dependencies]
 tempfile.workspace = true

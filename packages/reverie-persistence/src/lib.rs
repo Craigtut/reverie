@@ -11,6 +11,7 @@
 
 #[cfg(test)]
 mod atomic_moves;
+mod mailbox;
 mod peer_operations;
 mod upgrade;
 
@@ -363,6 +364,11 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE expanded_peer_operations RENAME TO peer_operations;
      CREATE INDEX peer_operations_run
         ON peer_operations(grant_id, viewer_id, status, subject_id, terminal_id);",
+    // v34 is reserved for session ordering. Workspaces already at that
+    // version still need the complete mailbox migration below.
+    "",
+    // v34 -> v35: ordered mailbox, submissions and persisted collaboration scope.
+    include_str!("mailbox.sql"),
 ];
 
 const CONNECTION_COLUMNS: &str = "id, participant_a, participant_b, initiator_json, status, \
@@ -370,7 +376,7 @@ const CONNECTION_COLUMNS: &str = "id, participant_a, participant_b, initiator_js
      reason_closed, pending_request_json, sequence";
 
 const CONNECTION_MESSAGE_COLUMNS: &str =
-    "id, connection_id, from_session, to_session, body, sent_at, delivered_at, sequence";
+    "id, connection_id, from_session, to_session, body, sent_at, delivered_at, sequence, reply_to";
 
 const SESSION_COLUMNS: &str = "id, focus_id, title, agent_kind, cwd, native_session_ref_json, \
      launch_mode, launch_policy_override, status, last_exit_code, \
@@ -1013,31 +1019,7 @@ impl ConnectionRepository for SqliteWorkspaceRepository {
 
     fn append_message(&self, message: &ConnectionMessage) -> RepoResult<()> {
         let conn = self.conn()?;
-        conn.execute(
-            "INSERT INTO connection_messages (
-                id, connection_id, from_session, to_session, body, sent_at, delivered_at, sequence
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(id) DO UPDATE SET
-                connection_id = excluded.connection_id,
-                from_session = excluded.from_session,
-                to_session = excluded.to_session,
-                body = excluded.body,
-                sent_at = excluded.sent_at,
-                delivered_at = excluded.delivered_at,
-                sequence = excluded.sequence",
-            params![
-                message.id.to_string(),
-                message.connection_id.to_string(),
-                message.from_session.to_string(),
-                message.to_session.to_string(),
-                message.body,
-                message.sent_at,
-                message.delivered_at,
-                message.sequence as i64,
-            ],
-        )
-        .map_err(backend)?;
-        Ok(())
+        mailbox::insert(&conn, message, message.sequence)
     }
 
     fn messages_after(
@@ -1142,6 +1124,11 @@ fn read_message_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConnectionMessa
         body,
         sent_at,
         delivered_at,
+        reply_to: row
+            .get::<_, Option<String>>(8)?
+            .map(|id| MessageId::parse_str(&id))
+            .transpose()
+            .map_err(conversion_failure)?,
         sequence: sequence as u64,
     })
 }

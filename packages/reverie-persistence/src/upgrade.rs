@@ -155,6 +155,7 @@ fn verify_records(before: &Connection, after: &Connection) -> RepoResult<()> {
         "sessions",
         "connections",
         "connection_messages",
+        "message_submissions",
     ] {
         let existed: bool = before
             .query_row(
@@ -167,7 +168,17 @@ fn verify_records(before: &Connection, after: &Connection) -> RepoResult<()> {
             continue;
         }
         let query = format!("SELECT * FROM {table} ORDER BY id");
-        let mut old = before.prepare(&query).map_err(backend)?;
+        // v35 resolves duplicate sequence numbers. Verify the exact expected
+        // positions as well as every other historical field, including IDs.
+        let normalized = "SELECT id, connection_id, from_session, to_session, body, sent_at, delivered_at,
+            CASE WHEN connection_id IN (SELECT connection_id FROM connection_messages GROUP BY connection_id, sequence HAVING COUNT(*)>1)
+                 THEN row_number() OVER (PARTITION BY connection_id ORDER BY sequence,rowid)
+                 ELSE sequence END AS sequence FROM connection_messages ORDER BY id";
+        let normalize =
+            table == "connection_messages" && version(before)? < 35 && version(after)? >= 35;
+        let mut old = before
+            .prepare(if normalize { normalized } else { &query })
+            .map_err(backend)?;
         let mut new = after.prepare(&query).map_err(backend)?;
         let mut fields = Vec::new();
         for (index, name) in old.column_names().into_iter().enumerate() {

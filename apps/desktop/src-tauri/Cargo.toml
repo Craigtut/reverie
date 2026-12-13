@@ -61,6 +61,7 @@ toml_edit = "0.22"
 uuid = { version = "1.23", features = ["v4"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+tungstenite = "0.30"
 security-framework = "3.7"
 security-framework-sys = "2.17"
 reverie-speech = { path = "../../../packages/reverie-speech", features = ["capture", "asr"] }

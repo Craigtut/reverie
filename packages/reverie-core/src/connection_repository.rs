@@ -1,17 +1,10 @@
 //! Storage boundary for inter-agent connections.
 //!
-//! Mirrors the [`crate::repository::WorkspaceRepository`] pattern: this trait
-//! is the seam between [`crate::connection_service::ConnectionService`] and
-//! whichever store backs it. [`InMemoryConnectionRepository`] here is what the
-//! service's unit tests and any headless harness use. A SQLite implementation
-//! lands in Phase 6 (see `docs/technical/inter-agent-connections.md`).
-//!
-//! Only persistent records live here: [`crate::connection::Connection`] and
-//! [`crate::connection::ConnectionMessage`]. The list of currently-running
-//! registered sessions is intentionally **not** persisted, since a desktop
-//! restart invalidates every running process anyway and the registry is
-//! rebuilt from spawn-time information.
+//! The desktop stores conversations in SQLite. Tests use an in-memory
+//! repository with the same mailbox operations. Live credentials stay in
+//! the service and are restored by the authenticated session host.
 
+use crate::mailbox::*;
 use std::sync::Mutex;
 
 use crate::connection::{Connection, ConnectionId, ConnectionMessage, MessageId};
@@ -20,7 +13,7 @@ use crate::repository::{PersistenceError, RepoResult};
 
 /// Persistence trait for connections and their messages. Implementations must
 /// be `Send + Sync` so the service can be shared as Tauri managed state.
-pub trait ConnectionRepository: Send + Sync {
+pub trait ConnectionRepository: MailboxRepository {
     /// Insert or replace a connection by id. New rows append; existing rows
     /// replace in place to preserve insertion order on enumeration.
     fn upsert_connection(&self, connection: &Connection) -> RepoResult<()>;
@@ -55,6 +48,8 @@ pub trait ConnectionRepository: Send + Sync {
 struct InMemoryState {
     connections: Vec<Connection>,
     messages: Vec<ConnectionMessage>,
+    settings: Collaboration,
+    submissions: Vec<Submission>,
 }
 
 /// In-memory [`ConnectionRepository`] for tests and headless use. Not
@@ -296,5 +291,139 @@ mod tests {
                 ..
             }
         ));
+    }
+}
+
+impl InMemoryState {
+    fn receipt(&mut self, item: &Submission) {
+        if let Some(old) = self.submissions.iter_mut().find(|s| s.id == item.id) {
+            *old = item.clone();
+        } else {
+            self.submissions.push(item.clone());
+        }
+    }
+}
+impl MailboxRepository for InMemoryConnectionRepository {
+    fn collaboration(&self) -> RepoResult<Collaboration> {
+        Ok(self.lock()?.settings.clone())
+    }
+    fn save_collaboration(&self, v: &Collaboration) -> RepoResult<()> {
+        self.lock()?.settings = v.clone();
+        Ok(())
+    }
+    fn message(&self, id: MessageId) -> RepoResult<Option<ConnectionMessage>> {
+        Ok(self.lock()?.messages.iter().find(|m| m.id == id).cloned())
+    }
+    fn page(&self, view: View, after: Option<MessageId>) -> RepoResult<Vec<ConnectionMessage>> {
+        let s = self.lock()?;
+        let matches = |m: &ConnectionMessage| match view {
+            View::Unread(who, filter) => {
+                m.to_session == who && filter.is_none_or(|c| c == m.connection_id)
+            }
+            View::History(c) => m.connection_id == c,
+        };
+        let start = match after {
+            Some(id) => {
+                s.messages
+                    .iter()
+                    .position(|m| m.id == id && matches(m))
+                    .ok_or_else(|| PersistenceError::Backend("Invalid cursor".into()))?
+                    + 1
+            }
+            None => 0,
+        };
+        Ok(s.messages[start..]
+            .iter()
+            .filter(|m| {
+                matches(m) && (matches!(view, View::History(_)) || m.delivered_at.is_none())
+            })
+            .take(PAGE + 1)
+            .cloned()
+            .collect())
+    }
+    fn unread_by_conversation(&self, recipient: SessionId) -> RepoResult<Vec<(ConnectionId, u64)>> {
+        let mut counts = std::collections::HashMap::new();
+        for message in self
+            .lock()?
+            .messages
+            .iter()
+            .filter(|m| m.to_session == recipient && m.delivered_at.is_none())
+        {
+            *counts.entry(message.connection_id).or_insert(0) += 1;
+        }
+        Ok(counts.into_iter().collect())
+    }
+    fn submission(&self, sender: SessionId, lookup: &str) -> RepoResult<Option<Submission>> {
+        Ok(self
+            .lock()?
+            .submissions
+            .iter()
+            .find(|s| {
+                s.sender == sender
+                    && (s.id.to_string() == lookup || s.key.as_deref() == Some(lookup))
+            })
+            .cloned())
+    }
+    fn pending_submissions(&self) -> RepoResult<Vec<Submission>> {
+        Ok(self
+            .lock()?
+            .submissions
+            .iter()
+            .filter(|s| s.state == Delivery::Pending)
+            .cloned()
+            .collect())
+    }
+    fn recent_submissions(&self, sender: SessionId) -> RepoResult<Vec<Submission>> {
+        Ok(self
+            .lock()?
+            .submissions
+            .iter()
+            .rev()
+            .filter(|s| s.sender == sender)
+            .take(PAGE)
+            .cloned()
+            .collect())
+    }
+    fn save_submission(&self, s: &Submission) -> RepoResult<()> {
+        self.lock()?.receipt(s);
+        Ok(())
+    }
+    fn commit_local(
+        &self,
+        message: &ConnectionMessage,
+        receipt: Option<&Submission>,
+    ) -> RepoResult<()> {
+        let mut s = self.lock()?;
+        if !s
+            .connections
+            .iter()
+            .any(|c| c.id == message.connection_id && c.is_open())
+        {
+            return Err(PersistenceError::Backend("Conversation closed".into()));
+        }
+        let mut m = message.clone();
+        m.sequence = s
+            .messages
+            .iter()
+            .rev()
+            .find(|row| row.connection_id == m.connection_id)
+            .map_or(1, |row| row.sequence + 1);
+        if let Some(id) = m.reply_to {
+            let target = s
+                .messages
+                .iter_mut()
+                .find(|r| {
+                    r.id == id
+                        && r.connection_id == m.connection_id
+                        && r.to_session == m.from_session
+                })
+                .ok_or_else(|| PersistenceError::Backend("Invalid reply".into()))?;
+            target.delivered_at.get_or_insert(m.sent_at.clone());
+        }
+        s.messages.push(m);
+        if let Some(item) = receipt {
+            s.receipt(item);
+        }
+        Ok(())
     }
 }

@@ -61,6 +61,19 @@ impl Device {
 }
 
 impl Routes {
+    pub(super) fn expire_outgoing(&mut self, svc: &ConnectionService, now: &str) {
+        for device in self.devices.values_mut() {
+            device.retire(svc, |chat| {
+                !chat.owner
+                    && chat
+                        .record
+                        .pending_request
+                        .as_ref()
+                        .is_some_and(|r| policy::expired(&r.expires_at, now))
+            });
+        }
+    }
+
     pub(super) fn register(
         &mut self,
         svc: &ConnectionService,

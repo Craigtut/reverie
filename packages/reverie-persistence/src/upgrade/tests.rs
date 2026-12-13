@@ -333,3 +333,49 @@ fn v32_preserves_edits_and_commits_topic_with_receipt_once() {
     assert_eq!(topics.len(), 1);
     assert_eq!(topics[0].title, "Topic");
 }
+
+#[test]
+fn mailbox_migration_preserves_tied_messages_and_settings_survive_reopen() {
+    use reverie_core::{
+        ConnectionPolicy, ConnectionRepository,
+        mailbox::{Collaboration, MailboxRepository},
+    };
+    let fixture = Fixture::new();
+    let db = fixture.at_version(34);
+    let (id, a, b) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    db.execute("INSERT INTO connections(id,participant_a,participant_b,initiator_json,status,reason_opened,policy_at_open,created_at,sequence) VALUES(?1,?2,?3,'{}','open','test','always_ask','now',0)",[id.to_string(),a.to_string(),b.to_string()]).unwrap();
+    for body in ["first", "second"] {
+        db.execute(
+            "INSERT INTO connection_messages VALUES(?1,?2,?3,?4,?5,'now',NULL,1)",
+            [
+                Uuid::new_v4().to_string(),
+                id.to_string(),
+                a.to_string(),
+                b.to_string(),
+                body.into(),
+            ],
+        )
+        .unwrap();
+    }
+    drop(db);
+    let repo = SqliteWorkspaceRepository::open(fixture.path()).unwrap();
+    let rows = repo.messages_after(id, 0).unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|m| (&*m.body, m.sequence))
+            .collect::<Vec<_>>(),
+        [("first", 1), ("second", 2)]
+    );
+    repo.save_collaboration(&Collaboration {
+        policy: Some(ConnectionPolicy::AutoAllowProject),
+        topics: [(a, ConnectionPolicy::AlwaysAsk)].into(),
+    })
+    .unwrap();
+    drop(repo);
+    let settings = SqliteWorkspaceRepository::open(fixture.path())
+        .unwrap()
+        .collaboration()
+        .unwrap();
+    assert_eq!(settings.policy, Some(ConnectionPolicy::AutoAllowProject));
+    assert_eq!(settings.topics[&a], ConnectionPolicy::AlwaysAsk);
+}

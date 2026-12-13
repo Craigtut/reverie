@@ -97,7 +97,12 @@ pub fn read_codex_rollout_meta(path: &Path) -> Option<CodexRolloutMeta> {
                 .to_owned();
             let is_root_cli_session = match record.payload.get("source") {
                 None | Some(Value::Null) => true,
-                Some(Value::String(source)) => source == "cli",
+                Some(Value::String(source)) => {
+                    source == "cli"
+                        || (source == "vscode"
+                            && record.payload["originator"] == "reverie_session"
+                            && record.payload["thread_source"] == "user")
+                }
                 Some(_) => false,
             };
             return Some(CodexRolloutMeta {

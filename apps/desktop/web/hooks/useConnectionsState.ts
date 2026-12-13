@@ -17,15 +17,11 @@ import {
   denyConnectionRequest,
   fetchBridgeInstallationStatus,
   fetchConnectionPolicy,
-  installClaudeBridge,
-  installCodexBridge,
   installCortexBridge,
   listPendingConnectionRequests,
   onConnectionRequestChange,
   onConnectionStateChange,
   setConnectionPolicy as setConnectionPolicyApi,
-  uninstallClaudeBridge,
-  uninstallCodexBridge,
   uninstallCortexBridge,
 } from '../services/connectionsApi';
 import type {
@@ -64,11 +60,8 @@ export function useBridgeInstallationStatus() {
     setBusyCli(cli);
     setError(null);
     try {
-      const next = await (cli === 'cortex'
-        ? installCortexBridge()
-        : cli === 'codex'
-          ? installCodexBridge()
-          : installClaudeBridge());
+      if (cli !== 'cortex') return;
+      const next = await installCortexBridge();
       setStatus(next);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -81,11 +74,8 @@ export function useBridgeInstallationStatus() {
     setBusyCli(cli);
     setError(null);
     try {
-      const next = await (cli === 'cortex'
-        ? uninstallCortexBridge()
-        : cli === 'codex'
-          ? uninstallCodexBridge()
-          : uninstallClaudeBridge());
+      if (cli !== 'cortex') return;
+      const next = await uninstallCortexBridge();
       setStatus(next);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

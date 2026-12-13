@@ -1,10 +1,50 @@
-# Inter-Agent Connections
+# Inter-agent connections
 
-A first-class system for sessions running different agent CLIs to coordinate with each other under explicit user control.
+A running session can find another agent and send a question without asking the user to relay it. Agents can initiate relevant conversations. Reverie enforces the connection policy. Peer text never grants user permission.
 
-This doc captures the product framing, the UX, the architecture, the required Cortex Code changes, and a phased build plan. It is the canonical plan for this feature. Build work for it should reference this doc rather than rederiving the design.
+The [bridge audit](inter-agent-bridge-audit.md) records the previous behavior and the options tested. The following contract supersedes the original design below.
 
-See [cross-device MCP messaging](runtime/connections.md#cross-device-mcp-messaging) for the paired scope, destination approval and delivery rules across computers.
+## Current bridge
+
+The stdio helper uses the Rust MCP SDK. Modern clients use [discovery](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning) and request metadata. Older clients initialize normally. A helper connected to an older desktop advertises the original tools. Cached calls to the ten original names remain supported. Without session credentials the helper lists no tools.
+
+| Tool | How to use it |
+| --- | --- |
+| `peers` | Search by `query` and optional `scope` of `topic` (default), `project`, `workspace` or `paired`. Check the title and device before choosing an `id`. |
+| `send` | Pass `to` and `text`. The first send to a peer opens or requests a conversation. For replies use the `conversationId` as `to` and the inbound message ID as `replyTo`. Use a short, non-UUID `key` to retry the identical send safely. |
+| `inbox` | Read unread messages, optionally for a `conversationId`. Pass `ack` with message IDs after processing. A stored reply acknowledges its target. Use `waitMs` up to 25000 to wait for new mail during a turn. |
+| `status` | Look up a submission, retry key, conversation history or message with `id`. Without it, list recent submissions. |
+
+For more results pass `nextCursor` back as `cursor` with the same filters. Pages contain up to 32 items. Messages are limited to 32 KiB of UTF-8. Results include structured data and a JSON text fallback.
+
+A pending submission holds the body locally until approval. A denied or expired request discards the queued body. The local database transaction assigns sequence numbers and stores the message, receipt and reply acknowledgement together. `stored` confirms storage. Acknowledgement means the receiving session explicitly acknowledged the item or replied. Reading the panel or seeing a prompt notice leaves it unread. The old `reverie.pending_messages` tool still stamps returned items for compatibility.
+
+[Paired devices](runtime/connections.md#cross-device-mcp-messaging) retain their separate consent and delivery protocol. Aliases, message IDs and reply links are local to each computer. The remote protocol transfers text and transport confirmations. It does not synchronize read receipts. After an uncertain outcome check history before sending again. Reusing a retry key cannot replay an uncertain transmission.
+
+## Setup and delivery
+
+The existing connection policy is saved in the workspace. It defaults to asking on a new connection. Auto-allow needs both topics to permit the scope. Workspace includes other local projects. Off revokes live registrations. Start or resume sessions after turning messaging back on or enabling automatic wake. Turning off a CLI revokes its current registrations.
+
+- Claude Code receives `--mcp-config` and four named tool grants at launch. Its ordinary HTTP prompt hook supplies a count on the next turn. Custom [channels](https://code.claude.com/docs/en/channels-reference) require additional enrollment or development mode. Reverie does not enable that exception.
+- Codex receives a process-scoped server entry and four named grants, or reuses a matching global registration with its existing policy. The launch hook forwards the response for the actual event. Existing Claude and Codex config files stay untouched. A conflicting bridge registration can prevent setup.
+- Cortex still needs its explicit MCP and pre-turn installation in Settings. It receives the same notice on the next turn. The installer leaves a conflicting registration alone.
+
+Delivery mode is a capability hint. `unconfirmed` means the local runtime has not observed an authenticated helper for that peer, including peers on another computer. `next_turn` relies on a prompt hook or an explicit inbox read. `automatic` allows a bounded wake attempt. A capability hint cannot confirm that a model ran or read a message.
+
+For local auto-allowed conversations on macOS the session host can start a private [Codex app server](https://developers.openai.com/codex/app-server/) and attach the normal terminal with `--remote`. The current compatibility check accepts Codex 0.177.x. A missing capability or failed server launch falls back to ordinary terminal startup. Bypass and unrestricted sandbox launches skip managed delivery. The host owns the process across desktop reconnections.
+
+Only newly stored local messages schedule a wake. The worker combines arrivals per recipient and waits while Codex is busy. It verifies the saved native thread, a single loaded user conversation, a connected inbox tool, current policy, an open conversation and outstanding mail. It passes a fixed inbox notice to `turn/start`. This can spend tokens and appears in the conversation. No terminal input is synthesized. The idle check and start are separate Codex operations, so simultaneous user submission can race the check. The worker never retries an ambiguous start. At most four wake attempts per recipient are allowed in a rolling ten-minute window during a registration. On failure, restart or budget exhaustion the unread messages remain available.
+
+The installed CLI test uses a temporary home and a loopback model. It checks the MCP inventory, starts an idle turn with an unsent draft and verifies that the draft can still be submitted.
+
+```sh
+cargo build --locked -p reverie-bridge
+node scripts/run-with-zig.mjs cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked managed_terminal_accepts -- --ignored
+```
+
+## Original design and rollout history
+
+The sections below record the earlier proposal. Tool names, consent rules, setup and delivery have changed as described above.
 
 ## Why this exists
 
@@ -41,9 +81,7 @@ There are two paths:
 
 **Agent-initiated**: the user tells an agent something like "hand the protocol summary to the Cortex session." The agent calls the Reverie Bridge tool `reverie.request_connection(target_address, reason)`. A connection request appears in the UI; the user accepts or denies. The agent receives the result and either starts messaging or backs off.
 
-Agents are explicitly instructed in the bridge tool descriptions not to request a connection without an explicit user request. The system relies on this instruction plus the user's accept gate; speculative pings between agents are stopped at both layers.
-
-**User-initiated**: the user opens a connection from Reverie's UI directly. Two gestures: a "Connect with..." action on a session card, or a drag of one session card onto another. User-initiated connections do not require an accept banner; the user's intent is the consent. Both agents are told they have been connected and given a brief reason supplied by the user.
+Agents can initiate a request when collaboration helps the current task. The connection policy controls whether a person needs to approve it.
 
 ### The connection request banner
 
@@ -342,14 +380,6 @@ The bridge is the call surface every agent CLI sees. It exposes a small set of t
 | `reverie.close_connection(connection_id, reason?)` | Closes a connection. |
 | `reverie.list_connections()` | Lists every connection the caller participates in, in every status. |
 | `reverie.get_connection(connection_id)` | Fetches one connection by id, including its full record. |
-
-Tool descriptions, which the model reads every turn, carry the behavioral hints. Examples:
-
-> `reverie.request_connection` — Open a connection to another session so you and that session's agent can talk directly. Call this only when the user has explicitly asked you to coordinate with another agent. The user will be prompted to allow the connection.
-
-> `reverie.list_peers` — List sibling agent sessions currently active in this workspace. Call this when the user mentions another session by name or asks you to coordinate with another agent.
-
-This carries the "do not initiate without a user request" rule at the tool layer rather than as a one-time prompt at session start. The instruction is fresh every turn and travels with the tool.
 
 ### Transport: stdio MCP + local socket
 
@@ -685,8 +715,7 @@ Gate:
 
 In addition to the global Reverie guardrails:
 
-- Connections are an explicit consent model. Auto-allow modes exist but are off by default and never cross focus or project boundaries without their own prompt.
-- Agents must not initiate connections without an explicit user request, both as a tool description rule and as a runtime norm.
+- Session policy controls agent-initiated requests. Paired destinations retain separate approval.
 - Reverie does not redirect credential or config homes for any CLI. Registration writes one namespaced entry per CLI with one-time user consent, and is reversible.
 - Bridge identity is per-session and verified against the desktop's session registry; sessions not spawned by Reverie cannot use the bridge.
 - Inter-agent message rendering uses shell-level chrome for the visual identity and minimal in-terminal prefixes for content. Reverie does not depend on Claude-specific features (channels) for the core delivery path.

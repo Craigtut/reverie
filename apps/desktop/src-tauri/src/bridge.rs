@@ -3,9 +3,8 @@
 //! Sets up the inter-agent connection bridge that helper subprocesses talk
 //! to. The two pieces this module owns:
 //!
-//! 1. A [`ConnectionService`] backed by an in-memory repository. Phase 6 will
-//!    swap this for a SQLite-backed repo via the
-//!    [`ConnectionRepository`](reverie_core::ConnectionRepository) trait.
+//! 1. A [`ConnectionService`] backed by the workspace repository, with
+//!    a worker for pending sends, expiry and unattended delivery.
 //! 2. A local listener dispatching each helper connection through
 //!    [`reverie_core::serve_connection`] on its own thread.
 
@@ -124,6 +123,18 @@ pub(crate) fn start_bridge(
     }
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
 
+    let maintenance = Arc::downgrade(&service);
+    thread::Builder::new()
+        .name("reverie-mailbox".into())
+        .spawn(move || {
+            while let Some(service) = maintenance.upgrade() {
+                if let Err(error) = service.maintain_mailbox() {
+                    eprintln!("[reverie-bridge] mailbox: {error}");
+                }
+                service.dispatch_wakes();
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        })?;
     let accept_service = Arc::clone(&service);
     let accept_clock = Arc::clone(&clock);
 

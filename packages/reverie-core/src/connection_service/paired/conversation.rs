@@ -94,10 +94,13 @@ impl Conversation {
             DecisionResult::Denied
         };
         svc.repo.upsert_connection(&record)?;
-        svc.pending
-            .lock()
-            .unwrap()
-            .insert(request.request_id, PendingState::Decided { decision });
+        svc.pending.lock().unwrap().insert(
+            request.request_id,
+            PendingState::Decided {
+                connection_id: record.id,
+                decision,
+            },
+        );
         self.record = record;
         self.channel = channel;
         svc.decisions.notify_all();

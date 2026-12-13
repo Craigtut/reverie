@@ -269,8 +269,10 @@ fn paired_agents_require_destination_consent_and_survive_link_loss_only() {
             session_title: name.into(),
         },
     };
-    mac.set_policy(ConnectionPolicy::AutoAllowWorkspace);
-    win.set_policy(ConnectionPolicy::AutoAllowWorkspace);
+    mac.set_policy(ConnectionPolicy::AutoAllowWorkspace)
+        .unwrap();
+    win.set_policy(ConnectionPolicy::AutoAllowWorkspace)
+        .unwrap();
     mac.register_session(registration("Mac"));
     win.register_session(registration("Windows"));
     let peers = || mac.list_peers(session, PeerScope::Paired).unwrap();

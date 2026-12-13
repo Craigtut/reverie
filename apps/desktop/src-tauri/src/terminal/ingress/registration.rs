@@ -13,6 +13,9 @@ use crate::state::HookTokenRegistry;
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Registration {
     pub(super) hook: Option<(HookSource, String)>,
+    #[cfg(target_os = "macos")]
+    #[serde(default)]
+    pub(crate) codex_wake: bool,
     pub(crate) bridge: Option<RegisteredSession>,
 }
 
@@ -63,7 +66,12 @@ impl Registration {
             }) {
                 session.address = address;
             }
-            connections.register_session(session);
+            if service
+                .is_agent_cli_enabled(session.address.agent_kind)
+                .unwrap_or(false)
+            {
+                connections.register_session(session);
+            }
         }
     }
 }

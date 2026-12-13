@@ -80,10 +80,9 @@ fn forward(body: &[u8]) -> std::io::Result<()> {
         return Ok(());
     };
 
-    // A PermissionRequest is the one event we hold open for a decision to relay.
-    // The event name is the only place this token appears in the hook payload, so
-    // a substring check is enough and keeps us free of a JSON dependency.
-    let is_permission = contains(body, b"PermissionRequest");
+    let payload: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+    let event = payload["hook_event_name"].as_str().unwrap_or_default();
+    let is_permission = event == "PermissionRequest";
 
     let Ok(addr) = format!("127.0.0.1:{port}").parse::<SocketAddr>() else {
         return Ok(());
@@ -109,26 +108,17 @@ fn forward(body: &[u8]) -> std::io::Result<()> {
     stream.write_all(body)?;
     stream.flush()?;
 
-    if is_permission {
-        // The server parks the connection until the user decides, then replies
-        // 200 with the decision JSON (or 204 with no body on timeout). Read the
-        // whole response and relay only the JSON body to our stdout, which Codex
-        // parses as this hook's decision output. An empty body relays nothing, so
-        // Codex falls back to its own prompt (deny-safe).
-        let mut response = Vec::new();
-        let _ = stream.read_to_end(&mut response);
-        if let Some(json) = http_response_body(&response) {
-            if !json.is_empty() {
-                let mut stdout = std::io::stdout();
-                let _ = stdout.write_all(json);
-                let _ = stdout.flush();
-            }
+    if is_permission || event == "UserPromptSubmit" {
+        const MAX_REPLY: u64 = 64 * 1024;
+        let mut reply = Vec::new();
+        stream.take(MAX_REPLY + 1).read_to_end(&mut reply)?;
+        if reply.len() <= MAX_REPLY as usize
+            && let Some(json) = hook_response(&reply, event)
+        {
+            std::io::stdout().write_all(json)?;
         }
     } else {
-        // Best-effort drain of the response so the server finishes its write
-        // cycle before we drop the socket; bounded by the read timeout.
-        let mut sink = [0u8; 256];
-        let _ = stream.read(&mut sink);
+        let _ = stream.read(&mut [0u8; 256]);
     }
     Ok(())
 }
@@ -155,25 +145,24 @@ fn run_chained_notifier(body: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Whether `haystack` contains the byte sequence `needle`.
-fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return false;
+// Only relay complete, successful replies for this exact event. Hook errors
+// and malformed permission responses must leave the decision to Codex.
+fn hook_response<'a>(response: &'a [u8], event: &str) -> Option<&'a [u8]> {
+    let split = response.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let mut lines = std::str::from_utf8(&response[..split]).ok()?.lines();
+    if lines.next()?.split_whitespace().nth(1)? != "200" {
+        return None;
     }
-    haystack
-        .windows(needle.len())
-        .any(|window| window == needle)
-}
-
-/// The body of an HTTP/1.1 response: everything after the first CRLFCRLF that
-/// separates the status line + headers from the body. `None` when no separator is
-/// present (a truncated or malformed response).
-fn http_response_body(response: &[u8]) -> Option<&[u8]> {
-    const SEP: &[u8] = b"\r\n\r\n";
-    response
-        .windows(SEP.len())
-        .position(|window| window == SEP)
-        .map(|index| &response[index + SEP.len()..])
+    let body = &response[split + 4..];
+    let length = lines
+        .filter_map(|s| s.split_once(':'))
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))?
+        .1
+        .trim()
+        .parse::<usize>()
+        .ok()?;
+    let result: serde_json::Value = serde_json::from_slice(body).ok()?;
+    (body.len() == length && result["hookSpecificOutput"]["hookEventName"] == event).then_some(body)
 }
 
 #[cfg(test)]
@@ -181,28 +170,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn contains_finds_the_event_name() {
-        let payload = br#"{"hook_event_name":"PermissionRequest","tool_name":"Bash"}"#;
-        assert!(contains(payload, b"PermissionRequest"));
-        let other = br#"{"hook_event_name":"Stop"}"#;
-        assert!(!contains(other, b"PermissionRequest"));
-    }
-
-    #[test]
-    fn http_response_body_extracts_json_after_the_headers() {
-        let response =
-            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}";
-        assert_eq!(http_response_body(response), Some(&b"{}"[..]));
-    }
-
-    #[test]
-    fn http_response_body_is_empty_for_a_204() {
-        let response = b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n";
-        assert_eq!(http_response_body(response), Some(&b""[..]));
-    }
-
-    #[test]
-    fn http_response_body_is_none_without_a_separator() {
-        assert_eq!(http_response_body(b"HTTP/1.1 200 OK"), None);
+    fn accepts_only_complete_matching_successes() {
+        let body = r#"{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"notice"}}"#;
+        let reply = format!(
+            "HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let parse = |s: &str| hook_response(s.as_bytes(), "UserPromptSubmit").is_some();
+        assert!(parse(&reply));
+        assert!(!parse(&reply.replace("200", "204")));
+        assert!(!parse(&reply.replace("200", "500")));
+        assert!(!parse(&reply[..reply.len() - 1]));
+        assert!(!parse(&format!("{reply} ")));
+        assert!(hook_response(reply.as_bytes(), "PermissionRequest").is_none());
     }
 }

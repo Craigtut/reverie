@@ -351,11 +351,8 @@ fn detect_agent_clis(disabled: &[AgentKind]) -> Vec<AgentCliDetection> {
         .collect()
 }
 
-/// Switch a single agent CLI on or off. Returns the refreshed detection list
-/// (so the shell store updates in one round-trip). Reverie tools (currently
-/// the inter-agent bridge MCP entry and pre-turn hook) are managed in
-/// lockstep with this toggle: enabling auto-installs them; disabling tears
-/// them down. Both directions are best-effort and never block the toggle.
+/// Launch settings are scoped to one run. Disabling an agent also
+/// revokes any bridge credentials still attached to its live sessions.
 #[tauri::command]
 pub(crate) fn set_agent_cli_enabled(
     app: AppHandle,
@@ -366,56 +363,12 @@ pub(crate) fn set_agent_cli_enabled(
         .set_agent_cli_enabled(request.kind, request.enabled)
         .map_err(|err| err.to_string())?;
 
-    if request.enabled {
-        // Auto-install so a freshly-enabled CLI gets its Reverie integration
-        // without a separate user action. Failure (read-only file, malformed
-        // existing config, etc.) is logged and surfaced via the bridge
-        // status, which the UI consults to render a retry affordance.
-        if let Err(err) = install_bridge_for(&app, request.kind) {
-            eprintln!("[reverie] could not install bridge for enabled CLI: {err:#}");
-        }
-    } else {
-        // Tear down so a disabled CLI keeps nothing Reverie-managed in its
-        // config. Best-effort: a failure here must not block the toggle.
-        if let Err(err) = remove_bridge_for(&app, request.kind) {
-            eprintln!("[reverie] could not remove bridge for disabled CLI: {err:#}");
-        }
+    if !request.enabled
+        && let Some(connections) = app.try_state::<Arc<ConnectionService>>()
+    {
+        connections.disable_agent(request.kind);
     }
-
     Ok(detect_agent_clis(&snapshot.workspace.disabled_agent_kinds))
-}
-
-/// Install the inter-agent bridge entries for one CLI. Available on hosts supporting local IPC.
-fn install_bridge_for(app: &AppHandle, kind: AgentKind) -> Result<()> {
-    use crate::bridge_installer::{
-        install_claude_bridge, install_codex_bridge, install_cortex_bridge,
-    };
-    use crate::connection_commands::resolve_bridge_binaries;
-    let binaries = resolve_bridge_binaries(app)?;
-    match kind {
-        AgentKind::CortexCode => {
-            install_cortex_bridge(&binaries)?;
-        }
-        AgentKind::CodexCli => {
-            install_codex_bridge(&binaries)?;
-        }
-        AgentKind::ClaudeCode => {
-            install_claude_bridge(&binaries)?;
-        }
-    }
-    Ok(())
-}
-
-/// Remove the inter-agent bridge entries for one CLI.
-fn remove_bridge_for(_app: &AppHandle, kind: AgentKind) -> Result<()> {
-    use crate::bridge_installer::{
-        uninstall_claude_bridge, uninstall_codex_bridge, uninstall_cortex_bridge,
-    };
-    match kind {
-        AgentKind::CortexCode => uninstall_cortex_bridge(),
-        AgentKind::CodexCli => uninstall_codex_bridge(),
-        AgentKind::ClaudeCode => uninstall_claude_bridge(),
-    }
 }
 
 #[tauri::command]
@@ -1066,33 +1019,51 @@ pub(crate) fn dismiss_session_reentry(
 /// title clears the override and the session falls back to its automatic title.
 #[tauri::command]
 pub(crate) fn rename_session(
+    app: AppHandle,
     service: State<'_, WorkspaceService>,
     request: RenameSessionRequest,
 ) -> Result<WorkspaceSnapshot, String> {
     service
         .rename_session(request.session_id, request.title)
+        .inspect(|snapshot| {
+            if let Some(svc) = app.try_state::<Arc<ConnectionService>>() {
+                svc.refresh_addresses(|id| resolve_session_address(snapshot, id));
+            }
+        })
         .map_err(|err| err.to_string())
 }
 
 /// Rename a topic (focus). A topic must keep a name, so blank input is rejected.
 #[tauri::command]
 pub(crate) fn rename_focus(
+    app: AppHandle,
     service: State<'_, WorkspaceService>,
     request: RenameFocusRequest,
 ) -> Result<WorkspaceSnapshot, String> {
     service
         .rename_focus(request.focus_id, request.title)
+        .inspect(|snapshot| {
+            if let Some(svc) = app.try_state::<Arc<ConnectionService>>() {
+                svc.refresh_addresses(|id| resolve_session_address(snapshot, id));
+            }
+        })
         .map_err(|err| err.to_string())
 }
 
 /// Rename a project's display label only; the folder on disk is left untouched.
 #[tauri::command]
 pub(crate) fn rename_project(
+    app: AppHandle,
     service: State<'_, WorkspaceService>,
     request: RenameProjectRequest,
 ) -> Result<WorkspaceSnapshot, String> {
     service
         .rename_project(request.project_id, request.name)
+        .inspect(|snapshot| {
+            if let Some(svc) = app.try_state::<Arc<ConnectionService>>() {
+                svc.refresh_addresses(|id| resolve_session_address(snapshot, id));
+            }
+        })
         .map_err(|err| err.to_string())
 }
 
@@ -1468,6 +1439,7 @@ pub(crate) fn reorder_sessions(
 
 #[tauri::command]
 pub(crate) fn move_session(
+    app: AppHandle,
     service: State<'_, WorkspaceService>,
     session_id: SessionId,
     target_focus_id: FocusId,
@@ -1475,6 +1447,11 @@ pub(crate) fn move_session(
 ) -> Result<WorkspaceSnapshot, String> {
     service
         .move_session(session_id, target_focus_id, target_index)
+        .inspect(|snapshot| {
+            if let Some(svc) = app.try_state::<Arc<ConnectionService>>() {
+                svc.refresh_addresses(|id| resolve_session_address(snapshot, id));
+            }
+        })
         .map_err(|err| err.to_string())
 }
 
@@ -2282,6 +2259,22 @@ fn register_session_with_bridge(
         return;
     };
 
+    if snapshot
+        .workspace
+        .disabled_agent_kinds
+        .contains(&address.agent_kind)
+        || connection_service.effective_policy_for(&address) == reverie_core::ConnectionPolicy::Off
+    {
+        return;
+    }
+    let setup = crate::connection_commands::resolve_bridge_binaries(app).and_then(|bins| {
+        crate::bridge_launch::attach(&mut spawn_spec.command, address.agent_kind, &bins)
+    });
+    if let Err(error) = setup {
+        eprintln!("[reverie-bridge] skipping session setup: {error}");
+        return;
+    }
+
     let secret = mint_session_secret();
     let session = RegisteredSession {
         session_id: shell_session_id,
@@ -2289,6 +2282,30 @@ fn register_session_with_bridge(
         address,
     };
     connection_service.register_session(session.clone());
+    #[cfg(target_os = "macos")]
+    if session.address.agent_kind == AgentKind::CodexCli
+        && spawn_spec.command.env.contains_key("REVERIE_HOOK_TOKEN")
+        && !spawn_spec.command.args.iter().any(|arg| {
+            matches!(
+                arg.as_str(),
+                "--dangerously-bypass-approvals-and-sandbox" | "never" | "danger-full-access"
+            )
+        })
+        && matches!(
+            connection_service.effective_policy_for(&session.address),
+            reverie_core::ConnectionPolicy::AutoAllowFocus
+                | reverie_core::ConnectionPolicy::AutoAllowProject
+                | reverie_core::ConnectionPolicy::AutoAllowWorkspace
+        )
+    {
+        registration.codex_wake = true;
+        crate::codex_session::attach(
+            &connection_service,
+            service,
+            shell_session_id,
+            &endpoints.bridge_socket,
+        );
+    }
     registration.bridge = Some(session);
     spawn_spec.command.env.insert(
         "REVERIE_SESSION_ID".to_owned(),

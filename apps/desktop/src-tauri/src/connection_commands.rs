@@ -25,8 +25,7 @@ use tauri::{AppHandle, State};
 use crate::bridge::SystemClockIso;
 use crate::bridge_installer::{
     BridgeBinaries, BridgeInstallationStatus, inspect_claude_status, inspect_codex_status,
-    inspect_cortex_status, install_claude_bridge, install_codex_bridge, install_cortex_bridge,
-    uninstall_claude_bridge, uninstall_codex_bridge, uninstall_cortex_bridge,
+    inspect_cortex_status, install_cortex_bridge, uninstall_cortex_bridge,
 };
 
 const CONNECTION_REQUEST_EVENT: &str = "connection_request_changed";
@@ -87,43 +86,14 @@ pub(crate) fn install_cortex_bridge_command(
 pub(crate) fn uninstall_cortex_bridge_command(
     app: AppHandle,
 ) -> Result<BridgeStatusReport, String> {
+    let bins = resolve_bridge_binaries(&app).map_err(|err| err.to_string())?;
+    if inspect_cortex_status(&bins)
+        .map_err(|err| err.to_string())?
+        .mismatched_paths
+    {
+        return Err("Different Cortex bridge configuration. Files left unchanged.".into());
+    }
     uninstall_cortex_bridge().map_err(|err| err.to_string())?;
-    bridge_installation_status(app)
-}
-
-#[tauri::command]
-pub(crate) fn install_codex_bridge_command(
-    app: AppHandle,
-    service: State<'_, WorkspaceService>,
-) -> Result<BridgeStatusReport, String> {
-    ensure_cli_enabled(&service, AgentKind::CodexCli)?;
-    let binaries = resolve_bridge_binaries(&app).map_err(|err| err.to_string())?;
-    install_codex_bridge(&binaries).map_err(|err| err.to_string())?;
-    bridge_installation_status(app)
-}
-
-#[tauri::command]
-pub(crate) fn uninstall_codex_bridge_command(app: AppHandle) -> Result<BridgeStatusReport, String> {
-    uninstall_codex_bridge().map_err(|err| err.to_string())?;
-    bridge_installation_status(app)
-}
-
-#[tauri::command]
-pub(crate) fn install_claude_bridge_command(
-    app: AppHandle,
-    service: State<'_, WorkspaceService>,
-) -> Result<BridgeStatusReport, String> {
-    ensure_cli_enabled(&service, AgentKind::ClaudeCode)?;
-    let binaries = resolve_bridge_binaries(&app).map_err(|err| err.to_string())?;
-    install_claude_bridge(&binaries).map_err(|err| err.to_string())?;
-    bridge_installation_status(app)
-}
-
-#[tauri::command]
-pub(crate) fn uninstall_claude_bridge_command(
-    app: AppHandle,
-) -> Result<BridgeStatusReport, String> {
-    uninstall_claude_bridge().map_err(|err| err.to_string())?;
     bridge_installation_status(app)
 }
 
@@ -250,7 +220,7 @@ pub(crate) fn set_connection_policy(
     service: State<'_, Arc<ConnectionService>>,
     policy: ConnectionPolicy,
 ) -> Result<ConnectionPolicy, String> {
-    service.set_policy(policy);
+    service.set_policy(policy).map_err(|e| e.to_string())?;
     Ok(service.current_policy())
 }
 
@@ -260,7 +230,9 @@ pub(crate) fn set_focus_policy_override(
     focus_id: reverie_core::domain::FocusId,
     policy: Option<ConnectionPolicy>,
 ) -> Result<Option<ConnectionPolicy>, String> {
-    service.set_focus_policy_override(focus_id, policy);
+    service
+        .set_focus_policy_override(focus_id, policy)
+        .map_err(|e| e.to_string())?;
     Ok(service.focus_policy_override(focus_id))
 }
 

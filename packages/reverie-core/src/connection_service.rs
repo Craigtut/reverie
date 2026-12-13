@@ -12,9 +12,7 @@
 //!    a round-trip to persistence. On restart, surviving session hosts
 //!    register again as part of recovery.
 //! 2. The configured workspace-level [`ConnectionPolicy`], evaluated at
-//!    request time. Per-focus overrides should be applied by the caller
-//!    before invoking [`ConnectionService::request_connection`]; the service
-//!    only sees the effective policy for this call.
+//!    request time with the topic overrides for both participants.
 //! 3. Coordination state for the long-poll accept/deny flow. Bridge calls
 //!    block in [`ConnectionService::wait_for_decision`] on a [`Condvar`] that
 //!    is signalled when the UI accepts or denies a request. The Condvar is
@@ -26,10 +24,15 @@
 //!
 //! The full design lives in `docs/technical/inter-agent-connections.md`.
 
+mod inbox;
 mod paired;
+mod policy;
+mod wake;
+use crate::mailbox::Collaboration;
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+pub use wake::{WakeDriver, WakeResult};
 
 use crate::activity::ActivityStatus;
 use crate::connection::{
@@ -99,6 +102,7 @@ pub struct PeerView {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PeerScope {
+    #[serde(alias = "topic")]
     Focus,
     Project,
     Workspace,
@@ -195,8 +199,13 @@ impl ConnectionCaller {
 
 #[derive(Clone, Debug)]
 enum PendingState {
-    Waiting { connection_id: ConnectionId },
-    Decided { decision: DecisionResult },
+    Waiting {
+        connection_id: ConnectionId,
+    },
+    Decided {
+        connection_id: ConnectionId,
+        decision: DecisionResult,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,11 +236,7 @@ struct PairDenialRecord {
 /// stay live. Headless and test builds leave the observer unset; the
 /// notifications are then dropped.
 ///
-/// Every state transition the service performs emits one of these, which is
-/// what lets the frontend stay purely event-driven with no polling: there is no
-/// silent, time-based transition (requests do not auto-expire, and
-/// `unregister_session` leaves pending requests intact), so an observer that
-/// fires on each mutation sees the complete picture.
+/// The observer also wakes mailbox readers after a commit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConnectionEvent {
     /// The set of pending (awaiting-user-decision) requests changed: a request
@@ -252,8 +257,10 @@ pub struct ConnectionService {
     paired: Mutex<paired::Routes>,
     repo: Arc<dyn ConnectionRepository>,
     sessions: Mutex<HashMap<SessionId, RegisteredSession>>,
-    policy: Mutex<ConnectionPolicy>,
-    focus_overrides: Mutex<HashMap<FocusId, ConnectionPolicy>>,
+    settings: Mutex<Collaboration>,
+    transitions: Mutex<()>,
+    mailbox: inbox::Mailbox,
+    wakes: wake::Scheduler,
     pending: Mutex<HashMap<RequestId, PendingState>>,
     pair_denials: Mutex<HashMap<(SessionId, SessionId), PairDenialRecord>>,
     decisions: Condvar,
@@ -285,10 +292,15 @@ impl ConnectionService {
     pub fn new(repo: Arc<dyn ConnectionRepository>) -> Self {
         Self {
             paired: Mutex::default(),
+            settings: Mutex::new(repo.collaboration().unwrap_or_else(|_| Collaboration {
+                policy: Some(ConnectionPolicy::Off),
+                ..Default::default()
+            })),
             repo,
             sessions: Mutex::new(HashMap::new()),
-            policy: Mutex::new(ConnectionPolicy::AlwaysAsk),
-            focus_overrides: Mutex::new(HashMap::new()),
+            transitions: Mutex::default(),
+            mailbox: inbox::Mailbox::default(),
+            wakes: Default::default(),
             pending: Mutex::new(HashMap::new()),
             pair_denials: Mutex::new(HashMap::new()),
             decisions: Condvar::new(),
@@ -308,6 +320,7 @@ impl ConnectionService {
     /// service's inner locks (`pending`, `sessions`, ...) have been released, so
     /// the observer can never deadlock against the mutation that triggered it.
     fn notify(&self, event: ConnectionEvent) {
+        self.mailbox.changed();
         let observer = self.observer.lock().expect("observer mutex").clone();
         if let Some(observer) = observer {
             observer(event);
@@ -323,22 +336,47 @@ impl ConnectionService {
     /// registration for the same `session_id`, including the secret, so a
     /// re-launched session cannot reuse an old secret.
     pub fn register_session(&self, session: RegisteredSession) {
+        let _transition = self.transitions.lock().unwrap();
+        if self.effective_policy_for(&session.address) == ConnectionPolicy::Off {
+            return;
+        }
+        if self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(&session.session_id)
+            .is_some_and(|s| !s.matches_secret(&session.secret))
+        {
+            self.retire_session(session.session_id);
+        }
         let mut guard = self.sessions.lock().expect("sessions mutex");
         let same = guard
             .get(&session.session_id)
             .is_some_and(|old| old.matches_secret(&session.secret));
         self.paired.lock().unwrap().register(self, &session, same);
+        if !same {
+            self.mailbox.retire(session.session_id);
+            self.wakes.retire(session.session_id);
+        }
         guard.insert(session.session_id, session);
     }
 
-    /// Remove a session from the registry. Called by the desktop at terminate
-    /// or when a session ends unexpectedly. Any open connections involving
-    /// this session should be closed separately via [`Self::close`] with
-    /// [`ConnectionCaller::SessionEnded`] so the activity log is correct.
+    /// End this run's authority, including live invitations and open routes.
     pub fn unregister_session(&self, session_id: SessionId) {
+        let _transition = self.transitions.lock().unwrap();
+        self.retire_session(session_id);
+    }
+    fn retire_session(&self, session_id: SessionId) {
         let mut guard = self.sessions.lock().expect("sessions mutex");
         guard.remove(&session_id);
+        self.mailbox.retire(session_id);
+        self.wakes.retire(session_id);
+        self.mailbox.changed();
         self.paired.lock().unwrap().unregister(self, session_id);
+        drop(guard);
+        if let Err(e) = self.retire_local(session_id) {
+            eprintln!("Failed to retire conversations: {e}");
+        }
     }
 
     /// Authenticate a (session_id, presented_secret) tuple. Returns
@@ -362,111 +400,7 @@ impl ConnectionService {
     }
 
     // ---------------------------------------------------------------
-    // Policy
-    // ---------------------------------------------------------------
-
-    pub fn set_policy(&self, policy: ConnectionPolicy) {
-        let mut guard = self.policy.lock().expect("policy mutex");
-        *guard = policy;
-    }
-
-    pub fn current_policy(&self) -> ConnectionPolicy {
-        *self.policy.lock().expect("policy mutex")
-    }
-
-    /// Set or clear a focus-level policy override. When set, requests
-    /// originating from sessions in that focus use the override instead of
-    /// the workspace default. `None` clears the override.
-    ///
-    /// In-memory only: a desktop restart loses overrides. The desktop is
-    /// expected to re-seed these from persistent storage on startup.
-    pub fn set_focus_policy_override(&self, focus: FocusId, policy: Option<ConnectionPolicy>) {
-        let mut overrides = self.focus_overrides.lock().expect("focus overrides mutex");
-        match policy {
-            Some(p) => {
-                overrides.insert(focus, p);
-            }
-            None => {
-                overrides.remove(&focus);
-            }
-        }
-    }
-
-    /// Inspect the override registered for one focus, if any.
-    pub fn focus_policy_override(&self, focus: FocusId) -> Option<ConnectionPolicy> {
-        let overrides = self.focus_overrides.lock().expect("focus overrides mutex");
-        overrides.get(&focus).copied()
-    }
-
-    /// The effective policy for a session given any focus override on its
-    /// home focus. Falls back to the workspace default.
-    pub fn effective_policy_for(&self, address: &SessionAddress) -> ConnectionPolicy {
-        let overrides = self.focus_overrides.lock().expect("focus overrides mutex");
-        overrides
-            .get(&address.focus_id)
-            .copied()
-            .unwrap_or_else(|| *self.policy.lock().expect("policy mutex"))
-    }
-
-    /// Evaluate the configured policy against the relationship between two
-    /// session addresses.
-    ///
-    /// The current rules:
-    ///
-    /// - [`ConnectionPolicy::AlwaysAsk`]: always `RequireDecision`.
-    /// - [`ConnectionPolicy::AutoAllowFocus`]: `Allow` if same focus, else
-    ///   `RequireDecision`.
-    /// - [`ConnectionPolicy::AutoAllowProject`]: `Allow` if same project
-    ///   (which includes same focus), else `RequireDecision`.
-    /// - [`ConnectionPolicy::AutoAllowWorkspace`]: `Allow` for any two
-    ///   sessions in the workspace.
-    ///
-    /// **Cross-project hard rule**: two sessions in different projects always
-    /// require a user decision, regardless of any auto-allow policy. The
-    /// general workspace (`project_id == None`) is treated as its own
-    /// project for this purpose: a focus in General and a focus inside a
-    /// real project are cross-project.
-    pub fn evaluate_policy(
-        &self,
-        caller: &SessionAddress,
-        target: &SessionAddress,
-    ) -> PolicyDecision {
-        self.evaluate_policy_with(self.current_policy(), caller, target)
-    }
-
-    /// Same as [`evaluate_policy`] but lets the caller supply an effective
-    /// policy (e.g. a focus-level override resolved from the workspace
-    /// snapshot). The cross-project hard rule still applies.
-    pub fn evaluate_policy_with(
-        &self,
-        policy: ConnectionPolicy,
-        caller: &SessionAddress,
-        target: &SessionAddress,
-    ) -> PolicyDecision {
-        // Cross-project hard rule, applied before every auto-allow check.
-        if caller.project_id != target.project_id {
-            return PolicyDecision::RequireDecision;
-        }
-        match policy {
-            ConnectionPolicy::AlwaysAsk => PolicyDecision::RequireDecision,
-            ConnectionPolicy::AutoAllowFocus => {
-                if caller.focus_id == target.focus_id {
-                    PolicyDecision::Allow
-                } else {
-                    PolicyDecision::RequireDecision
-                }
-            }
-            // AutoAllowProject and AutoAllowWorkspace differ only in the
-            // hard rule above: once we know caller and target are in the
-            // same project, they behave the same way.
-            ConnectionPolicy::AutoAllowProject | ConnectionPolicy::AutoAllowWorkspace => {
-                PolicyDecision::Allow
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------
-    // Peer queries
+    // Peer discovery
     // ---------------------------------------------------------------
 
     pub fn list_peers(&self, caller: SessionId, scope: PeerScope) -> Result<Vec<PeerView>> {
@@ -524,6 +458,7 @@ impl ConnectionService {
                         .to_lowercase()
                         .cmp(&b.address.session_title.to_lowercase())
                 })
+                .then_with(|| a.session_id.cmp(&b.session_id))
         });
         Ok(peers)
     }
@@ -556,6 +491,12 @@ impl ConnectionService {
             bail!("cannot request a connection to your own session");
         }
         let (reason, now, expires_at) = (reason.into(), now.into(), expires_at.into());
+        anyhow::ensure!(
+            !reason.trim().is_empty() && reason.len() <= 2048,
+            "Reason must be 1 to 2048 bytes"
+        );
+        let _transition = self.transitions.lock().unwrap();
+        self.require_active(initiator)?;
         if let Some(outcome) = self.paired.lock().unwrap().request(
             self,
             initiator,
@@ -579,6 +520,7 @@ impl ConnectionService {
             (caller.address, target.address)
         };
 
+        self.require_active(target)?;
         // Deduplicate against any existing open or in-flight connection
         // between the pair. A concurrent second agent (or a slow one re-
         // issuing) must not stack a duplicate request.
@@ -615,7 +557,16 @@ impl ConnectionService {
                     Some(PendingState::Waiting { .. })
                 )
             };
-            if is_live {
+            if is_live && policy::expired(&pending.expires_at, &now) {
+                self.deny_inner(
+                    pending.request_id,
+                    DecisionBy::Policy {
+                        reason: "Expired".into(),
+                    },
+                    now.clone(),
+                    Some("Expired".into()),
+                )?;
+            } else if is_live {
                 live_pending = Some((conn.id, pending.request_id));
             } else {
                 self.retire_orphaned_request(conn, &now)?;
@@ -643,21 +594,29 @@ impl ConnectionService {
             });
         }
 
-        // The effective policy honours any focus-level override the user
-        // set for the caller's focus; the cross-project hard rule still
-        // wraps it.
+        // Automatic opens need authorization from both scopes.
         let policy = self.effective_policy_for(&caller_addr);
         let decision = self.evaluate_policy_with(policy, &caller_addr, &target_addr);
+        let target_policy = self.effective_policy_for(&target_addr);
+        anyhow::ensure!(
+            target_policy != ConnectionPolicy::Off,
+            "Peer collaboration disabled"
+        );
+        let decision = if self.evaluate_policy_with(target_policy, &target_addr, &caller_addr)
+            == PolicyDecision::Allow
+        {
+            decision
+        } else {
+            PolicyDecision::RequireDecision
+        };
 
         match decision {
             PolicyDecision::Allow => {
-                let conn = Connection::user_opened(
-                    initiator,
-                    target,
-                    format!("policy auto-allow: {reason}"),
-                    policy,
-                    now,
-                );
+                let mut conn = Connection::user_opened(initiator, target, reason, policy, now);
+                conn.initiator = ConnectionInitiator::Agent {
+                    session_id: initiator,
+                    remote: None,
+                };
                 let conn_id = conn.id;
                 self.repo.upsert_connection(&conn)?;
                 self.notify(ConnectionEvent::StateChanged {
@@ -720,6 +679,21 @@ impl ConnectionService {
         Ok(())
     }
 
+    pub(crate) fn owns_request(&self, who: SessionId, id: RequestId) -> bool {
+        let connection = match self.pending.lock().unwrap().get(&id) {
+            Some(
+                PendingState::Waiting { connection_id }
+                | PendingState::Decided { connection_id, .. },
+            ) => *connection_id,
+            None => return false,
+        };
+        self.repo
+            .get_connection(connection)
+            .ok()
+            .flatten()
+            .is_some_and(|c| c.involves(who))
+    }
+
     /// Block until the named request is decided or `timeout` elapses.
     /// Designed for the bridge's long-poll handler. Safe to call multiple
     /// times for the same `request_id`: subsequent calls observe the same
@@ -729,7 +703,7 @@ impl ConnectionService {
         let mut pending = self.pending.lock().expect("pending mutex");
         loop {
             match pending.get(&request_id) {
-                Some(PendingState::Decided { decision }) => {
+                Some(PendingState::Decided { decision, .. }) => {
                     return match decision {
                         DecisionResult::Allowed(id) => WaitOutcome::Allowed { connection_id: *id },
                         DecisionResult::Denied => WaitOutcome::Denied,
@@ -750,9 +724,11 @@ impl ConnectionService {
                         return match pending.get(&request_id) {
                             Some(PendingState::Decided {
                                 decision: DecisionResult::Allowed(id),
+                                ..
                             }) => WaitOutcome::Allowed { connection_id: *id },
                             Some(PendingState::Decided {
                                 decision: DecisionResult::Denied,
+                                ..
                             }) => WaitOutcome::Denied,
                             _ => WaitOutcome::Timeout,
                         };
@@ -769,7 +745,7 @@ impl ConnectionService {
     pub fn poll_decision(&self, request_id: RequestId) -> Option<WaitOutcome> {
         let pending = self.pending.lock().expect("pending mutex");
         match pending.get(&request_id) {
-            Some(PendingState::Decided { decision }) => Some(match decision {
+            Some(PendingState::Decided { decision, .. }) => Some(match decision {
                 DecisionResult::Allowed(id) => WaitOutcome::Allowed { connection_id: *id },
                 DecisionResult::Denied => WaitOutcome::Denied,
             }),
@@ -789,10 +765,7 @@ impl ConnectionService {
     ) -> Result<ConnectionId> {
         let now: String = now.into();
 
-        // Phase 1: lookup + lock the request as Claiming so a concurrent
-        // accept/deny is rejected, then drop the pending lock during repo I/O
-        // so other waiters (including wait_for_decision waiters using the
-        // condvar) are not blocked behind the repo round-trip.
+        let transition = self.transitions.lock().unwrap();
         let connection_id = {
             let pending = self.pending.lock().expect("pending mutex");
             match pending.get(&request_id) {
@@ -808,6 +781,25 @@ impl ConnectionService {
             .repo
             .get_connection(connection_id)?
             .ok_or_else(|| anyhow!("connection {connection_id} disappeared from storage"))?;
+        if conn
+            .pending_request
+            .as_ref()
+            .is_some_and(|r| policy::expired(&r.expires_at, &now))
+        {
+            self.deny_inner(
+                request_id,
+                DecisionBy::Policy {
+                    reason: "Expired".into(),
+                },
+                now,
+                Some("Expired".into()),
+            )?;
+            bail!("Connection request expired")
+        }
+        if !conn.is_remote() {
+            self.require_active(conn.participant_a)?;
+            self.require_active(conn.participant_b)?;
+        }
         if conn.is_remote() {
             self.paired
                 .lock()
@@ -829,6 +821,7 @@ impl ConnectionService {
                 pending.insert(
                     request_id,
                     PendingState::Decided {
+                        connection_id,
                         decision: DecisionResult::Allowed(connection_id),
                     },
                 );
@@ -839,6 +832,8 @@ impl ConnectionService {
         // panel (the connection just went Open) need to refresh.
         self.notify(ConnectionEvent::StateChanged { connection_id });
         self.notify(ConnectionEvent::RequestsChanged);
+        drop(transition);
+        self.flush_local(connection_id);
         Ok(connection_id)
     }
 
@@ -851,8 +846,17 @@ impl ConnectionService {
         now: impl Into<String>,
         reason: Option<String>,
     ) -> Result<()> {
-        let now: String = now.into();
+        let _transition = self.transitions.lock().unwrap();
+        self.deny_inner(request_id, by, now.into(), reason)
+    }
 
+    fn deny_inner(
+        &self,
+        request_id: RequestId,
+        by: DecisionBy,
+        now: String,
+        reason: Option<String>,
+    ) -> Result<()> {
         let connection_id = {
             let pending = self.pending.lock().expect("pending mutex");
             match pending.get(&request_id) {
@@ -896,6 +900,7 @@ impl ConnectionService {
                 pending.insert(
                     request_id,
                     PendingState::Decided {
+                        connection_id,
                         decision: DecisionResult::Denied,
                     },
                 );
@@ -935,6 +940,9 @@ impl ConnectionService {
         reason: impl Into<String>,
         now: impl Into<String>,
     ) -> Result<ConnectionId> {
+        let _transition = self.transitions.lock().unwrap();
+        self.require_active(a)?;
+        self.require_active(b)?;
         if a == b {
             bail!("cannot open a connection to your own session");
         }
@@ -973,6 +981,12 @@ impl ConnectionService {
         body: impl Into<String>,
         now: impl Into<String>,
     ) -> Result<MessageId> {
+        self.require_active(caller)?;
+        let body = body.into();
+        anyhow::ensure!(
+            !body.trim().is_empty() && body.len() <= 32768,
+            "Use 1 to 32768 bytes of message text"
+        );
         let connection = self
             .repo
             .get_connection(connection_id)?
@@ -1001,12 +1015,12 @@ impl ConnectionService {
                     anyhow!("Delivery uncertain. Check the transcript before sending again.")
                 });
         }
-        let existing = self.repo.messages_after(connection_id, 0)?;
-        let next_sequence = existing.iter().map(|m| m.sequence).max().unwrap_or(0) + 1;
-        let message = ConnectionMessage::new(connection_id, caller, peer, body, now, next_sequence);
-        let id = message.id;
-        self.repo.append_message(&message)?;
-        Ok(id)
+        self.require_active(peer)?;
+        let message = ConnectionMessage::new(connection_id, caller, peer, body, now, 0);
+        self.repo.commit_local(&message, None)?;
+        self.wakes.schedule(&message);
+        self.notify(ConnectionEvent::StateChanged { connection_id });
+        Ok(message.id)
     }
 
     /// Read-only transcript fetch for a connection: every message regardless
@@ -1051,10 +1065,15 @@ impl ConnectionService {
         }
         let now: String = now.into();
         let messages = self.repo.messages_after(connection_id, since_sequence)?;
-        let mut inbound = Vec::with_capacity(messages.len());
+        let mut inbound = Vec::new();
+        let mut bytes = 0;
         for message in messages {
             if message.to_session != caller {
                 continue;
+            }
+            bytes += serde_json::to_vec(&message)?.len() + 64;
+            if bytes > 800_000 || inbound.len() >= 32 {
+                break;
             }
             let mut stamped = message.clone();
             if stamped.delivered_at.is_none() {
@@ -1078,6 +1097,17 @@ impl ConnectionService {
         caller: ConnectionCaller,
         connection_id: ConnectionId,
         now: impl Into<String>,
+        reason: Option<String>,
+    ) -> Result<()> {
+        let _transition = self.transitions.lock().unwrap();
+        self.close_inner(caller, connection_id, now.into(), reason)
+    }
+
+    fn close_inner(
+        &self,
+        caller: ConnectionCaller,
+        connection_id: ConnectionId,
+        now: String,
         reason: Option<String>,
     ) -> Result<()> {
         let mut connection = self
@@ -1227,1272 +1257,9 @@ fn scope_matches(scope: PeerScope, caller: &SessionAddress, peer: &SessionAddres
 }
 
 impl HookPushSource for ConnectionService {
-    fn pre_turn_nudge_for(&self, reverie_session_id: SessionId) -> String {
-        // For every open connection this session is in, pull the
-        // undelivered inbound messages. Build a short prose note the
-        // receiving CLI prepends to its next user prompt as additional
-        // context.
-        let connections = match self.list_connections_for(reverie_session_id) {
-            Ok(list) => list,
-            Err(_) => return String::new(),
-        };
-        let mut notices: Vec<String> = Vec::new();
-        for connection in connections {
-            if connection.status != ConnectionStatus::Open {
-                continue;
-            }
-            let messages = match self.repo.messages_after(connection.id, 0) {
-                Ok(list) => list,
-                Err(_) => continue,
-            };
-            let undelivered: Vec<&ConnectionMessage> = messages
-                .iter()
-                .filter(|message| {
-                    message.to_session == reverie_session_id && message.delivered_at.is_none()
-                })
-                .collect();
-            if undelivered.is_empty() {
-                continue;
-            }
-            let label = if connection.is_remote() {
-                "paired session".to_owned()
-            } else {
-                connection
-                    .topic
-                    .clone()
-                    .unwrap_or_else(|| connection.reason_opened.clone())
-            };
-            notices.push(format!(
-                "You have {n} unread message{plural} on connection \"{label}\" (id {id}). \
-Call `reverie.pending_messages` with that connection id to read them.",
-                n = undelivered.len(),
-                plural = if undelivered.len() == 1 { "" } else { "s" },
-                label = label,
-                id = connection.id,
-            ));
-        }
-        notices.join("\n")
+    fn pre_turn_nudge_for(&self, session: SessionId) -> String {
+        self.inbox_notice(session).unwrap_or_default()
     }
 }
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::connection_repository::InMemoryConnectionRepository;
-    use uuid::Uuid;
-
-    fn session_id(byte: u8) -> SessionId {
-        Uuid::from_bytes([byte; 16])
-    }
-
-    fn focus_id(byte: u8) -> FocusId {
-        Uuid::from_bytes([byte; 16])
-    }
-
-    fn project_id(byte: u8) -> ProjectId {
-        Uuid::from_bytes([byte; 16])
-    }
-
-    fn address(
-        kind: AgentKind,
-        project: Option<(ProjectId, &str)>,
-        focus: (FocusId, &str),
-        title: &str,
-    ) -> SessionAddress {
-        SessionAddress {
-            agent_kind: kind,
-            project_id: project.map(|(id, _)| id),
-            project_name: project.map(|(_, name)| name.to_owned()),
-            focus_id: focus.0,
-            focus_title: focus.1.to_owned(),
-            session_title: title.to_owned(),
-        }
-    }
-
-    fn service() -> Arc<ConnectionService> {
-        Arc::new(ConnectionService::new(Arc::new(
-            InMemoryConnectionRepository::new(),
-        )))
-    }
-
-    fn register(svc: &ConnectionService, id: SessionId, address: SessionAddress) {
-        svc.register_session(RegisteredSession {
-            session_id: id,
-            secret: format!("secret-for-{id}"),
-            address,
-        });
-    }
-
-    #[test]
-    fn register_and_authenticate_round_trip() {
-        let svc = service();
-        let addr = address(
-            AgentKind::ClaudeCode,
-            None,
-            (focus_id(0x10), "General"),
-            "Claude",
-        );
-        register(&svc, session_id(0x01), addr.clone());
-
-        let got = svc
-            .authenticate(
-                session_id(0x01),
-                "secret-for-01010101-0101-0101-0101-010101010101",
-            )
-            .expect("authenticates with the registered secret");
-        assert_eq!(got, addr);
-    }
-
-    #[test]
-    fn authenticate_rejects_wrong_secret_and_unknown_session() {
-        let svc = service();
-        register(
-            &svc,
-            session_id(0x01),
-            address(
-                AgentKind::ClaudeCode,
-                None,
-                (focus_id(0x10), "General"),
-                "C",
-            ),
-        );
-        assert!(svc.authenticate(session_id(0x01), "wrong").is_err());
-        assert!(svc.authenticate(session_id(0x02), "anything").is_err());
-    }
-
-    #[test]
-    fn list_peers_excludes_caller_and_respects_scope() {
-        let svc = service();
-        let project = project_id(0xA0);
-        let focus_a = focus_id(0x10);
-        let focus_b = focus_id(0x11);
-
-        register(
-            &svc,
-            session_id(0x01),
-            address(
-                AgentKind::ClaudeCode,
-                Some((project, "Reverie")),
-                (focus_a, "Design"),
-                "Claude",
-            ),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(
-                AgentKind::CortexCode,
-                Some((project, "Reverie")),
-                (focus_a, "Design"),
-                "Cortex",
-            ),
-        );
-        register(
-            &svc,
-            session_id(0x03),
-            address(
-                AgentKind::CodexCli,
-                Some((project, "Reverie")),
-                (focus_b, "Backend"),
-                "Codex",
-            ),
-        );
-        register(
-            &svc,
-            session_id(0x04),
-            address(
-                AgentKind::ClaudeCode,
-                None,
-                (focus_id(0x20), "Sketchpad"),
-                "Claude scratch",
-            ),
-        );
-
-        // Focus scope: only same-focus peer (Cortex in focus_a).
-        let focus_peers = svc.list_peers(session_id(0x01), PeerScope::Focus).unwrap();
-        let ids: Vec<_> = focus_peers.iter().map(|p| p.session_id).collect();
-        assert_eq!(ids, vec![session_id(0x02)]);
-
-        // Project scope: same project peers (Cortex, Codex).
-        let project_peers = svc
-            .list_peers(session_id(0x01), PeerScope::Project)
-            .unwrap();
-        let mut ids: Vec<_> = project_peers.iter().map(|p| p.session_id).collect();
-        ids.sort();
-        let mut expected = vec![session_id(0x02), session_id(0x03)];
-        expected.sort();
-        assert_eq!(ids, expected);
-
-        // Workspace scope: everyone except caller.
-        let workspace = svc
-            .list_peers(session_id(0x01), PeerScope::Workspace)
-            .unwrap();
-        assert_eq!(workspace.len(), 3);
-    }
-
-    #[test]
-    fn list_peers_annotates_open_connections() {
-        let svc = service();
-        let focus = focus_id(0x10);
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "Claude"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "Cortex"),
-        );
-
-        let conn_id = svc
-            .user_open(session_id(0x01), session_id(0x02), "test", "t0")
-            .unwrap();
-
-        let peers = svc.list_peers(session_id(0x01), PeerScope::Focus).unwrap();
-        assert_eq!(peers[0].open_connection_id, Some(conn_id));
-    }
-
-    #[test]
-    fn evaluate_policy_for_each_level() {
-        let svc = service();
-        let a = address(
-            AgentKind::ClaudeCode,
-            Some((project_id(0xA0), "P")),
-            (focus_id(0x10), "F"),
-            "A",
-        );
-        let same_focus = address(
-            AgentKind::CortexCode,
-            Some((project_id(0xA0), "P")),
-            (focus_id(0x10), "F"),
-            "B",
-        );
-        let cross_focus_same_project = address(
-            AgentKind::CortexCode,
-            Some((project_id(0xA0), "P")),
-            (focus_id(0x11), "G"),
-            "B",
-        );
-        let cross_project = address(
-            AgentKind::CortexCode,
-            Some((project_id(0xB0), "Q")),
-            (focus_id(0x12), "H"),
-            "B",
-        );
-
-        svc.set_policy(ConnectionPolicy::AlwaysAsk);
-        assert_eq!(
-            svc.evaluate_policy(&a, &same_focus),
-            PolicyDecision::RequireDecision
-        );
-
-        svc.set_policy(ConnectionPolicy::AutoAllowFocus);
-        assert_eq!(svc.evaluate_policy(&a, &same_focus), PolicyDecision::Allow);
-        assert_eq!(
-            svc.evaluate_policy(&a, &cross_focus_same_project),
-            PolicyDecision::RequireDecision
-        );
-        assert_eq!(
-            svc.evaluate_policy(&a, &cross_project),
-            PolicyDecision::RequireDecision
-        );
-
-        svc.set_policy(ConnectionPolicy::AutoAllowProject);
-        assert_eq!(svc.evaluate_policy(&a, &same_focus), PolicyDecision::Allow);
-        assert_eq!(
-            svc.evaluate_policy(&a, &cross_focus_same_project),
-            PolicyDecision::Allow
-        );
-        assert_eq!(
-            svc.evaluate_policy(&a, &cross_project),
-            PolicyDecision::RequireDecision
-        );
-
-        svc.set_policy(ConnectionPolicy::AutoAllowWorkspace);
-        assert_eq!(svc.evaluate_policy(&a, &same_focus), PolicyDecision::Allow);
-        assert_eq!(
-            svc.evaluate_policy(&a, &cross_focus_same_project),
-            PolicyDecision::Allow
-        );
-        // Cross-project hard rule overrides AutoAllowWorkspace: the user
-        // still has to opt in for cross-project requests even with the
-        // broadest policy. See docs/technical/inter-agent-connections.md.
-        assert_eq!(
-            svc.evaluate_policy(&a, &cross_project),
-            PolicyDecision::RequireDecision
-        );
-    }
-
-    #[test]
-    fn cross_project_hard_rule_treats_general_workspace_as_its_own_project() {
-        let svc = service();
-        // One session in a real project, one in General workspace
-        // (project_id = None). They are cross-project for the hard rule's
-        // purposes.
-        let in_project = address(
-            AgentKind::ClaudeCode,
-            Some((project_id(0xA0), "P")),
-            (focus_id(0x10), "F"),
-            "A",
-        );
-        let in_general = address(AgentKind::CortexCode, None, (focus_id(0x20), "G"), "B");
-        for policy in [
-            ConnectionPolicy::AutoAllowFocus,
-            ConnectionPolicy::AutoAllowProject,
-            ConnectionPolicy::AutoAllowWorkspace,
-        ] {
-            svc.set_policy(policy);
-            assert_eq!(
-                svc.evaluate_policy(&in_project, &in_general),
-                PolicyDecision::RequireDecision,
-                "policy {policy:?} must still require decision across project boundary"
-            );
-        }
-
-        // Two sessions both in General are NOT cross-project: project_id
-        // equals project_id (None == None).
-        let other_general = address(AgentKind::CortexCode, None, (focus_id(0x21), "G2"), "C");
-        svc.set_policy(ConnectionPolicy::AutoAllowProject);
-        assert_eq!(
-            svc.evaluate_policy(&in_general, &other_general),
-            PolicyDecision::Allow,
-        );
-    }
-
-    #[test]
-    fn evaluate_policy_with_lets_caller_supply_focus_level_override() {
-        let svc = service();
-        let a = address(
-            AgentKind::ClaudeCode,
-            Some((project_id(0xA0), "P")),
-            (focus_id(0x10), "F"),
-            "A",
-        );
-        let cross_focus_same_project = address(
-            AgentKind::CortexCode,
-            Some((project_id(0xA0), "P")),
-            (focus_id(0x11), "G"),
-            "B",
-        );
-
-        // Workspace default: AlwaysAsk
-        svc.set_policy(ConnectionPolicy::AlwaysAsk);
-        assert_eq!(
-            svc.evaluate_policy(&a, &cross_focus_same_project),
-            PolicyDecision::RequireDecision,
-        );
-        // But the caller can supply an effective policy from a focus-level
-        // override, which still respects the cross-project hard rule.
-        assert_eq!(
-            svc.evaluate_policy_with(
-                ConnectionPolicy::AutoAllowProject,
-                &a,
-                &cross_focus_same_project,
-            ),
-            PolicyDecision::Allow,
-        );
-    }
-
-    #[test]
-    fn request_connection_pends_under_always_ask() {
-        let svc = service();
-        let focus = focus_id(0x10);
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "Claude"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "Cortex"),
-        );
-
-        let outcome = svc
-            .request_connection(session_id(0x01), session_id(0x02), "r", "t0", "t10")
-            .unwrap();
-        match outcome {
-            RequestOutcome::Pending {
-                connection_id,
-                request_id,
-            } => {
-                let conn = svc.get_connection(connection_id).unwrap().unwrap();
-                assert_eq!(conn.status, ConnectionStatus::Requested);
-                let poll = svc.poll_decision(request_id);
-                assert!(poll.is_none(), "still waiting");
-            }
-            other => panic!("expected Pending, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn observer_is_notified_on_request_then_accept() {
-        let svc = service();
-        let focus = focus_id(0x10);
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "Claude"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "Cortex"),
-        );
-
-        let events: Arc<Mutex<Vec<ConnectionEvent>>> = Arc::new(Mutex::new(Vec::new()));
-        let sink = events.clone();
-        svc.set_observer(Arc::new(move |event| {
-            sink.lock().expect("sink").push(event)
-        }));
-
-        // A new agent request fires RequestsChanged. This is the emit that was
-        // missing: without it the accept/deny banner never appeared.
-        let request_id = match svc
-            .request_connection(session_id(0x01), session_id(0x02), "r", "t0", "t10")
-            .unwrap()
-        {
-            RequestOutcome::Pending { request_id, .. } => request_id,
-            other => panic!("expected Pending, got {other:?}"),
-        };
-        assert_eq!(
-            events.lock().unwrap().as_slice(),
-            &[ConnectionEvent::RequestsChanged],
-        );
-
-        // Accepting opens the connection (StateChanged) and clears the banner
-        // (RequestsChanged).
-        svc.accept_request(request_id, DecisionBy::User, "t1")
-            .unwrap();
-        let seen = events.lock().unwrap().clone();
-        assert_eq!(seen.len(), 3, "request + accept = three events: {seen:?}");
-        assert!(matches!(seen[1], ConnectionEvent::StateChanged { .. }));
-        assert_eq!(seen[2], ConnectionEvent::RequestsChanged);
-    }
-
-    #[test]
-    fn observer_is_notified_on_deny() {
-        let svc = service();
-        let focus = focus_id(0x10);
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "Claude"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "Cortex"),
-        );
-
-        let request_id = match svc
-            .request_connection(session_id(0x01), session_id(0x02), "r", "t0", "t10")
-            .unwrap()
-        {
-            RequestOutcome::Pending { request_id, .. } => request_id,
-            other => panic!("expected Pending, got {other:?}"),
-        };
-
-        let events: Arc<Mutex<Vec<ConnectionEvent>>> = Arc::new(Mutex::new(Vec::new()));
-        let sink = events.clone();
-        svc.set_observer(Arc::new(move |event| {
-            sink.lock().expect("sink").push(event)
-        }));
-
-        svc.deny_request(request_id, DecisionBy::User, "t1", None)
-            .unwrap();
-        let seen = events.lock().unwrap().clone();
-        assert!(matches!(seen[0], ConnectionEvent::StateChanged { .. }));
-        assert_eq!(seen[1], ConnectionEvent::RequestsChanged);
-        assert_eq!(seen.len(), 2, "deny = two events: {seen:?}");
-    }
-
-    #[test]
-    fn observer_is_notified_on_auto_allow() {
-        let svc = service();
-        let focus = focus_id(0x10);
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "Claude"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "Cortex"),
-        );
-        svc.set_policy(ConnectionPolicy::AutoAllowFocus);
-
-        let events: Arc<Mutex<Vec<ConnectionEvent>>> = Arc::new(Mutex::new(Vec::new()));
-        let sink = events.clone();
-        svc.set_observer(Arc::new(move |event| {
-            sink.lock().expect("sink").push(event)
-        }));
-
-        // Auto-allow opens the connection directly: no banner, but a state
-        // change so the dashboard chip/panel updates live.
-        svc.request_connection(session_id(0x01), session_id(0x02), "r", "t0", "t10")
-            .unwrap();
-        let seen = events.lock().unwrap().clone();
-        assert_eq!(seen.len(), 1, "auto-allow = one event: {seen:?}");
-        assert!(matches!(seen[0], ConnectionEvent::StateChanged { .. }));
-    }
-
-    // Simulate an app restart: a fresh service over the same durable repo, so
-    // it starts with an empty in-memory pending map but inherits the persisted
-    // connections. `register` re-registers the (stable) sessions, as the desktop
-    // does on relaunch.
-    fn restart_over(repo: &Arc<dyn ConnectionRepository>, focus: FocusId) -> ConnectionService {
-        let svc = ConnectionService::new(repo.clone());
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "Claude"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "Cortex"),
-        );
-        svc
-    }
-
-    #[test]
-    fn request_connection_retires_orphan_so_auto_allow_applies_after_restart() {
-        let repo: Arc<dyn ConnectionRepository> = Arc::new(InMemoryConnectionRepository::new());
-        let focus = focus_id(0x10);
-
-        // Process 1, AlwaysAsk: the request pends and persists.
-        let svc1 = restart_over(&repo, focus);
-        let orphan_id = match svc1
-            .request_connection(session_id(0x01), session_id(0x02), "r", "t0", "t10")
-            .unwrap()
-        {
-            RequestOutcome::Pending { connection_id, .. } => connection_id,
-            other => panic!("expected Pending, got {other:?}"),
-        };
-
-        // Process 2 (fresh in-memory map), now with auto-allow on. The orphan
-        // from process 1 must not mask the policy.
-        let svc2 = restart_over(&repo, focus);
-        svc2.set_policy(ConnectionPolicy::AutoAllowFocus);
-        let outcome = svc2
-            .request_connection(session_id(0x01), session_id(0x02), "r2", "t1", "t11")
-            .unwrap();
-        assert!(
-            matches!(outcome, RequestOutcome::Allowed { .. }),
-            "auto-allow should apply once the orphan is retired, got {outcome:?}",
-        );
-
-        // The orphan was retired, not left dangling as Requested.
-        let orphan = repo.get_connection(orphan_id).unwrap().unwrap();
-        assert_eq!(orphan.status, ConnectionStatus::Denied);
-    }
-
-    #[test]
-    fn request_connection_after_restart_creates_a_fresh_live_request() {
-        let repo: Arc<dyn ConnectionRepository> = Arc::new(InMemoryConnectionRepository::new());
-        let focus = focus_id(0x10);
-
-        let svc1 = restart_over(&repo, focus);
-        let orphan_request_id = match svc1
-            .request_connection(session_id(0x01), session_id(0x02), "r", "t0", "t10")
-            .unwrap()
-        {
-            RequestOutcome::Pending { request_id, .. } => request_id,
-            other => panic!("expected Pending, got {other:?}"),
-        };
-
-        // Re-request under AlwaysAsk after "restart": a fresh, live request,
-        // not the dead orphan id. This is what fixes the agent-visible bug where
-        // wait_for_decision answered Unknown on a re-issued request.
-        let svc2 = restart_over(&repo, focus);
-        let request_id = match svc2
-            .request_connection(session_id(0x01), session_id(0x02), "r2", "t1", "t11")
-            .unwrap()
-        {
-            RequestOutcome::Pending { request_id, .. } => request_id,
-            other => panic!("expected Pending, got {other:?}"),
-        };
-        assert_ne!(
-            request_id, orphan_request_id,
-            "re-request must mint a fresh request id, not reuse the orphan",
-        );
-        // The fresh request is live: pollable and listed for the banner.
-        assert!(
-            svc2.poll_decision(request_id).is_none(),
-            "fresh request waits"
-        );
-        assert_eq!(svc2.list_pending_requests().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn request_connection_auto_allows_under_matching_policy() {
-        let svc = service();
-        let focus = focus_id(0x10);
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "Claude"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "Cortex"),
-        );
-        svc.set_policy(ConnectionPolicy::AutoAllowFocus);
-
-        let outcome = svc
-            .request_connection(session_id(0x01), session_id(0x02), "r", "t0", "t10")
-            .unwrap();
-        let conn_id = match outcome {
-            RequestOutcome::Allowed { connection_id } => connection_id,
-            other => panic!("expected Allowed, got {other:?}"),
-        };
-        let conn = svc.get_connection(conn_id).unwrap().unwrap();
-        assert!(conn.is_open());
-    }
-
-    #[test]
-    fn request_connection_deduplicates_against_open_pair() {
-        let svc = service();
-        let focus = focus_id(0x10);
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "Claude"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "Cortex"),
-        );
-        let first = svc
-            .user_open(session_id(0x01), session_id(0x02), "r", "t0")
-            .unwrap();
-
-        let outcome = svc
-            .request_connection(session_id(0x01), session_id(0x02), "r2", "t1", "t11")
-            .unwrap();
-        assert_eq!(
-            outcome,
-            RequestOutcome::AlreadyOpen {
-                connection_id: first
-            }
-        );
-    }
-
-    #[test]
-    fn request_connection_returns_existing_pending_for_same_pair() {
-        // Phase-7 review fix: a second request_connection call before the
-        // first decides must return the existing Pending rather than stack
-        // a duplicate request.
-        let svc = service();
-        let focus = focus_id(0x10);
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "C"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "X"),
-        );
-
-        let first = svc
-            .request_connection(session_id(0x01), session_id(0x02), "r", "t0", "t10")
-            .unwrap();
-        let (conn_id, request_id) = match first {
-            RequestOutcome::Pending {
-                connection_id,
-                request_id,
-            } => (connection_id, request_id),
-            other => panic!("expected Pending, got {other:?}"),
-        };
-
-        let second = svc
-            .request_connection(session_id(0x01), session_id(0x02), "r-again", "t1", "t11")
-            .unwrap();
-        match second {
-            RequestOutcome::Pending {
-                connection_id,
-                request_id: second_request_id,
-            } => {
-                assert_eq!(connection_id, conn_id, "same connection record returned");
-                assert_eq!(
-                    second_request_id, request_id,
-                    "same request id returned, no duplicate registered"
-                );
-            }
-            other => panic!("expected Pending dedupe, got {other:?}"),
-        }
-        assert_eq!(svc.list_pending_requests().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn list_messages_does_not_stamp_delivery() {
-        // Phase-7 review fix: a UI panel reading the transcript must not
-        // consume the agent-facing delivery signal.
-        let svc = service();
-        let focus = focus_id(0x10);
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "C"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "X"),
-        );
-        let conn = svc
-            .user_open(session_id(0x01), session_id(0x02), "r", "t0")
-            .unwrap();
-        svc.send_message(session_id(0x01), conn, "hello", "t1")
-            .unwrap();
-        let transcript = svc.list_messages(session_id(0x01), conn, 0).unwrap();
-        assert_eq!(transcript.len(), 1);
-        assert!(
-            transcript[0].delivered_at.is_none(),
-            "list_messages must not stamp delivered_at"
-        );
-        let inbound = svc
-            .pending_messages(session_id(0x02), conn, 0, "t2")
-            .unwrap();
-        assert_eq!(inbound.len(), 1);
-        assert_eq!(inbound[0].delivered_at.as_deref(), Some("t2"));
-    }
-
-    #[test]
-    fn request_connection_rejects_self_request() {
-        let svc = service();
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus_id(0x10), "F"), "C"),
-        );
-        let err = svc
-            .request_connection(session_id(0x01), session_id(0x01), "r", "t0", "t10")
-            .unwrap_err();
-        assert!(err.to_string().contains("own session"));
-    }
-
-    #[test]
-    fn accept_then_wait_unblocks_immediately() {
-        let svc = service();
-        let focus = focus_id(0x10);
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "C"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "X"),
-        );
-
-        let RequestOutcome::Pending {
-            request_id,
-            connection_id,
-        } = svc
-            .request_connection(session_id(0x01), session_id(0x02), "r", "t0", "t10")
-            .unwrap()
-        else {
-            panic!("expected pending");
-        };
-
-        svc.accept_request(request_id, DecisionBy::User, "t1")
-            .unwrap();
-
-        let outcome = svc.wait_for_decision(request_id, Duration::from_millis(50));
-        assert_eq!(outcome, WaitOutcome::Allowed { connection_id });
-    }
-
-    #[test]
-    fn waiter_unblocks_when_decision_arrives_concurrently() {
-        let svc = service();
-        let focus = focus_id(0x10);
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "C"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "X"),
-        );
-
-        let RequestOutcome::Pending {
-            request_id,
-            connection_id,
-        } = svc
-            .request_connection(session_id(0x01), session_id(0x02), "r", "t0", "t10")
-            .unwrap()
-        else {
-            panic!("expected pending");
-        };
-
-        let waiter = {
-            let svc = Arc::clone(&svc);
-            std::thread::spawn(move || svc.wait_for_decision(request_id, Duration::from_secs(2)))
-        };
-        // Give the waiter a moment to settle into wait_timeout.
-        std::thread::sleep(Duration::from_millis(50));
-        svc.accept_request(request_id, DecisionBy::User, "t1")
-            .unwrap();
-
-        let outcome = waiter.join().expect("waiter thread");
-        assert_eq!(outcome, WaitOutcome::Allowed { connection_id });
-    }
-
-    #[test]
-    fn waiter_times_out_when_no_decision_arrives() {
-        let svc = service();
-        let focus = focus_id(0x10);
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "C"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "X"),
-        );
-
-        let RequestOutcome::Pending { request_id, .. } = svc
-            .request_connection(session_id(0x01), session_id(0x02), "r", "t0", "t10")
-            .unwrap()
-        else {
-            panic!("expected pending");
-        };
-
-        let outcome = svc.wait_for_decision(request_id, Duration::from_millis(50));
-        assert_eq!(outcome, WaitOutcome::Timeout);
-
-        // Poll afterwards still shows pending; not yet decided.
-        assert!(svc.poll_decision(request_id).is_none());
-    }
-
-    #[test]
-    fn deny_marks_connection_denied_and_unblocks_waiters() {
-        let svc = service();
-        let focus = focus_id(0x10);
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "C"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "X"),
-        );
-
-        let RequestOutcome::Pending {
-            request_id,
-            connection_id,
-        } = svc
-            .request_connection(session_id(0x01), session_id(0x02), "r", "t0", "t10")
-            .unwrap()
-        else {
-            panic!("expected pending");
-        };
-
-        svc.deny_request(request_id, DecisionBy::User, "t1", Some("not now".into()))
-            .unwrap();
-
-        let conn = svc.get_connection(connection_id).unwrap().unwrap();
-        assert_eq!(conn.status, ConnectionStatus::Denied);
-        assert_eq!(conn.reason_closed.as_deref(), Some("not now"));
-
-        let outcome = svc.wait_for_decision(request_id, Duration::from_millis(10));
-        assert_eq!(outcome, WaitOutcome::Denied);
-    }
-
-    #[test]
-    fn double_accept_is_rejected() {
-        let svc = service();
-        let focus = focus_id(0x10);
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "C"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "X"),
-        );
-
-        let RequestOutcome::Pending { request_id, .. } = svc
-            .request_connection(session_id(0x01), session_id(0x02), "r", "t0", "t10")
-            .unwrap()
-        else {
-            panic!("expected pending");
-        };
-
-        svc.accept_request(request_id, DecisionBy::User, "t1")
-            .unwrap();
-        let err = svc
-            .accept_request(request_id, DecisionBy::User, "t2")
-            .unwrap_err();
-        assert!(err.to_string().contains("already been decided"));
-    }
-
-    #[test]
-    fn send_and_receive_message_round_trip() {
-        let svc = service();
-        let focus = focus_id(0x10);
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "C"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "X"),
-        );
-        let conn = svc
-            .user_open(session_id(0x01), session_id(0x02), "r", "t0")
-            .unwrap();
-
-        let m1 = svc
-            .send_message(session_id(0x01), conn, "hello", "t1")
-            .unwrap();
-        let m2 = svc
-            .send_message(session_id(0x02), conn, "hi back", "t2")
-            .unwrap();
-        assert_ne!(m1, m2);
-
-        // 0x02 receives only the message addressed to 0x02.
-        let inbound_to_two = svc
-            .pending_messages(session_id(0x02), conn, 0, "t3")
-            .unwrap();
-        assert_eq!(inbound_to_two.len(), 1);
-        assert_eq!(inbound_to_two[0].body, "hello");
-        assert_eq!(inbound_to_two[0].delivered_at.as_deref(), Some("t3"));
-
-        // 0x01 receives the reply.
-        let inbound_to_one = svc
-            .pending_messages(session_id(0x01), conn, 0, "t4")
-            .unwrap();
-        assert_eq!(inbound_to_one.len(), 1);
-        assert_eq!(inbound_to_one[0].body, "hi back");
-    }
-
-    #[test]
-    fn pending_messages_with_since_skips_already_seen() {
-        let svc = service();
-        let focus = focus_id(0x10);
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "C"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "X"),
-        );
-        let conn = svc
-            .user_open(session_id(0x01), session_id(0x02), "r", "t0")
-            .unwrap();
-        svc.send_message(session_id(0x01), conn, "one", "t1")
-            .unwrap();
-        svc.send_message(session_id(0x01), conn, "two", "t2")
-            .unwrap();
-
-        let first_batch = svc
-            .pending_messages(session_id(0x02), conn, 0, "t3")
-            .unwrap();
-        assert_eq!(first_batch.len(), 2);
-        let last_seen = first_batch.last().unwrap().sequence;
-
-        let second_batch = svc
-            .pending_messages(session_id(0x02), conn, last_seen, "t4")
-            .unwrap();
-        assert!(second_batch.is_empty());
-
-        svc.send_message(session_id(0x01), conn, "three", "t5")
-            .unwrap();
-        let third_batch = svc
-            .pending_messages(session_id(0x02), conn, last_seen, "t6")
-            .unwrap();
-        assert_eq!(third_batch.len(), 1);
-        assert_eq!(third_batch[0].body, "three");
-    }
-
-    #[test]
-    fn send_message_rejects_non_participant() {
-        let svc = service();
-        let focus = focus_id(0x10);
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "C"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "X"),
-        );
-        register(
-            &svc,
-            session_id(0x03),
-            address(AgentKind::CodexCli, None, (focus, "F"), "Y"),
-        );
-        let conn = svc
-            .user_open(session_id(0x01), session_id(0x02), "r", "t0")
-            .unwrap();
-        let err = svc
-            .send_message(session_id(0x03), conn, "intrude", "t1")
-            .unwrap_err();
-        assert!(err.to_string().contains("not a participant"));
-    }
-
-    #[test]
-    fn send_message_rejects_closed_connection() {
-        let svc = service();
-        let focus = focus_id(0x10);
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "C"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "X"),
-        );
-        let conn = svc
-            .user_open(session_id(0x01), session_id(0x02), "r", "t0")
-            .unwrap();
-        svc.close(ConnectionCaller::User, conn, "t1", None).unwrap();
-
-        let err = svc
-            .send_message(session_id(0x01), conn, "hi", "t2")
-            .unwrap_err();
-        assert!(err.to_string().contains("Closed"));
-    }
-
-    #[test]
-    fn close_records_session_ended_for_participant_termination() {
-        let svc = service();
-        let focus = focus_id(0x10);
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "C"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "X"),
-        );
-        let conn = svc
-            .user_open(session_id(0x01), session_id(0x02), "r", "t0")
-            .unwrap();
-
-        svc.close(
-            ConnectionCaller::SessionEnded(session_id(0x02)),
-            conn,
-            "t1",
-            None,
-        )
-        .unwrap();
-
-        let record = svc.get_connection(conn).unwrap().unwrap();
-        assert_eq!(record.status, ConnectionStatus::Closed);
-        assert!(matches!(
-            record.closed_by,
-            Some(ConnectionClosedBy::SessionEnded { .. })
-        ));
-    }
-
-    #[test]
-    fn close_by_non_participant_session_is_refused() {
-        let svc = service();
-        let focus = focus_id(0x10);
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "C"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "X"),
-        );
-        let conn = svc
-            .user_open(session_id(0x01), session_id(0x02), "r", "t0")
-            .unwrap();
-        let err = svc
-            .close(
-                ConnectionCaller::Session(session_id(0x03)),
-                conn,
-                "t1",
-                None,
-            )
-            .unwrap_err();
-        assert!(err.to_string().contains("not a participant"));
-    }
-
-    #[test]
-    fn unregister_session_removes_from_peer_lookups() {
-        let svc = service();
-        let focus = focus_id(0x10);
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "C"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "X"),
-        );
-
-        let before = svc.list_peers(session_id(0x01), PeerScope::Focus).unwrap();
-        assert_eq!(before.len(), 1);
-
-        svc.unregister_session(session_id(0x02));
-        let after = svc.list_peers(session_id(0x01), PeerScope::Focus).unwrap();
-        assert!(after.is_empty());
-    }
-
-    #[test]
-    fn deny_marks_pair_as_recently_denied() {
-        let svc = service();
-        let focus = focus_id(0x10);
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "C"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "X"),
-        );
-        let RequestOutcome::Pending { request_id, .. } = svc
-            .request_connection(session_id(0x01), session_id(0x02), "r", "t0", "t10")
-            .unwrap()
-        else {
-            panic!("expected pending");
-        };
-        // Before denial, the pair is not "recently denied".
-        assert!(!svc.pair_recently_denied(session_id(0x01), session_id(0x02)));
-        svc.deny_request(request_id, DecisionBy::User, "t1", None)
-            .unwrap();
-        // After denial, it is.
-        assert!(svc.pair_recently_denied(session_id(0x01), session_id(0x02)));
-        // And the reverse direction is independent.
-        assert!(!svc.pair_recently_denied(session_id(0x02), session_id(0x01)));
-    }
-
-    #[test]
-    fn focus_override_short_circuits_workspace_default_for_requests_in_that_focus() {
-        let svc = service();
-        // Workspace default is AlwaysAsk (set in ConnectionService::new).
-        // But focus 0x10 has been overridden to AutoAllowFocus.
-        let focus = focus_id(0x10);
-        svc.set_focus_policy_override(focus, Some(ConnectionPolicy::AutoAllowFocus));
-
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "A"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "B"),
-        );
-
-        // A request within the overridden focus auto-allows even though the
-        // workspace default would have asked.
-        let outcome = svc
-            .request_connection(session_id(0x01), session_id(0x02), "r", "t0", "t10")
-            .unwrap();
-        assert!(matches!(outcome, RequestOutcome::Allowed { .. }));
-
-        // Clearing the override restores the workspace default behaviour.
-        svc.set_focus_policy_override(focus, None);
-        register(
-            &svc,
-            session_id(0x03),
-            address(AgentKind::CodexCli, None, (focus, "F"), "C"),
-        );
-        let outcome = svc
-            .request_connection(session_id(0x01), session_id(0x03), "r2", "t2", "t12")
-            .unwrap();
-        assert!(matches!(outcome, RequestOutcome::Pending { .. }));
-    }
-
-    #[test]
-    fn block_pair_short_circuits_request_connection() {
-        let svc = service();
-        let focus = focus_id(0x10);
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "C"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "X"),
-        );
-
-        svc.block_pair_for(session_id(0x01), session_id(0x02), Duration::from_secs(600));
-
-        let outcome = svc
-            .request_connection(session_id(0x01), session_id(0x02), "r", "t0", "t10")
-            .unwrap();
-        match outcome {
-            RequestOutcome::BlockedByPair {
-                blocked_until_secs,
-                reason,
-            } => {
-                assert!(blocked_until_secs <= 600);
-                assert!(reason.contains("blocked by user"));
-            }
-            other => panic!("expected BlockedByPair, got {other:?}"),
-        }
-
-        // Clearing the block restores normal behaviour.
-        svc.clear_pair_block(session_id(0x01), session_id(0x02));
-        let outcome = svc
-            .request_connection(session_id(0x01), session_id(0x02), "r", "t2", "t12")
-            .unwrap();
-        assert!(matches!(outcome, RequestOutcome::Pending { .. }));
-    }
-
-    #[test]
-    fn user_open_refuses_duplicate_open_pair() {
-        let svc = service();
-        let focus = focus_id(0x10);
-        register(
-            &svc,
-            session_id(0x01),
-            address(AgentKind::ClaudeCode, None, (focus, "F"), "C"),
-        );
-        register(
-            &svc,
-            session_id(0x02),
-            address(AgentKind::CortexCode, None, (focus, "F"), "X"),
-        );
-        svc.user_open(session_id(0x01), session_id(0x02), "r", "t0")
-            .unwrap();
-        let err = svc
-            .user_open(session_id(0x01), session_id(0x02), "r", "t1")
-            .unwrap_err();
-        assert!(err.to_string().contains("already exists"));
-    }
-}
+mod tests;

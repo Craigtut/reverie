@@ -8,6 +8,7 @@ import type { AgentKind } from './types';
 
 export type ConnectionStatus = 'requested' | 'open' | 'closed' | 'denied';
 export type ConnectionPolicy =
+  | 'off'
   | 'always_ask'
   | 'auto_allow_focus'
   | 'auto_allow_project'
@@ -54,6 +55,7 @@ export interface Connection {
 }
 
 export interface ConnectionMessage {
+  replyTo?: string | null;
   id: string;
   connectionId: string;
   fromSession: string;
@@ -94,21 +96,25 @@ export interface SessionAddress {
 }
 
 export const POLICY_LABELS: Record<ConnectionPolicy, { title: string; help: string }> = {
+  off: {
+    title: 'Off',
+    help: 'Stop agent messaging. Restart sessions to reconnect after turning it back on.',
+  },
   always_ask: {
     title: 'Always ask before allowing',
-    help: 'Every agent-initiated connection requests user accept first.',
+    help: 'Review each new connection before agents can exchange messages.',
   },
   auto_allow_focus: {
-    title: 'Auto-allow within the same focus',
-    help: 'Connections inside one focus open silently; cross-focus still asks.',
+    title: 'Auto-allow within the same topic',
+    help: 'Ask before connecting to another topic.',
   },
   auto_allow_project: {
     title: 'Auto-allow within the same project',
-    help: 'Connections inside one project open silently; cross-project still asks.',
+    help: 'Ask before connecting to another project.',
   },
   auto_allow_workspace: {
     title: 'Auto-allow anywhere in the workspace',
-    help: 'All connections open silently. Cross-project still requires explicit user action.',
+    help: 'Agents can connect across projects on this device.',
   },
 };
 

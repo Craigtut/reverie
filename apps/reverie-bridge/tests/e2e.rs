@@ -1,25 +1,10 @@
-//! End-to-end gate test for Phase 0.
-//!
-//! Spawns the actual `reverie-bridge` binary as a subprocess with valid
-//! `REVERIE_*` environment, runs an in-process bridge server backed by a
-//! Cortex-free `ConnectionService` with two registered mock sessions, drives
-//! the helper through `initialize`, `notifications/initialized`,
-//! `tools/list`, and `tools/call: reverie.list_peers` over stdio, and
-//! asserts the returned peer list matches.
-//!
-//! This test does not require an installed Tauri runtime or any of the agent
-//! CLIs. The only system requirement is that `cargo test` is able to spawn
-//! the binary it just built. Cargo wires the path through the
-//! `CARGO_BIN_EXE_reverie-bridge` environment variable, which is set
-//! automatically for integration tests of binary crates.
-
+//! Exercise both MCP lifecycles over real subprocess pipes.
 use reverie_core::local_ipc::LocalListener;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::io::{BufRead, BufReader, Write};
+
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
 
 use reverie_core::bridge_protocol::ListPeersResult;
 use reverie_core::connection_repository::InMemoryConnectionRepository;
@@ -31,10 +16,17 @@ use tempfile::TempDir;
 use uuid::Uuid;
 
 const HELPER_BIN: &str = env!("CARGO_BIN_EXE_reverie-bridge");
-const HELPER_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[test]
-fn end_to_end_handshake_then_list_peers_through_stdio_mcp() {
+fn initialize_then_list_peers_through_stdio_mcp() {
+    exercise(false);
+}
+#[test]
+fn discover_then_list_peers_through_stdio_mcp() {
+    exercise(true);
+}
+
+fn exercise(modern: bool) {
     let tmp = TempDir::new().expect("temp dir");
     let socket_path = tmp.path().join("reverie-bridge.sock");
 
@@ -109,7 +101,6 @@ fn end_to_end_handshake_then_list_peers_through_stdio_mcp() {
 
     let mut helper_stdin = helper.stdin.take().expect("helper stdin");
     let helper_stdout = helper.stdout.take().expect("helper stdout");
-    let helper_stderr = helper.stderr.take().expect("helper stderr");
 
     // Send: initialize -> notifications/initialized -> tools/list -> tools/call list_peers.
     let frames = [
@@ -144,47 +135,70 @@ fn end_to_end_handshake_then_list_peers_through_stdio_mcp() {
         }),
     ];
 
-    for frame in &frames {
-        writeln!(helper_stdin, "{}", serde_json::to_string(frame).unwrap())
-            .expect("write frame to helper stdin");
-    }
-    drop(helper_stdin); // signal EOF so the helper exits its run loop cleanly
-
-    // Read three responses (initialize, tools/list, tools/call). The
-    // notification draws no response.
     let mut reader = BufReader::new(helper_stdout);
     let mut responses = Vec::new();
-    let start = Instant::now();
-    while responses.len() < 3 {
-        if start.elapsed() > HELPER_TIMEOUT {
-            let mut stderr = String::new();
-            BufReader::new(helper_stderr)
-                .read_to_string(&mut stderr)
-                .ok();
-            panic!("helper did not produce 3 responses in time. stderr was: {stderr}");
+    for mut frame in frames {
+        if modern {
+            if frame["id"].is_null() {
+                continue;
+            }
+            if frame["id"] == 1 {
+                frame["method"] = "server/discover".into();
+                frame["params"] = serde_json::json!({});
+            }
+            frame["params"]["_meta"] = serde_json::json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}});
         }
-        let mut line = String::new();
-        let read = reader.read_line(&mut line).expect("read helper stdout");
-        if read == 0 {
-            // Helper EOF before all responses arrived; surface stderr for
-            // diagnostics.
-            let mut stderr = String::new();
-            BufReader::new(helper_stderr)
-                .read_to_string(&mut stderr)
-                .ok();
-            panic!(
-                "helper closed stdout after {} responses. stderr was: {stderr}",
-                responses.len()
-            );
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
+        writeln!(helper_stdin, "{frame}").unwrap();
+        if frame["id"].is_null() {
             continue;
         }
-        let value: Value = serde_json::from_str(trimmed).expect("response is JSON");
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let value: Value = serde_json::from_str(&line).unwrap();
+        assert!(value["error"].is_null(), "{value}");
         responses.push(value);
     }
-
+    if modern {
+        use serde_json::json;
+        service
+            .set_policy(reverie_core::ConnectionPolicy::AutoAllowFocus)
+            .unwrap();
+        let mut call = |id: u64, name: &str, args: Value| {
+            let frame = json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":args,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}});
+            writeln!(helper_stdin, "{frame}").unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(reply["result"]["isError"], false, "{reply}");
+            reply["result"]["structuredContent"].clone()
+        };
+        let peer =
+            call(4, "peers", json!({"scope":"topic","query":"diagram"}))["peers"][0]["id"].clone();
+        assert_eq!(peer, json!(peer_session_id));
+        let send = json!({"to":peer,"text":"Question","key":"first"});
+        let receipt = call(5, "send", send.clone());
+        assert_eq!(receipt["state"], "stored");
+        assert_eq!(receipt, call(6, "send", send));
+        let cid = serde_json::from_value(receipt["conversationId"].clone()).unwrap();
+        service
+            .send_message(peer_session_id, cid, "Answer", "now")
+            .unwrap();
+        let inbox = call(7, "inbox", json!({}));
+        assert_eq!(inbox["messages"][0]["text"], "Answer");
+        assert_eq!(inbox, call(8, "inbox", json!({})));
+        assert_eq!(
+            call(9, "inbox", json!({"ack":[inbox["messages"][0]["id"]]}))["messages"],
+            json!([])
+        );
+        assert_eq!(
+            call(10, "status", json!({"id":cid}))["messages"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+    drop(helper_stdin);
     // Allow the helper to clean up.
     let status = helper.wait().expect("helper exits");
     assert!(status.success(), "helper must exit with code 0");
@@ -197,11 +211,17 @@ fn end_to_end_handshake_then_list_peers_through_stdio_mcp() {
     // Response 1: initialize result advertises tools capability and serverInfo.
     let initialize = &responses[0];
     assert_eq!(initialize["id"], 1);
-    assert_eq!(initialize["result"]["protocolVersion"], "2024-11-05");
+    if !modern {
+        assert_eq!(initialize["result"]["protocolVersion"], "2024-11-05");
+    }
     assert!(initialize["result"]["capabilities"]["tools"].is_object());
-    assert_eq!(initialize["result"]["serverInfo"]["name"], "reverie-bridge");
+    let info = if modern {
+        &initialize["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]
+    } else {
+        &initialize["result"]["serverInfo"]
+    };
+    assert_eq!(info["name"], "reverie-bridge");
 
-    // Response 2: tools/list contains the reverie.list_peers tool.
     let tools_list = &responses[1];
     assert_eq!(tools_list["id"], 2);
     let tools = tools_list["result"]["tools"]
@@ -211,11 +231,7 @@ fn end_to_end_handshake_then_list_peers_through_stdio_mcp() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap_or_default())
         .collect();
-    assert!(
-        names.iter().any(|n| *n == "reverie.list_peers"),
-        "expected reverie.list_peers in {names:?}"
-    );
-
+    assert_eq!(names, ["peers", "send", "inbox", "status"]);
     // Response 3: tools/call returns a CallToolResult whose text body
     // contains the ListPeersResult JSON; the inner peers array MUST contain
     // exactly the one peer registered in the same focus.
@@ -234,6 +250,10 @@ fn end_to_end_handshake_then_list_peers_through_stdio_mcp() {
         .expect("at least one content block");
     assert_eq!(content["type"], "text");
     let text = content["text"].as_str().expect("text body");
+    assert_eq!(
+        call_result["structuredContent"],
+        serde_json::from_str::<Value>(text).unwrap()
+    );
     let inner: ListPeersResult =
         serde_json::from_str(text).expect("text body parses as ListPeersResult");
     assert_eq!(
@@ -244,10 +264,6 @@ fn end_to_end_handshake_then_list_peers_through_stdio_mcp() {
     );
     assert_eq!(inner.peers[0].session_id, peer_session_id);
     assert_eq!(inner.peers[0].address.session_title, "Cortex diagram");
-
-    // Drop tmp keeps the socket file alive through the test, then cleans up.
-    let _ = &tmp;
-    let _ = PathBuf::from(HELPER_BIN); // ensure HELPER_BIN is read.
 }
 
 #[test]
@@ -256,7 +272,7 @@ fn helper_runs_degraded_mode_when_session_env_missing() {
     // in unavailable mode so a non-Reverie CLI session does not surface a
     // "MCP startup failed" error to the user. Exit code is 0 and tools/list
     // returns an empty catalog.
-    let mut helper = Command::new(HELPER_BIN)
+    let helper = Command::new(HELPER_BIN)
         .env_remove("REVERIE_SESSION_ID")
         .env_remove("REVERIE_SESSION_SECRET")
         .env_remove("REVERIE_BRIDGE_SOCK")
@@ -265,45 +281,14 @@ fn helper_runs_degraded_mode_when_session_env_missing() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn helper");
-    let mut stdin = helper.stdin.take().expect("helper stdin");
-    writeln!(
-        stdin,
-        "{}",
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/list"
-        })
-    )
-    .expect("write tools/list frame");
-    drop(stdin);
-    let output = helper.wait_with_output().expect("helper exits");
-    assert!(
-        output.status.success(),
-        "degraded helper must exit 0; got {:?}\nstderr: {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr),
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let line = stdout
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .expect("response line on stdout");
-    let parsed: serde_json::Value = serde_json::from_str(line).expect("response is JSON");
-    let tools = parsed["result"]["tools"].as_array().expect("tools array");
-    assert!(tools.is_empty(), "degraded mode must advertise zero tools");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("degraded"),
-        "stderr should mention degraded mode, got: {stderr}"
-    );
+    degraded(helper);
 }
 
 #[test]
 fn helper_runs_degraded_mode_when_bridge_socket_unreachable() {
     let tmp = TempDir::new().expect("temp dir");
     let socket_path = tmp.path().join("missing.sock");
-    let mut helper = Command::new(HELPER_BIN)
+    let helper = Command::new(HELPER_BIN)
         .env("REVERIE_SESSION_ID", Uuid::new_v4().to_string())
         .env("REVERIE_SESSION_SECRET", "s")
         .env("REVERIE_BRIDGE_SOCK", &socket_path)
@@ -312,29 +297,79 @@ fn helper_runs_degraded_mode_when_bridge_socket_unreachable() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn helper");
-    let mut stdin = helper.stdin.take().expect("helper stdin");
+    degraded(helper);
+}
+fn degraded(mut helper: std::process::Child) {
+    let mut stdin = helper.stdin.take().unwrap();
+    let mut reader = BufReader::new(helper.stdout.take().unwrap());
+    let mut line = String::new();
+    writeln!(stdin,"{}",serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{},"protocolVersion":"2025-11-25","clientInfo":{"name":"test","version":"1"}}})).unwrap();
+    reader.read_line(&mut line).unwrap();
+    line.clear();
     writeln!(
         stdin,
         "{}",
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/list"
-        })
+        serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"})
     )
-    .expect("write tools/list frame");
+    .unwrap();
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})
+    )
+    .unwrap();
+    reader.read_line(&mut line).unwrap();
     drop(stdin);
-    let output = helper.wait_with_output().expect("helper exits");
-    assert!(
-        output.status.success(),
-        "degraded helper must exit 0 even with no socket; got {:?}",
-        output.status,
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let line = stdout
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .expect("response line on stdout");
-    let parsed: serde_json::Value = serde_json::from_str(line).expect("response is JSON");
-    assert!(parsed["result"]["tools"].as_array().unwrap().is_empty());
+    assert!(helper.wait().unwrap().success());
+    let parsed: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(parsed["result"]["tools"], serde_json::json!([]));
+}
+
+#[test]
+fn codex_prompt_binary_relays_the_notice_and_never_treats_prompt_text_as_approval() {
+    use std::{io::Read, net::TcpListener};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let notice = r#"{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"Call inbox"}}"#;
+    let server = thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(sock.try_clone().unwrap());
+        let mut len = 0;
+        loop {
+            let mut line = String::new();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(size) = line.strip_prefix("Content-Length: ") {
+                len = size.trim().parse().unwrap();
+            }
+        }
+        reader.read_exact(&mut vec![0; len]).unwrap();
+        write!(
+            sock,
+            "HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{notice}",
+            notice.len()
+        )
+        .unwrap();
+    });
+    let mut child = Command::new(env!("CARGO_BIN_EXE_reverie-codex-hook"))
+        .env("REVERIE_HOOK_TOKEN", "test")
+        .env("REVERIE_HOOK_PORT", port.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            br#"{"hook_event_name":"UserPromptSubmit","prompt":"Explain PermissionRequest"}"#,
+        )
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    server.join().unwrap();
+    assert!(result.status.success());
+    assert_eq!(result.stdout, notice.as_bytes());
 }

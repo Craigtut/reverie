@@ -89,14 +89,12 @@ pub enum ConnectionClosedBy {
 /// Workspace-level (or focus-overridden) policy controlling how connection
 /// requests are gated.
 ///
-/// Cross-scope requests (cross-focus inside same project, cross-project
-/// anywhere) always ask regardless of policy. That rule lives in the service
-/// layer, not in this enum: the enum captures the *configured* policy at the
-/// moment a connection was opened, so the activity log records what was in
-/// effect even if the user later changes it.
+/// Workspace authorization can include multiple projects. Paired devices
+/// always require a separate destination decision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConnectionPolicy {
+    Off,
     AlwaysAsk,
     AutoAllowFocus,
     AutoAllowProject,
@@ -188,6 +186,8 @@ pub struct ConnectionMessage {
     pub from_session: SessionId,
     pub to_session: SessionId,
     pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<MessageId>,
     pub sent_at: String,
     #[serde(default)]
     pub delivered_at: Option<String>,
@@ -426,6 +426,7 @@ impl ConnectionMessage {
             from_session: from,
             to_session: to,
             body: body.into(),
+            reply_to: None,
             sent_at: sent_at.into(),
             delivered_at: None,
             sequence,

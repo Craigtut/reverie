@@ -111,8 +111,6 @@ export function SettingsSurface({
   );
   const detections = useShellStore(s => s.agentCliDetections);
 
-  // The bridge status lives here, not inside the bridge section, so disabling a
-  // CLI (which removes its bridge on the backend) can refresh those rows.
   const bridge = useBridgeInstallationStatus();
   const enablement = useAgentCliEnablement(() => void bridge.refresh());
 
@@ -515,9 +513,12 @@ export function SettingsSurface({
                 if (cli) void bridge.install(cli);
               }}
             />
-            {anyReverieToolsInstalled(detections, bridge.status) ? (
-              <ConnectionPolicySection />
+            {bridge.error ? (
+              <Typography as="p" variant="smallBody" tone="muted">
+                {bridge.error}
+              </Typography>
             ) : null}
+            <ConnectionPolicySection />
           </div>
         ) : activeTab === 'devices' ? (
           <div
@@ -717,20 +718,3 @@ const settingsSelectClass = css({
     boxShadow: '0 0 0 3px color-mix(in srgb, var(--text) 8%, transparent)',
   },
 });
-
-// True when at least one detected+enabled CLI has the full Reverie tools
-// installed. The connection-policy section is hidden until this is true:
-// without any installed CLI there is nothing for a policy to affect.
-function anyReverieToolsInstalled(
-  detections: ReturnType<typeof useShellStore.getState>['agentCliDetections'],
-  status: ReturnType<typeof useBridgeInstallationStatus>['status'],
-): boolean {
-  if (!status) return false;
-  return detections.some(detection => {
-    if (!detection.available || !detection.enabled) return false;
-    const cli = AGENT_KIND_TO_BRIDGE_CLI[detection.kind];
-    if (!cli) return false;
-    const entry = status[cli];
-    return entry.mcpInstalled && entry.hookInstalled && !entry.mismatchedPaths;
-  });
-}

@@ -24,22 +24,6 @@ export function uninstallCortexBridge() {
   return invoke<BridgeStatusReport>('uninstall_cortex_bridge_command');
 }
 
-export function installCodexBridge() {
-  return invoke<BridgeStatusReport>('install_codex_bridge_command');
-}
-
-export function uninstallCodexBridge() {
-  return invoke<BridgeStatusReport>('uninstall_codex_bridge_command');
-}
-
-export function installClaudeBridge() {
-  return invoke<BridgeStatusReport>('install_claude_bridge_command');
-}
-
-export function uninstallClaudeBridge() {
-  return invoke<BridgeStatusReport>('uninstall_claude_bridge_command');
-}
-
 // -- Connection request flow ---------------------------------------------
 
 export function listPendingConnectionRequests() {

@@ -8,8 +8,11 @@ mod agent_trust;
 mod bookmark;
 mod bridge;
 mod bridge_installer;
+mod bridge_launch;
 mod claude_activity_poll;
 mod clipboard;
+#[cfg(target_os = "macos")]
+mod codex_session;
 mod codex_titles;
 mod commands;
 mod connection_commands;
@@ -647,10 +650,6 @@ fn main() {
             connection_commands::bridge_installation_status,
             connection_commands::install_cortex_bridge_command,
             connection_commands::uninstall_cortex_bridge_command,
-            connection_commands::install_codex_bridge_command,
-            connection_commands::uninstall_codex_bridge_command,
-            connection_commands::install_claude_bridge_command,
-            connection_commands::uninstall_claude_bridge_command,
             connection_commands::list_pending_connection_requests,
             connection_commands::accept_connection_request,
             connection_commands::deny_connection_request,

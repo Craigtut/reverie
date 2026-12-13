@@ -78,7 +78,7 @@ impl Clock for SystemClock {
         // Round up so sub-second TTLs do not produce an expires_at equal
         // to now. Important for tight test windows; harmless for the
         // typical multi-second human-decision windows agents pass.
-        let bump = (ttl_ms + 999) / 1000;
+        let bump = ttl_ms.div_ceil(1000);
         let secs = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -251,6 +251,26 @@ pub fn dispatch_request(
                 "handshake already completed on this connection",
             ),
         ),
+        "mail.ready" | "mail.peers" | "mail.send" | "mail.inbox" | "mail.status"
+        | "mail.notice" => {
+            let result = if request.method == "mail.notice" {
+                service.inbox_notice(session.session_id).map(Value::String)
+            } else {
+                service.mail_call(
+                    session.session_id,
+                    &request.method,
+                    request.params.clone(),
+                    clock,
+                )
+            };
+            match result {
+                Ok(value) => BridgeResponse::ok(request.id, &value),
+                Err(error) => BridgeResponse::err(
+                    request.id,
+                    BridgeError::new(error_codes::INVALID_PARAMS, error.to_string()),
+                ),
+            }
+        }
         methods::LIST_PEERS => dispatch_list_peers(service, session, request),
         methods::PEER_STATUS => dispatch_peer_status(service, session, request),
         methods::REQUEST_CONNECTION => {
@@ -322,7 +342,7 @@ fn dispatch_request_connection(
         Err(err) => return BridgeResponse::err(request.id, err),
     };
     let now = clock.now_iso8601();
-    let expires_at = clock.iso8601_after(params.ttl_ms);
+    let expires_at = clock.iso8601_after(params.ttl_ms.clamp(1000, 600_000));
     match service.request_connection(
         session.session_id,
         params.target_session_id,
@@ -347,28 +367,38 @@ fn dispatch_request_connection(
 
 fn dispatch_wait_for_decision(
     service: &ConnectionService,
-    _session: &BridgeSession,
+    session: &BridgeSession,
     request: &BridgeRequest,
 ) -> BridgeResponse {
     let params: WaitForDecisionParams = match decode_params(&request.params) {
         Ok(params) => params,
         Err(err) => return BridgeResponse::err(request.id, err),
     };
-    let outcome =
-        service.wait_for_decision(params.request_id, Duration::from_millis(params.timeout_ms));
+    let outcome = if service.owns_request(session.session_id, params.request_id) {
+        service.wait_for_decision(
+            params.request_id,
+            Duration::from_millis(params.timeout_ms.min(600_000)),
+        )
+    } else {
+        crate::WaitOutcome::Unknown
+    };
     BridgeResponse::ok(request.id, &WaitForDecisionResult { outcome })
 }
 
 fn dispatch_poll_decision(
     service: &ConnectionService,
-    _session: &BridgeSession,
+    session: &BridgeSession,
     request: &BridgeRequest,
 ) -> BridgeResponse {
     let params: PollDecisionParams = match decode_params(&request.params) {
         Ok(params) => params,
         Err(err) => return BridgeResponse::err(request.id, err),
     };
-    let outcome = service.poll_decision(params.request_id);
+    let outcome = if service.owns_request(session.session_id, params.request_id) {
+        service.poll_decision(params.request_id)
+    } else {
+        Some(crate::WaitOutcome::Unknown)
+    };
     BridgeResponse::ok(request.id, &PollDecisionResult { outcome })
 }
 
@@ -853,7 +883,7 @@ mod tests {
             session_id: session_id(0x01),
             address: address(0x10, "A"),
         };
-        svc.set_policy(ConnectionPolicy::AutoAllowFocus);
+        svc.set_policy(ConnectionPolicy::AutoAllowFocus).unwrap();
         let req = BridgeRequest::new(
             12,
             methods::REQUEST_CONNECTION,

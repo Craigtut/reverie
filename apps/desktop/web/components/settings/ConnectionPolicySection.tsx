@@ -4,6 +4,7 @@ import { useConnectionPolicy } from '../../hooks/useConnectionsState';
 import { Typography } from '../primitives/Typography';
 
 const POLICIES: ConnectionPolicy[] = [
+  'off',
   'always_ask',
   'auto_allow_focus',
   'auto_allow_project',
@@ -25,8 +26,9 @@ export function ConnectionPolicySection() {
         Connection policy
       </Typography>
       <Typography as="p" variant="smallBody" tone="muted" style={{ lineHeight: 1.55 }}>
-        How Reverie handles a connection request between two of your sessions. Cross-project
-        requests always require explicit accept regardless of policy.
+        Agents can use Reverie tools on their own. Choose which new connections need approval.
+        Connections from paired devices always need approval. With auto-allow, new supported Codex
+        sessions can start a turn for incoming messages and use tokens.
       </Typography>
       {error ? (
         <p className={errorClass} role="alert">
@@ -35,12 +37,12 @@ export function ConnectionPolicySection() {
           </Typography>
         </p>
       ) : null}
-      <ul className={listClass} role="radiogroup" aria-label="Connection policy">
+      <div className={listClass} role="radiogroup" aria-label="Connection policy">
         {POLICIES.map(option => {
           const labels = POLICY_LABELS[option];
           const checked = policy === option;
           return (
-            <li key={option}>
+            <div key={option}>
               <label className={radioRowClass} data-checked={checked ? 'on' : 'off'}>
                 <input
                   type="radio"
@@ -60,10 +62,10 @@ export function ConnectionPolicySection() {
                   </Typography>
                 </span>
               </label>
-            </li>
+            </div>
           );
         })}
-      </ul>
+      </div>
     </section>
   );
 }

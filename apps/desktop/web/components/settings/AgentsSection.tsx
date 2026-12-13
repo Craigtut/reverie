@@ -27,9 +27,7 @@ interface CliSubSetting {
 // is detected on this machine and, when it is, a switch to turn it on or
 // off. A switched-off CLI is never offered as a session agent elsewhere in
 // the app and never has its config files written. When a CLI is enabled
-// Reverie auto-installs its integration (currently the inter-agent
-// connection bridge) into that CLI's user-global config; the row shows a
-// small confirmation, or a retry affordance if the auto-install failed.
+// Claude and Codex use per-launch settings. Only Cortex needs installation.
 export function AgentsSection({
   detections,
   pending,
@@ -225,6 +223,17 @@ function AgentRow({
           >
             Checking Reverie tools…
           </Typography>
+        ) : bridgeEntry.mismatchedPaths || kind !== 'cortex_code' ? (
+          <Typography
+            as="span"
+            variant="caption"
+            tone="muted"
+            data-testid={`agent-cli-tools-${kind}`}
+          >
+            {bridgeEntry.mismatchedPaths
+              ? 'Existing bridge configuration differs. Reverie will leave it unchanged.'
+              : 'Reverie tools are configured at launch when messaging is on.'}
+          </Typography>
         ) : toolsInstalled ? (
           <Typography
             as="span"
@@ -236,7 +245,7 @@ function AgentRow({
             data-testid={`agent-cli-tools-${kind}`}
             title={bridgeEntry.mismatchedPaths ? 'Different bridge path detected' : undefined}
           >
-            ✓ Reverie tools installed
+            Reverie tools installed
           </Typography>
         ) : (
           <Typography

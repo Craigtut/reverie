@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { X } from '@phosphor-icons/react';
 
 import { css } from '../../styled-system/css';
@@ -32,43 +32,72 @@ export function ConnectionPanel({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
-  const refresh = useCallback(async () => {
-    if (!sessionId) return;
-    try {
-      const list = await listSessionConnections(sessionId);
-      setConnections(list);
-      const next: Record<string, ConnectionMessage[]> = {};
-      await Promise.all(
-        list.map(async connection => {
-          try {
-            next[connection.id] = await fetchConnectionTranscript(connection.id);
-          } catch {
-            next[connection.id] = [];
-          }
-        }),
-      );
-      setTranscripts(next);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }, [sessionId]);
-
+  const refresh = useRef<(id: string) => void>(() => {});
   useEffect(() => {
+    setConnections([]);
+    setTranscripts({});
+    setError(null);
     if (!sessionId) return;
-    void refresh();
-    let stop: (() => void) | null = null;
+    const owner = sessionId;
     let cancelled = false;
-    void onConnectionStateChange(() => {
-      void refresh();
-    }).then(fn => {
-      if (cancelled) fn();
-      else stop = fn;
-    });
+    let running = false;
+    let initial = true;
+    let stop: (() => void) | undefined;
+    const changed = new Set<string>();
+    const cache: Record<string, ConnectionMessage[]> = {};
+
+    // Serialize refreshes. If an event lands during a fetch, run another
+    // pass for just the affected conversations.
+    async function drain() {
+      if (running || cancelled) return;
+      running = true;
+      try {
+        while (initial || changed.size) {
+          const ids = new Set(changed);
+          changed.clear();
+          initial = false;
+          const list = await listSessionConnections(owner);
+          if (cancelled) return;
+          const updates = await Promise.all(
+            list
+              .filter(c => !cache[c.id] || ids.has(c.id))
+              .map(async c => [c.id, await fetchConnectionTranscript(c.id)] as const),
+          );
+          if (cancelled) return;
+          Object.assign(cache, Object.fromEntries(updates));
+          setTranscripts({ ...cache });
+          setConnections(list);
+          setError(null);
+        }
+      } catch (err) {
+        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        running = false;
+        if (changed.size && !cancelled) void drain();
+      }
+    }
+    refresh.current = id => {
+      changed.add(id);
+      void drain();
+    };
+    void onConnectionStateChange(({ connectionId }) => {
+      if (!cancelled) refresh.current(connectionId);
+    })
+      .then(fn => {
+        if (cancelled) fn();
+        else {
+          stop = fn;
+          void drain();
+        }
+      })
+      .catch(() => {
+        if (!cancelled) void drain();
+      });
     return () => {
       cancelled = true;
       stop?.();
     };
-  }, [sessionId, refresh]);
+  }, [sessionId]);
 
   const ordered = useMemo(() => {
     const out = [...connections];
@@ -156,7 +185,9 @@ export function ConnectionPanel({
                         setBusy(connection.id);
                         try {
                           await closeConnection(connection.id, null);
-                          await refresh();
+                          refresh.current(connection.id);
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : String(err));
                         } finally {
                           setBusy(null);
                         }
