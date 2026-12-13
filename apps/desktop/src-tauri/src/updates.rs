@@ -1,7 +1,10 @@
 //! One update per running desktop. A WebView only observes its progress.
 //! The updater verifies the archive on download and again before installation.
+#[cfg(not(windows))]
 mod bundle;
 mod journal;
+#[cfg(windows)]
+mod windows;
 pub(crate) use journal::{commit_exit, expected_runs};
 
 use crate::state::{Shutdown, ShutdownState};
@@ -12,10 +15,7 @@ use crate::terminal::{
 use anyhow::{Context, Result, ensure};
 use reverie_core::session_supervision::ExpectedRuns;
 use serde::Serialize;
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, State, ipc::Channel};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
@@ -45,15 +45,19 @@ impl Updates {
 // In a bare cargo run the updater would resolve the build output directory
 // itself as the replacement target. Only installed bundles can be updated.
 fn enabled(app: &AppHandle) -> bool {
-    // Only the macOS bundle has a verified live replacement contract.
-    if !cfg!(target_os = "macos") || crate::commands::is_dev_channel(app) {
+    if crate::commands::is_dev_channel(app) {
         return false;
     }
+    #[cfg(windows)]
+    return cfg!(target_arch = "x86_64")
+        && std::env::current_exe().is_ok_and(|path| windows::installed(&path));
+    #[cfg(not(windows))]
     std::env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(PathBuf::from))
+        .and_then(|p| p.parent().map(std::path::PathBuf::from))
         .is_some_and(|p| {
-            p.ends_with("Contents/MacOS")
+            cfg!(target_os = "macos")
+                && p.ends_with("Contents/MacOS")
                 && p.ancestors()
                     .nth(2)
                     .is_some_and(|root| root.extension().is_some_and(|ext| ext == "app"))
@@ -103,8 +107,13 @@ pub(crate) async fn check_update(
     if let Some(package) = updates.staged() {
         return Ok(Some(Offer::from(&package.update)));
     }
-    let update = app
-        .updater()
+    let builder = app.updater_builder();
+    // The default Windows callback hides the window and drops the tray before
+    // ShellExecute can report failure. Keep both usable if setup cannot start.
+    #[cfg(windows)]
+    let builder = builder.on_before_exit(|| {});
+    let update = builder
+        .build()
         .map_err(|e| e.to_string())?
         .check()
         .await
@@ -148,8 +157,12 @@ pub(crate) async fn download_update(
         )
         .await
         .map_err(|e| e.to_string())?;
+    #[cfg(not(windows))]
     let identifier = app.config().identifier.clone();
     let package = tauri::async_runtime::spawn_blocking(move || -> Result<Package> {
+        #[cfg(windows)]
+        let protocol = Some(windows::inspect(&update, &bytes)?);
+        #[cfg(not(windows))]
         let protocol = bundle::inspect(&bytes, &identifier, &update.version)?;
         Ok(Package {
             update,
@@ -174,6 +187,8 @@ fn apply(app: &AppHandle, package: &Package, preserve: bool) -> Result<()> {
     } else {
         owner.verify_stopped()?;
     }
+    #[cfg(windows)]
+    windows::check_helpers(&std::env::current_exe()?)?;
     journal::prepare(
         &owner.root,
         app.package_info().version.to_string(),
@@ -206,7 +221,17 @@ fn apply(app: &AppHandle, package: &Package, preserve: bool) -> Result<()> {
             Ok(runs)
         },
     )?;
-    if let Err(error) = package.update.install(&package.bytes) {
+    #[cfg(windows)]
+    let result = {
+        // Tauri exits directly after starting NSIS. RunEvent::Exit won't run.
+        crate::shutdown_marker::note_clean_shutdown(app);
+        windows::install(&package.update, &package.bytes, preserve)
+    };
+    #[cfg(not(windows))]
+    let result = package.update.install(&package.bytes);
+    if let Err(error) = result {
+        #[cfg(windows)]
+        crate::shutdown_marker::detect_unclean_shutdown_and_arm(app);
         // The installer already reports its failure to the caller. Keep
         // protecting runs if we cannot prove that they are still accounted for.
         if let Err(e) = reconcile_runs(&owner, &runtime, None) {
@@ -307,7 +332,9 @@ pub(crate) fn relaunch(app: &AppHandle) -> Result<(), String> {
         shutdown.set(Shutdown::Open);
         return Err(format!("{e:#}"));
     }
+    // Only the Mac updater returns on success. NSIS owns the Windows restart.
     shutdown.set(Shutdown::Relaunch);
+    #[cfg(not(windows))]
     app.request_restart();
     Ok(())
 }

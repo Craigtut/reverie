@@ -8,8 +8,22 @@
 !macro RequireWritablePayload path
   ; OPEN_EXISTING and GENERIC_WRITE with exclusive sharing. Never truncate
   ; or create a file. Only ERROR_FILE_NOT_FOUND is safe for a new payload.
-  System::Call 'kernel32::CreateFileW(w "${path}", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p .r0 ?e'
-  Pop $1
+  ; Setup can start just before the old desktop exits. Give its executable,
+  ; DLL and SSH relay a bounded time to release their handles.
+  Push $4
+  StrCpy $4 30
+  ${Do}
+    System::Call 'kernel32::CreateFileW(w "${path}", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p .r0 ?e'
+    Pop $1
+    ${IfNot} $0 P= -1
+    ${OrIf} $1 == 2
+    ${OrIf} $4 == 0
+      ${ExitDo}
+    ${EndIf}
+    IntOp $4 $4 - 1
+    Sleep 100
+  ${Loop}
+  Pop $4
   ${If} $0 P= -1
     ${If} $1 != 2
       MessageBox MB_OK|MB_ICONEXCLAMATION "Setup cannot change ${path}. Quit Reverie from the notification area after your sessions finish, then try again. Windows error $1." /SD IDOK
