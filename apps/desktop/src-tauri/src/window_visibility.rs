@@ -5,15 +5,19 @@ use std::{cell::RefCell, ptr::NonNull};
 use block2::RcBlock;
 use objc2::{MainThreadMarker, rc::Retained, runtime::ProtocolObject};
 use objc2_app_kit::{
-    NSWindow, NSWindowDidChangeOcclusionStateNotification, NSWindowOcclusionState,
+    NSWindow, NSWindowDidChangeOcclusionStateNotification, NSWindowOcclusionState, NSWorkspace,
+    NSWorkspaceScreensDidSleepNotification, NSWorkspaceSessionDidResignActiveNotification,
+    NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol, NSOperationQueue};
+use tauri::{Emitter, Manager};
 
 use crate::terminal::runtime::TerminalSessionRuntime;
 
+type Token = Retained<ProtocolObject<dyn NSObjectProtocol>>;
 thread_local! {
-    static OBSERVER: RefCell<Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>> =
-        const { RefCell::new(None) };
+    static OBSERVERS: RefCell<Vec<(Retained<NSNotificationCenter>, Token)>> =
+        const { RefCell::new(Vec::new()) };
 }
 
 pub(crate) fn observe(
@@ -24,6 +28,7 @@ pub(crate) fn observe(
         MainThreadMarker::new().is_some(),
         "expected the AppKit thread"
     );
+    let app = window.app_handle().clone();
     // SAFETY: Tauri owns this NSWindow and we're on its main thread.
     let window = unsafe { window.ns_window()?.cast::<NSWindow>().as_ref() }
         .ok_or_else(|| anyhow::anyhow!("missing native window"))?;
@@ -57,7 +62,34 @@ pub(crate) fn observe(
             &on_occlusion_change,
         )
     };
-    OBSERVER.with(|slot| slot.replace(Some(observer)));
+    OBSERVERS.with(|slot| {
+        slot.borrow_mut()
+            .push((NSNotificationCenter::defaultCenter(), observer))
+    });
+
+    // Screen sleep and switching users should release an outbound viewer.
+    // Leave the workspace owner and any agents on this Mac running.
+    let suspend = RcBlock::new(move |_: NonNull<NSNotification>| {
+        let _ = app.emit_to("main", "remote_viewer_suspended", ());
+    });
+    let center = NSWorkspace::sharedWorkspace().notificationCenter();
+    // SAFETY: AppKit owns the names. The center retains the block, which
+    // captures an owned app handle and runs on the main queue.
+    unsafe {
+        for name in [
+            NSWorkspaceWillSleepNotification,
+            NSWorkspaceScreensDidSleepNotification,
+            NSWorkspaceSessionDidResignActiveNotification,
+        ] {
+            let token = center.addObserverForName_object_queue_usingBlock(
+                Some(name),
+                None,
+                Some(&NSOperationQueue::mainQueue()),
+                &suspend,
+            );
+            OBSERVERS.with(|slot| slot.borrow_mut().push((center.clone(), token)));
+        }
+    }
     runtime.set_window_visible(
         window
             .occlusionState()
@@ -67,8 +99,8 @@ pub(crate) fn observe(
 }
 
 pub(crate) fn stop_observing() {
-    if let Some(observer) = OBSERVER.with(|slot| slot.take()) {
-        // SAFETY: This token was returned by the default notification center.
-        unsafe { NSNotificationCenter::defaultCenter().removeObserver(observer.as_ref()) };
+    for (center, observer) in OBSERVERS.with(|slot| slot.take()) {
+        // SAFETY: Each observer is paired with the center it came from.
+        unsafe { center.removeObserver(observer.as_ref()) };
     }
 }

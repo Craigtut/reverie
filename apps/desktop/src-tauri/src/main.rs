@@ -38,6 +38,8 @@ mod webview_health;
 mod window_chrome;
 #[cfg(target_os = "macos")]
 mod window_visibility;
+#[cfg(windows)]
+mod windows_visibility;
 mod workspace_startup;
 
 use crate::correlator::ActivityIngestion;
@@ -229,7 +231,7 @@ fn main() {
                 if let Some(control) = window.app_handle().try_state::<SessionLogControl>() {
                     control.set_foreground(*focused);
                 }
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(not(any(target_os = "macos", windows)))]
                 if let Some(runtime) = window.app_handle().try_state::<TerminalSessionRuntime>() {
                     runtime.set_window_visible(*focused);
                 }
@@ -270,6 +272,13 @@ fn main() {
             };
             let service = startup.service.clone();
             let repository = startup.repository.clone();
+
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("main") {
+                if let Err(error) = windows_visibility::observe(&window) {
+                    eprintln!("[reverie] {error}");
+                }
+            }
 
             #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
@@ -682,7 +691,7 @@ fn main() {
                     .get_webview_window("main")
                     .and_then(|window| window.is_focused().ok())
                     .unwrap_or(false);
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(not(any(target_os = "macos", windows)))]
                 app_handle
                     .state::<TerminalSessionRuntime>()
                     .set_window_visible(focused);

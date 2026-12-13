@@ -61,13 +61,16 @@ export function RemoteDialog({
     const visibility = () => {
       if (document.hidden) release();
     };
-    const unlisten = listen('main_window_hidden', release);
+    const subscriptions = [
+      listen('main_window_hidden', release),
+      listen('remote_viewer_suspended', release),
+    ];
     document.addEventListener('visibilitychange', visibility);
     window.addEventListener('pagehide', release);
     return () => {
       document.removeEventListener('visibilitychange', visibility);
       window.removeEventListener('pagehide', release);
-      void unlisten.then(stop => stop());
+      for (const sub of subscriptions) void sub.then(stop => stop());
     };
   }, []);
   const operation = device?.operation;
