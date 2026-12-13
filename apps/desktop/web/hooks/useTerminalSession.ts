@@ -60,7 +60,6 @@ import type { TerminalBridgeFramePayload } from '../services/terminalBridge';
 import { createSession } from '../services/shellApi';
 import {
   SCROLL_FOLLOW_EPSILON_PX,
-  defaultTerminalSurface,
   terminalSurfaceForBounds,
   terminalSurfaceForFontSize,
 } from '../terminalScrollback';
@@ -457,10 +456,8 @@ export function useTerminalSession(params: {
   const controllerRef = useRef<TerminalController | null>(null);
   if (controllerRef.current === null) {
     controllerRef.current = createTerminalController({
-      // Seed with the default font measured at the real device pixel ratio. The
-      // persisted font-size effect (below) re-derives the cell once the shell
-      // snapshot loads and on every change; the resize observer fits the grid.
-      surface: defaultTerminalSurface(),
+      // Local and remote views start with the same device-aligned cell.
+      surface: useTerminalStore.getState().terminalSurface,
       // Seed the CRT effect from the persisted setting so a workspace with it on
       // mounts warped instead of flashing flat then warping (the effect below
       // keeps it in sync on every change).
@@ -686,9 +683,15 @@ export function useTerminalSession(params: {
   useEffect(() => {
     applyTerminalFontSize(terminalFontSize);
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const query = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
-    const onChange = () => applyTerminalFontSize(terminalFontSize);
-    query.addEventListener('change', onChange);
+    const currentScale = () => window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    let query = currentScale();
+    const onChange = () => {
+      // Watch the new scale too, so a second monitor move still remeasures.
+      query = currentScale();
+      query.addEventListener('change', onChange, { once: true });
+      applyTerminalFontSize(terminalFontSize);
+    };
+    query.addEventListener('change', onChange, { once: true });
     return () => query.removeEventListener('change', onChange);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- controller + refs are stable
   }, [terminalFontSize]);
@@ -830,6 +833,7 @@ export function useTerminalSession(params: {
       next.cellWidth === previous.cellWidth &&
       next.cellHeight === previous.cellHeight &&
       next.fontSize === previous.fontSize &&
+      next.baseline === previous.baseline &&
       next.cols === previous.cols &&
       next.rows === previous.rows
     ) {

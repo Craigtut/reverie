@@ -1,7 +1,10 @@
 import { create } from 'zustand';
 
-import { TERMINAL_SURFACE } from '../terminal-canvas-renderer';
-import type { TerminalScrollMetrics, TerminalSurface } from '../terminalScrollback';
+import {
+  defaultTerminalSurface,
+  type TerminalScrollMetrics,
+  type TerminalSurface,
+} from '../terminalScrollback';
 import type { SessionTerminalBinding } from '../domain';
 import { preserveStoreAcrossHmr } from './hmr';
 import { resolveSetStateAction, type SetStateAction } from './setter';
@@ -45,7 +48,8 @@ export const useTerminalStore = create<TerminalStoreState>(set => ({
   launchingSessionId: null,
   terminalContentReadyBySession: {},
   terminalInputArmed: false,
-  terminalSurface: TERMINAL_SURFACE,
+  // A remote tab can open before any local viewport has published its metrics.
+  terminalSurface: defaultTerminalSurface(),
   scrollbackRowCount: 0,
   terminalLiveFollow: true,
   terminalScroll: null,
