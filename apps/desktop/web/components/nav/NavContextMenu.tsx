@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 
 import { css, cx } from '../../styled-system/css';
 import { Typography } from '../primitives/Typography';
+import { unfoldMenu } from './navMotion';
 
 // One row in a nav right-click menu. `icon` is the leading glyph (every item
 // carries one so the column stays aligned); `dividerBefore` draws a separator
@@ -57,10 +58,13 @@ export function NavContextMenu({
     const rect = menuRef.current.getBoundingClientRect();
     const maxX = window.innerWidth - rect.width - VIEWPORT_MARGIN_PX;
     const maxY = window.innerHeight - rect.height - VIEWPORT_MARGIN_PX;
-    setPosition({
-      x: Math.max(VIEWPORT_MARGIN_PX, Math.min(model.x, maxX)),
-      y: Math.max(VIEWPORT_MARGIN_PX, Math.min(model.y, maxY)),
-    });
+    const x = Math.max(VIEWPORT_MARGIN_PX, Math.min(model.x, maxX));
+    const y = Math.max(VIEWPORT_MARGIN_PX, Math.min(model.y, maxY));
+    setPosition({ x, y });
+    // Unfold from the cursor. When the menu had to shift up or left to stay on
+    // screen, the cursor sits at its lower or right edge, and it unfolds from
+    // there instead.
+    unfoldMenu(menuRef.current, model.x - x, model.y - y);
   }, [open, model]);
 
   useEffect(() => {
