@@ -1,6 +1,6 @@
 # Agent automation bridge
 
-Reverie can expose a local automation bridge for development agents that need to inspect and interact with the real macOS Tauri UI.
+Reverie can expose a local automation bridge for development agents working with the macOS and Windows Tauri UI. Windows supports direct WebView evaluation through `/eval`. Wait for the application document to load before interacting with it. WebView2 can initially report `about:blank`. The native screenshot endpoint requires macOS.
 
 This bridge is intentionally not a production feature.
 
