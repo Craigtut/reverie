@@ -146,7 +146,7 @@ impl LaunchGrant {
             anyhow::bail!("Expected a launch.")
         };
         ensure!(
-            !prompt.trim().is_empty() && prompt.len() <= MAX_PROMPT_BYTES && !prompt.contains('\0'),
+            prompt.len() <= MAX_PROMPT_BYTES && !prompt.contains('\0'),
             "Invalid launch request."
         );
         let cwd = Self::folder(snapshot, *project_id).context("Project folder changed.")?;
@@ -167,23 +167,19 @@ impl LaunchGrant {
             target.policy_revision == *policy_revision,
             "Launch policy changed."
         );
-        let mut session = WorkspaceService::new_session(
+        let session = WorkspaceService::new_session(
             snapshot,
             *topic_id,
-            format!("Remote · {agent}"),
+            agent.clone(),
             adapter.kind(),
             cwd.to_owned(),
             None,
         );
-        // Distinguish concurrent launches without copying prompt text into
-        // the workspace projection.
-        session
-            .title
-            .push_str(&format!(" · {}", &session.id.simple().to_string()[..6]));
         // Keep even a flag or subcommand name in the positional prompt.
         // Hook arguments are appended later, so an option terminator here
         // would make those arguments part of the prompt too.
-        let input = format!("Request from a paired device\n\n{prompt}");
+        let input = (!prompt.trim().is_empty())
+            .then(|| format!("Request from a paired device\n\n{prompt}"));
         let launch = WorkspaceService::prepare_launch(
             snapshot,
             &session,
@@ -191,7 +187,7 @@ impl LaunchGrant {
             exe,
             120,
             32,
-            Some(input),
+            input,
         )?;
         Ok((session, launch))
     }

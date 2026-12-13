@@ -24,9 +24,7 @@ impl Outbox {
             return Err("Missing operation ID.");
         }
         if let Action::Create { prompt, .. } = &request.action
-            && (prompt.trim().is_empty()
-                || prompt.len() > MAX_PROMPT_BYTES
-                || prompt.contains('\0'))
+            && (prompt.len() > MAX_PROMPT_BYTES || prompt.contains('\0'))
         {
             return Err("Enter a prompt of up to 8192 bytes.");
         }
