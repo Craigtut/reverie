@@ -1,0 +1,324 @@
+//! One unsent request tied to the current connection. Once taken for
+//! transmission, only its receipt can be queried, even after an I/O error.
+use super::{Phase, Viewing};
+use crate::{Action, Command, MAX_PROMPT_BYTES, Receipt, Status, Workspace, wire::Request};
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+const STALE: &str = "The remote selection changed. Check it and try again.";
+const QUEUE_LIMIT: Duration = Duration::from_secs(3);
+
+#[derive(Default)]
+pub struct Outbox {
+    pub view: Viewing,
+    queued: Option<(Instant, Command)>,
+}
+
+impl Outbox {
+    pub fn enqueue(&mut self, request: Command) -> Result<(), &'static str> {
+        if self.pending().is_some() {
+            return Err("Wait for the current remote action to finish.");
+        }
+        if request.operation_id.is_nil() {
+            return Err("Missing operation ID.");
+        }
+        if let Action::Create { prompt, .. } = &request.action
+            && (prompt.trim().is_empty()
+                || prompt.len() > MAX_PROMPT_BYTES
+                || prompt.contains('\0'))
+        {
+            return Err("Enter a prompt of up to 8192 bytes.");
+        }
+        if !self.offered(&request) {
+            return Err(STALE);
+        }
+        self.view.operation = Some(Receipt {
+            operation_id: request.operation_id,
+            status: Status::Pending,
+            session_id: None,
+            terminal_id: None,
+            message: None,
+        });
+        self.queued = Some((Instant::now(), request));
+        Ok(())
+    }
+
+    fn offered(&self, request: &Command) -> bool {
+        let Some(workspace) = &self.view.workspace else {
+            return false;
+        };
+        let Some(control) = &workspace.control else {
+            return false;
+        };
+        if !matches!(self.view.phase, Phase::Online)
+            || workspace.machine_id != request.owner
+            || control.connection != request.connection
+        {
+            return false;
+        }
+        match &request.action {
+            Action::Create {
+                project_id,
+                topic_id,
+                agent,
+                policy_revision,
+                ..
+            } => {
+                workspace
+                    .topics
+                    .iter()
+                    .any(|t| t.id == *topic_id && t.project_id == Some(*project_id))
+                    && control.targets.iter().any(|t| {
+                        t.topic_id == *topic_id
+                            && t.agent == *agent
+                            && t.policy_revision == *policy_revision
+                    })
+            }
+            Action::Stop {
+                session_id,
+                terminal_id,
+            } => control
+                .runs
+                .iter()
+                .any(|r| r.session_id == *session_id && r.terminal_id == *terminal_id),
+        }
+    }
+
+    fn pending(&self) -> Option<Uuid> {
+        self.view
+            .operation
+            .as_ref()
+            .filter(|r| r.status == Status::Pending)
+            .map(|r| r.operation_id)
+    }
+
+    pub fn connected(&mut self, workspace: Workspace) {
+        if workspace.control.is_none() {
+            self.queued = None;
+            self.view.operation = None;
+        }
+        self.view.workspace = Some(workspace);
+        self.view.phase = Phase::Online;
+        // A snapshot may have arrived while the command was waiting for I/O.
+        if self
+            .queued
+            .as_ref()
+            .is_some_and(|(at, request)| at.elapsed() > QUEUE_LIMIT || !self.offered(request))
+        {
+            self.queued = None;
+            self.reject_unsent();
+        }
+    }
+
+    pub fn offline(&mut self) {
+        self.view.phase = Phase::Offline;
+        self.view.workspace = None;
+        if self.queued.take().is_some() {
+            self.reject_unsent();
+        } else if let Some(receipt) = &mut self.view.operation {
+            if receipt.status == Status::Pending {
+                receipt.session_id = None;
+                receipt.terminal_id = None;
+                receipt.message = None;
+            } else {
+                self.view.operation = None;
+            }
+        }
+    }
+
+    fn reject_unsent(&mut self) {
+        if let Some(receipt) = &mut self.view.operation {
+            receipt.status = Status::Rejected;
+            receipt.message = Some("The remote action expired before it was sent.".into());
+        }
+    }
+
+    pub fn ready(&self, fresh: bool) -> bool {
+        self.queued.is_some() || (fresh && self.pending().is_some())
+    }
+
+    pub fn next(&mut self) -> Request {
+        if let Some((at, request)) = self.queued.take() {
+            if at.elapsed() <= QUEUE_LIMIT && self.offered(&request) {
+                return Request::Command { request };
+            }
+            self.reject_unsent();
+        }
+        if let Some(operation_id) = self.pending()
+            && let Some(view) = &self.view.workspace
+            && let Some(control) = &view.control
+        {
+            return Request::GetOperation {
+                owner: view.machine_id,
+                connection: control.connection,
+                operation_id,
+            };
+        }
+        Request::Observe {}
+    }
+
+    pub fn accept(&mut self, receipt: Receipt) -> bool {
+        if self.pending() != Some(receipt.operation_id) || self.queued.is_some() {
+            return false;
+        }
+        self.view.operation = Some(receipt);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Control, Run, Target};
+
+    fn fixture() -> (Workspace, Command) {
+        let owner = Uuid::new_v4();
+        let connection = Uuid::new_v4();
+        let project_id = Uuid::new_v4();
+        let topic_id = Uuid::new_v4();
+        let control = Control {
+            connection,
+            runs: vec![Run {
+                session_id: Uuid::new_v4(),
+                terminal_id: Uuid::new_v4(),
+            }],
+            targets: vec![Target {
+                topic_id,
+                agent: "agent".into(),
+                policy_revision: "a".into(),
+            }],
+        };
+        let workspace = Workspace {
+            machine_id: owner,
+            control: Some(control),
+            projects: vec![],
+            topics: vec![crate::Topic {
+                id: topic_id,
+                project_id: Some(project_id),
+                title: "Topic".into(),
+            }],
+            sessions: vec![],
+        };
+        let command = Command {
+            owner,
+            connection,
+            operation_id: Uuid::new_v4(),
+            action: Action::Create {
+                project_id,
+                topic_id,
+                agent: "agent".into(),
+                policy_revision: "a".into(),
+                prompt: "sensitive".into(),
+            },
+        };
+        (workspace, command)
+    }
+
+    #[test]
+    fn lost_reply_queries_the_original_operation_on_the_new_connection() {
+        let (mut workspace, command) = fixture();
+        let mut state = Outbox::default();
+        state.connected(workspace.clone());
+        state.enqueue(command.clone()).unwrap();
+        assert!(state.ready(false));
+        assert!(
+            !serde_json::to_string(&state.view)
+                .unwrap()
+                .contains("sensitive")
+        );
+        assert!(state.enqueue(command.clone()).is_err());
+        let packet = serde_json::to_vec(&state.next()).unwrap();
+        assert!(
+            matches!(serde_json::from_slice::<Request>(&packet).unwrap(), Request::Command { request } if request == command)
+        );
+        state.offline();
+        assert!(state.view.workspace.is_none());
+        let fresh = Uuid::new_v4();
+        workspace.control.as_mut().unwrap().connection = fresh;
+        state.connected(workspace);
+        assert!(state.ready(true));
+        assert!(
+            matches!(state.next(), Request::GetOperation { connection, owner, operation_id }
+            if connection == fresh && owner == command.owner && operation_id == command.operation_id)
+        );
+        let mut receipt = state.view.operation.clone().unwrap();
+        receipt.operation_id = Uuid::new_v4();
+        assert!(!state.accept(receipt.clone()));
+        receipt.operation_id = command.operation_id;
+        assert!(state.accept(receipt.clone()));
+        assert!(!state.ready(false));
+        assert!(matches!(state.next(), Request::GetOperation { .. }));
+        receipt.status = Status::Started;
+        assert!(state.accept(receipt));
+        assert!(matches!(state.next(), Request::Observe {}));
+        assert!(state.enqueue(command).is_err());
+    }
+
+    #[test]
+    fn stale_or_unsent_commands_never_cross_connections() {
+        let (mut workspace, command) = fixture();
+        let mut state = Outbox::default();
+        assert!(state.enqueue(command.clone()).is_err());
+        state.connected(workspace.clone());
+        state.enqueue(command.clone()).unwrap();
+        state.offline();
+        state.connected(workspace.clone());
+        assert!(matches!(state.next(), Request::Observe {}));
+        state.enqueue(command.clone()).unwrap();
+        state.queued.as_mut().unwrap().0 -= QUEUE_LIMIT;
+        assert!(matches!(state.next(), Request::Observe {}));
+        assert!(state.view.operation.as_ref().unwrap().status == Status::Rejected);
+        state.enqueue(command.clone()).unwrap();
+        workspace.control.as_mut().unwrap().targets[0].policy_revision = "b".into();
+        state.connected(workspace.clone());
+        assert!(!state.ready(false));
+        assert!(matches!(state.next(), Request::Observe {}));
+        assert!(state.enqueue(command.clone()).is_err());
+        workspace.control = None;
+        state.connected(workspace);
+        assert!(state.view.operation.is_none());
+        assert!(state.enqueue(command).is_err());
+    }
+
+    #[test]
+    fn check_machine_prompt_bytes_and_exact_stop_offer() {
+        let (mut workspace, mut command) = fixture();
+        let mut state = Outbox::default();
+        state.connected(workspace.clone());
+        assert!(
+            state
+                .enqueue(Command {
+                    owner: Uuid::new_v4(),
+                    ..command.clone()
+                })
+                .is_err()
+        );
+        if let Action::Create { prompt, .. } = &mut command.action {
+            *prompt = "é".repeat(MAX_PROMPT_BYTES / 2 + 1);
+        }
+        assert!(state.enqueue(command.clone()).is_err());
+        let Run {
+            session_id,
+            terminal_id,
+        } = workspace.control.as_ref().unwrap().runs[0];
+        command.action = Action::Stop {
+            session_id,
+            terminal_id: Uuid::new_v4(),
+        };
+        assert!(state.enqueue(command.clone()).is_err());
+        command.action = Action::Stop {
+            session_id,
+            terminal_id,
+        };
+        workspace.control.as_mut().unwrap().runs.clear();
+        state.connected(workspace.clone());
+        assert!(state.enqueue(command.clone()).is_err());
+        workspace.control.as_mut().unwrap().runs.push(Run {
+            session_id,
+            terminal_id,
+        });
+        state.connected(workspace);
+        state.enqueue(command).unwrap();
+        assert!(matches!(state.next(), Request::Command { .. }));
+    }
+}
