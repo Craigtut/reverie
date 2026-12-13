@@ -194,7 +194,9 @@ describe('remote session controls', () => {
     expect(render(peer, 'finished')).toContain('Resume session');
     expect(render(peer, 'finished')).not.toMatch(/Approve|notes.md/);
     peer.operation = { operationId: 'busy', status: 'pending' };
-    expect(render(peer, 's')).toMatch(/disabled="".*Deny.*disabled="".*Sending/);
+    const busy = render(peer, 's');
+    expect(busy).toMatch(/disabled="".*Deny.*disabled="".*Approve/);
+    expect(busy).not.toContain('Sending');
     expect(render(peer, 'finished')).toMatch(/disabled="".*Resume session/);
     peer.phase = 'offline';
     expect(render(peer, 's')).not.toMatch(/notes.md|Approve|Deny/);
@@ -208,5 +210,7 @@ describe('remote session controls', () => {
     peer.workspace.sessions[0].activity = 'awaiting_permission';
     expect(render(peer, 's')).toContain('Respond in the terminal');
     expect(render(peer, 's')).not.toMatch(/Approve|Deny/);
+    peer.workspace.sessions[0].status = 'Restorable';
+    expect(render(peer, 's')).not.toContain('Respond in the terminal');
   });
 });
