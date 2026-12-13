@@ -344,6 +344,25 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE expanded_peer_operations RENAME TO peer_operations;
      CREATE INDEX peer_operations_run
         ON peer_operations(grant_id, viewer_id, status, session_id, terminal_id);",
+    // v32 -> v33: status 7 identifies topic creation. All older operations
+    // keep their session as the subject and their original deduplication key.
+    "CREATE TABLE expanded_peer_operations (
+        grant_id TEXT NOT NULL,
+        viewer_id TEXT NOT NULL,
+        operation_id TEXT NOT NULL,
+        digest BLOB NOT NULL,
+        subject_id TEXT NOT NULL,
+        terminal_id TEXT NOT NULL,
+        status INTEGER NOT NULL CHECK (status BETWEEN 0 AND 7),
+        PRIMARY KEY (grant_id, viewer_id, operation_id)
+     );
+     INSERT INTO expanded_peer_operations
+        SELECT grant_id, viewer_id, operation_id, digest, session_id, terminal_id, status
+        FROM peer_operations;
+     DROP TABLE peer_operations;
+     ALTER TABLE expanded_peer_operations RENAME TO peer_operations;
+     CREATE INDEX peer_operations_run
+        ON peer_operations(grant_id, viewer_id, status, subject_id, terminal_id);",
 ];
 
 const CONNECTION_COLUMNS: &str = "id, participant_a, participant_b, initiator_json, status, \
@@ -562,31 +581,12 @@ impl WorkspaceRepository for SqliteWorkspaceRepository {
 
     fn upsert_focus(&self, focus: &Focus) -> RepoResult<()> {
         let conn = self.conn()?;
-        conn.execute(
-            "INSERT INTO focuses (id, project_id, title, description, sort_order, archived, default_launch_policy)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(id) DO UPDATE SET
-                project_id = excluded.project_id, title = excluded.title,
-                description = excluded.description, sort_order = excluded.sort_order,
-                archived = excluded.archived,
-                default_launch_policy = excluded.default_launch_policy",
-            params![
-                focus.id.to_string(),
-                focus.project_id.map(|id| id.to_string()),
-                focus.title,
-                focus.description,
-                focus.sort_order,
-                bool_to_int(focus.archived),
-                focus.default_launch_policy.as_ref().map(launch_policy_to_db).transpose()?,
-            ],
-        )
-        .map_err(backend)?;
-        Ok(())
+        write_focus_row(&conn, focus, RowWrite::Upsert)
     }
 
     fn upsert_session(&self, session: &Session) -> RepoResult<()> {
         let conn = self.conn()?;
-        write_session_row(&conn, session, SessionWrite::Upsert)?;
+        write_session_row(&conn, session, RowWrite::Upsert)?;
         Ok(())
     }
 
@@ -719,7 +719,7 @@ impl WorkspaceRepository for SqliteWorkspaceRepository {
             }
         }
         reverie_core::repository::apply_native_claim(&mut session, native_session_ref, activity);
-        write_session_row(&tx, &session, SessionWrite::Upsert)?;
+        write_session_row(&tx, &session, RowWrite::Upsert)?;
         tx.commit().map_err(backend)?;
         Ok(Some(session.state_timeline))
     }
@@ -814,12 +814,40 @@ impl WorkspaceRepository for SqliteWorkspaceRepository {
     }
 }
 
-enum SessionWrite {
+enum RowWrite {
     Insert,
     Upsert,
 }
 
-fn write_session_row(conn: &Connection, session: &Session, mode: SessionWrite) -> RepoResult<()> {
+fn write_focus_row(conn: &Connection, focus: &Focus, mode: RowWrite) -> RepoResult<()> {
+    let conflict = match mode {
+        RowWrite::Insert => "",
+        RowWrite::Upsert => {
+            "ON CONFLICT(id) DO UPDATE SET
+                project_id = excluded.project_id, title = excluded.title,
+                description = excluded.description, sort_order = excluded.sort_order,
+                archived = excluded.archived,
+                default_launch_policy = excluded.default_launch_policy"
+        }
+    };
+    conn.execute(
+        &format!("INSERT INTO focuses (id, project_id, title, description, sort_order, archived, default_launch_policy)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) {conflict}"),
+        params![
+            focus.id.to_string(),
+            focus.project_id.map(|id| id.to_string()),
+            focus.title,
+            focus.description,
+            focus.sort_order,
+            bool_to_int(focus.archived),
+            focus.default_launch_policy.as_ref().map(launch_policy_to_db).transpose()?,
+        ],
+    )
+    .map_err(backend)?;
+    Ok(())
+}
+
+fn write_session_row(conn: &Connection, session: &Session, mode: RowWrite) -> RepoResult<()> {
     let native_session_ref_json = native_session_ref_to_db(&session.native_session_ref)?;
     let latest_activity_json = match &session.latest_activity {
         Some(state) => Some(
@@ -831,8 +859,8 @@ fn write_session_row(conn: &Connection, session: &Session, mode: SessionWrite) -
     let state_timeline_json = state_timeline_to_db(&session.state_timeline)?;
     let reentry_summary_json = reentry_summary_to_db(&session.reentry_summary)?;
     let conflict = match mode {
-        SessionWrite::Insert => "",
-        SessionWrite::Upsert => {
+        RowWrite::Insert => "",
+        RowWrite::Upsert => {
             "ON CONFLICT(id) DO UPDATE SET
             focus_id = excluded.focus_id, title = excluded.title,
             agent_kind = excluded.agent_kind, cwd = excluded.cwd,

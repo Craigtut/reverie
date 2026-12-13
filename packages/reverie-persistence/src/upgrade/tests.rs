@@ -182,7 +182,7 @@ fn v30_upgrade_preserves_a_pending_stop_across_reopen() {
     };
     let mut record = PeerRecord {
         digest: vec![4; 32],
-        session: Uuid::new_v4(),
+        subject: Uuid::new_v4(),
         terminal: Uuid::new_v4(),
         status: PeerStatus::Stopping,
     };
@@ -235,7 +235,7 @@ fn v31_upgrade_preserves_receipts_and_rejects_replayed_edits() {
         ..key
     };
     let record = PeerRecord {
-        session: session.id,
+        subject: session.id,
         digest: vec![9; 32],
         terminal: Uuid::nil(),
         status: PeerStatus::Edited,
@@ -267,4 +267,69 @@ fn v31_upgrade_preserves_receipts_and_rejects_replayed_edits() {
     repo.commit_peer_edit(&closing, &close, &session).unwrap();
     assert!(repo.get_session(session.id).unwrap().unwrap().archived);
     assert_eq!(repo.peer_record(&closing).unwrap().unwrap(), close);
+}
+
+#[test]
+fn v32_preserves_edits_and_commits_topic_with_receipt_once() {
+    use crate::{Focus, PeerKey, PeerRecord, PeerStatus, Project};
+    let fixture = Fixture::new();
+    let db = fixture.at_version(32);
+    let key = PeerKey {
+        grant: Uuid::new_v4(),
+        viewer: Uuid::new_v4(),
+        operation: Uuid::new_v4(),
+    };
+    let old = PeerRecord {
+        digest: vec![9; 32],
+        subject: Uuid::new_v4(),
+        terminal: Uuid::nil(),
+        status: PeerStatus::Edited,
+    };
+    db.execute(
+        "INSERT INTO peer_operations VALUES (?1, ?2, ?3, ?4, ?5, ?6, 6)",
+        rusqlite::params![
+            key.grant.to_string(),
+            key.viewer.to_string(),
+            key.operation.to_string(),
+            old.digest,
+            old.subject.to_string(),
+            old.terminal.to_string()
+        ],
+    )
+    .unwrap();
+    drop(db);
+    let create = PeerKey {
+        operation: Uuid::new_v4(),
+        ..key
+    };
+    let project = Project::new("Project", "/repo".into());
+    let mut topic = Focus::for_project(project.id, "Topic", 0);
+    let receipt = {
+        let repo = SqliteWorkspaceRepository::open(fixture.path()).unwrap();
+        let _writer = repo.begin_write().unwrap();
+        assert_eq!(repo.peer_record(&key).unwrap(), Some(old));
+        repo.ensure_seeded(&crate::Workspace::new("Fixture", "General"))
+            .unwrap();
+        repo.upsert_project(&project).unwrap();
+        assert!(repo.commit_peer_topic(&key, vec![1], &topic).is_err());
+        let saved = repo.commit_peer_topic(&create, vec![1], &topic).unwrap();
+        assert_eq!(saved.status, PeerStatus::TopicCreated);
+        assert_eq!(saved.subject, topic.id);
+        let other = PeerKey {
+            operation: Uuid::new_v4(),
+            ..key
+        };
+        topic.title = "Changed".into();
+        assert!(repo.commit_peer_topic(&other, vec![2], &topic).is_err());
+        assert!(repo.peer_record(&other).unwrap().is_none());
+        topic.id = Uuid::new_v4();
+        assert!(repo.commit_peer_topic(&create, vec![1], &topic).is_err());
+        saved
+    };
+    let repo = SqliteWorkspaceRepository::open(fixture.path()).unwrap();
+    assert_eq!(fixture.backups().len(), 1);
+    assert_eq!(repo.peer_record(&create).unwrap(), Some(receipt));
+    let topics = repo.load_snapshot().unwrap().focuses;
+    assert_eq!(topics.len(), 1);
+    assert_eq!(topics[0].title, "Topic");
 }

@@ -29,7 +29,7 @@ impl<H: RunHost> OwnerControl<H> {
         let mut session = self.editable(topic, id)?;
         let mut record = PeerRecord {
             digest,
-            session: id,
+            subject: id,
             terminal: Uuid::nil(),
             status: PeerStatus::Edited,
         };

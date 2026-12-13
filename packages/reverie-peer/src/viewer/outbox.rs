@@ -28,12 +28,18 @@ impl Outbox {
         {
             return Err("Enter a prompt of up to 8192 bytes.");
         }
+        if let Action::CreateTopic { title, .. } = &request.action
+            && !crate::valid_topic_title(title)
+        {
+            return Err("Enter a topic name of up to 160 characters on one line.");
+        }
         if !self.offered(&request) {
             return Err(STALE);
         }
         self.view.operation = Some(Receipt {
             operation_id: request.operation_id,
             status: Status::Pending,
+            topic_id: None,
             session_id: None,
             terminal_id: None,
             message: None,
@@ -56,6 +62,9 @@ impl Outbox {
             return false;
         }
         match &request.action {
+            Action::CreateTopic { project_id, .. } => {
+                workspace.projects.iter().any(|p| p.id == *project_id)
+            }
             Action::Create {
                 project_id,
                 topic_id,
@@ -162,6 +171,7 @@ impl Outbox {
             self.suspend();
         } else if let Some(receipt) = &mut self.view.operation {
             if receipt.status == Status::Pending {
+                receipt.topic_id = None;
                 receipt.session_id = None;
                 receipt.terminal_id = None;
                 receipt.message = None;
@@ -260,6 +270,35 @@ mod tests {
             },
         };
         (workspace, command)
+    }
+
+    #[test]
+    fn create_topic_requires_a_visible_project_and_valid_title_until_send() {
+        let (mut workspace, mut command) = fixture();
+        let project_id = Uuid::new_v4();
+        let mut state = Outbox::default();
+        state.connected(workspace.clone());
+        let create = |title: &str| Action::CreateTopic {
+            project_id,
+            title: title.into(),
+        };
+        command.action = create("First");
+        assert!(state.enqueue(command.clone()).is_err());
+        workspace.projects.push(crate::Project {
+            id: project_id,
+            name: "Project".into(),
+        });
+        state.connected(workspace.clone());
+        for title in ["  ", "a\nb", "a\0b", &"a".repeat(161)] {
+            command.action = create(title);
+            assert!(state.enqueue(command.clone()).is_err());
+        }
+        command.action = create(&"é".repeat(160));
+        state.enqueue(command).unwrap();
+        workspace.projects.clear();
+        state.connected(workspace);
+        assert!(matches!(state.next(), Request::Observe {}));
+        assert!(state.view.operation.unwrap().status == Status::Rejected);
     }
 
     #[test]

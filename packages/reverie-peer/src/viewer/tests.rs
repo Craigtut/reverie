@@ -103,6 +103,7 @@ fn reconnect_refreshes_scope_before_query_and_view_after_receipt() {
                     receipt: Receipt {
                         operation_id,
                         status: Status::Started,
+                        topic_id: None,
                         session_id: Some(Uuid::new_v4()),
                         terminal_id: Some(Uuid::new_v4()),
                         message: None,

@@ -435,36 +435,53 @@ impl WorkspaceService {
         default_launch_policy: Option<LaunchPolicy>,
     ) -> Result<WorkspaceSnapshot> {
         self.mutate(|| {
-            let title = required_text(title, "focus title")?;
-            let snapshot = self.repo.load_snapshot()?;
-            if let Some(project_id) = project_id {
-                let project_ok = snapshot
-                    .projects
-                    .iter()
-                    .any(|project| project.id == project_id && !project.archived);
-                if !project_ok {
-                    bail!("cannot create focus for unknown or archived project {project_id}");
-                }
-            }
-            let sort_order = snapshot
-                .focuses
-                .iter()
-                .filter(|focus| focus.project_id == project_id && !focus.archived)
-                .map(|focus| focus.sort_order)
-                .max()
-                .map_or(0, |current| current + 10);
-
-            let focus = Focus {
-                id: FocusId::new_v4(),
+            let focus = Self::new_focus(
+                &self.repo.load_snapshot()?,
                 project_id,
                 title,
-                description: description.and_then(optional_text),
-                sort_order,
-                archived: false,
+                description,
                 default_launch_policy,
-            };
+            )?;
             self.repo.upsert_focus(&focus)?;
             Ok(())
+        })
+    }
+
+    /// Prepare under the writer so peer callers can commit the focus and
+    /// their operation receipt in a single transaction.
+    pub fn new_focus(
+        snapshot: &WorkspaceSnapshot,
+        project_id: Option<ProjectId>,
+        title: String,
+        description: Option<String>,
+        default_launch_policy: Option<LaunchPolicy>,
+    ) -> Result<Focus> {
+        let title = required_text(title, "focus title")?;
+        if let Some(project_id) = project_id {
+            let project_ok = snapshot
+                .projects
+                .iter()
+                .any(|project| project.id == project_id && !project.archived);
+            if !project_ok {
+                bail!("cannot create focus for unknown or archived project {project_id}");
+            }
+        }
+        let sort_order = snapshot
+            .focuses
+            .iter()
+            .filter(|focus| focus.project_id == project_id && !focus.archived)
+            .map(|focus| focus.sort_order)
+            .max()
+            .map_or(0, |current| current + 10);
+
+        Ok(Focus {
+            id: FocusId::new_v4(),
+            project_id,
+            title,
+            description: description.and_then(optional_text),
+            sort_order,
+            archived: false,
+            default_launch_policy,
         })
     }
 
@@ -2119,6 +2136,32 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn new_focus_rechecks_the_project_and_derives_owner_defaults() {
+        let (_, service) = service();
+        let mut snapshot = service.snapshot().unwrap();
+        let project = Project::new("Project", "/repo".into());
+        let id = project.id;
+        let prepare = |snapshot: &WorkspaceSnapshot| {
+            WorkspaceService::new_focus(snapshot, Some(id), "  Topic  ".into(), None, None)
+        };
+        snapshot.projects.push(project);
+        snapshot.focuses.push(Focus::for_project(id, "First", 20));
+        let topic = prepare(&snapshot).unwrap();
+        assert_eq!(topic.project_id, Some(id));
+        assert_eq!(topic.title, "Topic");
+        assert_eq!(topic.sort_order, 30);
+        assert!(topic.default_launch_policy.is_none());
+        assert_ne!(topic.id, prepare(&snapshot).unwrap().id);
+        snapshot
+            .projects
+            .iter_mut()
+            .find(|p| p.id == id)
+            .unwrap()
+            .archived = true;
+        assert!(prepare(&snapshot).is_err());
     }
 
     #[test]

@@ -64,6 +64,10 @@ pub struct Command {
     deny_unknown_fields
 )]
 pub enum Action {
+    CreateTopic {
+        project_id: Uuid,
+        title: String,
+    },
     Create {
         project_id: Option<Uuid>,
         topic_id: Uuid,
@@ -97,6 +101,8 @@ pub enum Action {
 pub struct Receipt {
     pub operation_id: Uuid,
     pub status: Status,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub topic_id: Option<Uuid>,
     pub session_id: Option<Uuid>,
     pub terminal_id: Option<Uuid>,
     pub message: Option<String>,
@@ -110,10 +116,17 @@ pub enum Status {
     StartFailed,
     Answered,
     Edited,
+    TopicCreated,
     Stopped,
     StopFailed,
     Rejected,
     Unknown,
+}
+
+/// Stay within the projection's display limit so the owner and viewer see
+/// the same title. The owner trims surrounding spaces before saving.
+pub fn valid_topic_title(title: &str) -> bool {
+    !title.trim().is_empty() && title.chars().count() <= 160 && !title.chars().any(char::is_control)
 }
 
 /// An archive of a running session is also a stop of one exact run.
@@ -129,4 +142,34 @@ pub enum SessionEdit {
     FollowUp { marked: bool },
     SetAside,
     Archive { terminal_id: Option<Uuid> },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn topic_creation_allows_only_project_and_title() {
+        let project = Uuid::new_v4();
+        let mut request = json!({"kind":"createTopic", "projectId":project, "title":"Review"});
+        assert!(matches!(
+            serde_json::from_value::<Action>(request.clone()),
+            Ok(Action::CreateTopic { project_id, title }) if project_id == project && title == "Review"
+        ));
+        request["topicId"] = json!(Uuid::new_v4());
+        assert!(serde_json::from_value::<Action>(request).is_err());
+        let topic = Uuid::new_v4();
+        let receipt = Receipt {
+            operation_id: Uuid::new_v4(),
+            status: Status::TopicCreated,
+            topic_id: Some(topic),
+            session_id: None,
+            terminal_id: None,
+            message: None,
+        };
+        let reply = serde_json::to_value(receipt).unwrap();
+        assert_eq!(reply["status"], "topicCreated");
+        assert_eq!(reply["topicId"], json!(topic));
+    }
 }

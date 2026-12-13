@@ -80,6 +80,22 @@ impl<H: RunHost> OwnerControl<H> {
             let snapshot = self.repo.load_snapshot()?;
             let (record, session, launch) = match action {
                 Action::Edit { .. } => unreachable!("edits handled before run operations"),
+                Action::CreateTopic { project_id, title } => {
+                    anyhow::ensure!(reverie_peer::valid_topic_title(&title), "Invalid title");
+                    let topic = reverie_core::WorkspaceService::new_focus(
+                        &snapshot,
+                        Some(project_id),
+                        title,
+                        None,
+                        None,
+                    )?;
+                    let created = permit
+                        .reserve(|| self.repo.commit_peer_topic(&key, digest, &topic))
+                        .ok_or_else(|| anyhow::anyhow!("Revoked"))??;
+                    drop(_writer);
+                    self.host.changed();
+                    return Ok(receipt(key.operation, &created));
+                }
                 Action::Create { .. } => {
                     let (session, launch) = self.grant.prepare(&snapshot, &action, || {
                         permit
@@ -89,7 +105,7 @@ impl<H: RunHost> OwnerControl<H> {
                     (
                         PeerRecord {
                             digest,
-                            session: session.id,
+                            subject: session.id,
                             terminal: Uuid::new_v4(),
                             status: PeerStatus::Starting,
                         },
@@ -106,7 +122,7 @@ impl<H: RunHost> OwnerControl<H> {
                     (
                         PeerRecord {
                             digest,
-                            session: session_id,
+                            subject: session_id,
                             terminal: Uuid::new_v4(),
                             status: PeerStatus::Starting,
                         },
@@ -146,6 +162,7 @@ impl<H: RunHost> OwnerControl<H> {
                     return Ok(Receipt {
                         operation_id: key.operation,
                         status: Status::Answered,
+                        topic_id: None,
                         session_id: Some(session_id),
                         terminal_id: Some(terminal_id),
                         message: None,
@@ -163,7 +180,7 @@ impl<H: RunHost> OwnerControl<H> {
                     (
                         PeerRecord {
                             digest,
-                            session: session_id,
+                            subject: session_id,
                             terminal: terminal_id,
                             status: PeerStatus::Stopping,
                         },
@@ -183,7 +200,7 @@ impl<H: RunHost> OwnerControl<H> {
 
         record.status = match launch {
             Some(launch) => {
-                if self.host.start(record.session, record.terminal, launch) {
+                if self.host.start(record.subject, record.terminal, launch) {
                     PeerStatus::Started
                 } else {
                     PeerStatus::StartFailed
@@ -265,20 +282,25 @@ impl<H: RunHost> Controller for OwnerControl<H> {
             operation,
         };
         let lookup = action.is_none();
-        let answering = matches!(action, Some(Action::Decide { .. }));
+        let rejection = match &action {
+            Some(Action::Decide { .. }) => {
+                "This request is no longer available. Check the terminal."
+            }
+            Some(Action::CreateTopic { .. }) => {
+                "Could not create the topic. Check the project on the other device."
+            }
+            _ => "Check the project, agent and current permissions on the other device.",
+        };
         match self.dispatch(permit, key, action) {
             Ok(result) => result,
             Err(_) if lookup => unknown(operation),
             Err(_) => Receipt {
                 operation_id: operation,
                 status: Status::Rejected,
+                topic_id: None,
                 session_id: None,
                 terminal_id: None,
-                message: Some(if answering {
-                    "This request is no longer available. Check the terminal.".into()
-                } else {
-                    "Check the project, agent and current permissions on the other device.".into()
-                }),
+                message: Some(rejection.into()),
             },
         }
     }
@@ -288,6 +310,7 @@ fn unknown(operation_id: Uuid) -> Receipt {
     Receipt {
         operation_id,
         status: Status::Unknown,
+        topic_id: None,
         session_id: None,
         terminal_id: None,
         message: None,
@@ -296,6 +319,7 @@ fn unknown(operation_id: Uuid) -> Receipt {
 
 fn receipt(operation_id: Uuid, record: &PeerRecord) -> Receipt {
     let (status, message) = match record.status {
+        PeerStatus::TopicCreated => (Status::TopicCreated, None),
         PeerStatus::Edited => (Status::Edited, None),
         PeerStatus::Started => (Status::Started, None),
         PeerStatus::Stopped => (Status::Stopped, None),
@@ -314,7 +338,8 @@ fn receipt(operation_id: Uuid, record: &PeerRecord) -> Receipt {
     Receipt {
         operation_id,
         status,
-        session_id: Some(record.session),
+        topic_id: (status == Status::TopicCreated).then_some(record.subject),
+        session_id: (status != Status::TopicCreated).then_some(record.subject),
         terminal_id: (!record.terminal.is_nil()).then_some(record.terminal),
         message: message.map(str::to_owned),
     }

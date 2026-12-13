@@ -5,8 +5,8 @@ use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
 use super::{
-    PersistenceError, RepoResult, Session, SessionWrite, SqliteWorkspaceRepository, backend,
-    parse_uuid_row, write_session_row,
+    Focus, PersistenceError, RepoResult, RowWrite, Session, SqliteWorkspaceRepository, backend,
+    parse_uuid_row, write_focus_row, write_session_row,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,7 +20,8 @@ pub struct PeerKey {
 pub struct PeerRecord {
     /// A keyed digest computed by the owner over the original request.
     pub digest: Vec<u8>,
-    pub session: Uuid,
+    /// Topic ID for TopicCreated, session ID for all other outcomes.
+    pub subject: Uuid,
     pub terminal: Uuid,
     pub status: PeerStatus,
 }
@@ -35,6 +36,7 @@ pub enum PeerStatus {
     Stopped = 4,
     StopFailed = 5,
     Edited = 6,
+    TopicCreated = 7,
 }
 
 impl PeerStatus {
@@ -48,6 +50,7 @@ impl PeerStatus {
             Stopped,
             StopFailed,
             Edited,
+            TopicCreated,
         ]
         .into_iter()
         .find(|status| *status as i64 == value)
@@ -59,7 +62,7 @@ impl SqliteWorkspaceRepository {
     pub fn peer_record(&self, key: &PeerKey) -> RepoResult<Option<PeerRecord>> {
         self.conn()?
             .query_row(
-                "SELECT digest, session_id, terminal_id, status FROM peer_operations
+                "SELECT digest, subject_id, terminal_id, status FROM peer_operations
                  WHERE grant_id=?1 AND viewer_id=?2 AND operation_id=?3",
                 params![
                     key.grant.to_string(),
@@ -69,7 +72,7 @@ impl SqliteWorkspaceRepository {
                 |row| {
                     Ok(PeerRecord {
                         digest: row.get(0)?,
-                        session: parse_uuid_row(row.get(1)?)?,
+                        subject: parse_uuid_row(row.get(1)?)?,
                         terminal: parse_uuid_row(row.get(2)?)?,
                         status: PeerStatus::decode(row.get(3)?)?,
                     })
@@ -89,14 +92,37 @@ impl SqliteWorkspaceRepository {
     ) -> RepoResult<()> {
         if !matches!(record.status, PeerStatus::Starting | PeerStatus::Stopping)
             || create.is_some_and(|session| {
-                session.id != record.session || record.status != PeerStatus::Starting
+                session.id != record.subject || record.status != PeerStatus::Starting
             })
         {
             return Err(PersistenceError::Backend(
                 "Invalid peer reservation.".into(),
             ));
         }
-        self.insert_operation(key, record, create.map(|s| (s, SessionWrite::Insert)))
+        self.insert_operation(key, record, |tx| {
+            if let Some(session) = create {
+                write_session_row(tx, session, RowWrite::Insert)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn commit_peer_topic(
+        &self,
+        key: &PeerKey,
+        digest: Vec<u8>,
+        focus: &Focus,
+    ) -> RepoResult<PeerRecord> {
+        let record = PeerRecord {
+            digest,
+            subject: focus.id,
+            terminal: Uuid::nil(),
+            status: PeerStatus::TopicCreated,
+        };
+        self.insert_operation(key, &record, |tx| {
+            write_focus_row(tx, focus, RowWrite::Insert)
+        })?;
+        Ok(record)
     }
 
     /// Write the freshly authorized row and its outcome together. A live
@@ -107,11 +133,13 @@ impl SqliteWorkspaceRepository {
         record: &PeerRecord,
         session: &Session,
     ) -> RepoResult<()> {
-        if session.id != record.session || record.status != PeerStatus::Edited {
+        if session.id != record.subject || record.status != PeerStatus::Edited {
             return Err(PersistenceError::Backend("Invalid peer edit.".into()));
         }
         if record.terminal.is_nil() {
-            return self.insert_operation(key, record, Some((session, SessionWrite::Upsert)));
+            return self.insert_operation(key, record, |tx| {
+                write_session_row(tx, session, RowWrite::Upsert)
+            });
         }
         let mut conn = self.conn()?;
         let tx = conn.transaction().map_err(backend)?;
@@ -119,14 +147,14 @@ impl SqliteWorkspaceRepository {
             .execute(
                 "UPDATE peer_operations SET status = ?1
              WHERE grant_id = ?2 AND viewer_id = ?3 AND operation_id = ?4
-             AND digest = ?5 AND session_id = ?6 AND terminal_id = ?7 AND status = ?8",
+             AND digest = ?5 AND subject_id = ?6 AND terminal_id = ?7 AND status = ?8",
                 params![
                     PeerStatus::Edited as i64,
                     key.grant.to_string(),
                     key.viewer.to_string(),
                     key.operation.to_string(),
                     record.digest,
-                    record.session.to_string(),
+                    record.subject.to_string(),
                     record.terminal.to_string(),
                     PeerStatus::Stopping as i64
                 ],
@@ -137,7 +165,7 @@ impl SqliteWorkspaceRepository {
                 "Missing archive reservation.".into(),
             ));
         }
-        write_session_row(&tx, session, SessionWrite::Upsert)?;
+        write_session_row(&tx, session, RowWrite::Upsert)?;
         tx.commit().map_err(backend)
     }
 
@@ -145,28 +173,26 @@ impl SqliteWorkspaceRepository {
         &self,
         key: &PeerKey,
         record: &PeerRecord,
-        write: Option<(&Session, SessionWrite)>,
+        write: impl FnOnce(&rusqlite::Transaction) -> RepoResult<()>,
     ) -> RepoResult<()> {
         let mut conn = self.conn()?;
         let tx = conn.transaction().map_err(backend)?;
         tx.execute(
             "INSERT INTO peer_operations
-             (grant_id, viewer_id, operation_id, digest, session_id, terminal_id, status)
+             (grant_id, viewer_id, operation_id, digest, subject_id, terminal_id, status)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 key.grant.to_string(),
                 key.viewer.to_string(),
                 key.operation.to_string(),
                 record.digest,
-                record.session.to_string(),
+                record.subject.to_string(),
                 record.terminal.to_string(),
                 record.status as i64
             ],
         )
         .map_err(backend)?;
-        if let Some((session, mode)) = write {
-            write_session_row(&tx, session, mode)?;
-        }
+        write(&tx)?;
         tx.commit().map_err(backend)
     }
 
@@ -175,7 +201,7 @@ impl SqliteWorkspaceRepository {
         let pending = match status {
             Started | StartFailed => Starting,
             Stopped | StopFailed => Stopping,
-            Starting | Stopping | Edited => {
+            Starting | Stopping | Edited | TopicCreated => {
                 return Err(PersistenceError::Backend(
                     "Expected a final peer outcome.".into(),
                 ));
@@ -214,7 +240,7 @@ impl SqliteWorkspaceRepository {
         self.conn()?
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM peer_operations
-                 WHERE grant_id=?1 AND viewer_id=?2 AND session_id=?3 AND terminal_id=?4 AND status=?5)",
+                 WHERE grant_id=?1 AND viewer_id=?2 AND subject_id=?3 AND terminal_id=?4 AND status=?5)",
                 params![
                     grant.to_string(),
                     viewer.to_string(),
@@ -232,9 +258,9 @@ impl SqliteWorkspaceRepository {
         let conn = self.conn()?;
         let mut query = conn
             .prepare(
-                "SELECT session_id, terminal_id FROM peer_operations
+                "SELECT subject_id, terminal_id FROM peer_operations
                  WHERE grant_id=?1 AND viewer_id=?2 AND status=?3
-                 ORDER BY session_id, terminal_id",
+                 ORDER BY subject_id, terminal_id",
             )
             .map_err(backend)?;
         query
@@ -280,7 +306,7 @@ mod tests {
             };
             let record = PeerRecord {
                 digest: vec![5; 32],
-                session,
+                subject: session,
                 terminal: Uuid::from_u128(terminal),
                 status: PeerStatus::Starting,
             };
@@ -312,7 +338,7 @@ mod tests {
         };
         let mut record = PeerRecord {
             digest: vec![7; 32],
-            session: session.id,
+            subject: session.id,
             terminal: Uuid::new_v4(),
             status: PeerStatus::Starting,
         };
