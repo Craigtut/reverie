@@ -25,15 +25,17 @@ use reverie_core::{
 };
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
-#[cfg(unix)]
 use crate::bridge::{BridgeInfo, mint_session_secret};
-use crate::state::{HookServerInfo, HookTokenRegistry, ShutdownState, WorkspaceBoot};
+use crate::state::{HookServerInfo, HookTokenRegistry, Shutdown, ShutdownState, WorkspaceBoot};
 use crate::terminal::ghostty::{GhosttyTerminalState, TerminalResizeAnchor};
-use crate::terminal::runtime::{
-    TerminalSessionRecord, TerminalSessionRuntime, TerminalStreamRequest,
+use crate::terminal::runtime::{TerminalSessionRecord, TerminalSessionRuntime};
+use crate::terminal::{
+    engine::EngineConfig,
+    host::{Connection, Owner, Run},
+    ingress::{Registration, Targets},
 };
 use crate::webview_health::WebviewHealth;
 
@@ -285,25 +287,6 @@ pub(crate) fn app_status() -> &'static str {
     "reverie-desktop-product-shell"
 }
 
-/// What the frontend needs to drive the auto-updater: the running app version
-/// (shown in Settings and compared against the release manifest) and whether
-/// updates are enabled for this build. Updates run on the production channel
-/// only; the dev channel is a bare `cargo run` binary with no installable
-/// bundle, so it never checks.
-#[derive(serde::Serialize)]
-pub(crate) struct UpdaterStatus {
-    version: String,
-    enabled: bool,
-}
-
-#[tauri::command]
-pub(crate) fn updater_status(app: AppHandle) -> UpdaterStatus {
-    UpdaterStatus {
-        version: app.package_info().version.to_string(),
-        enabled: !is_dev_channel(&app),
-    }
-}
-
 /// Sentinel returned while the backend is still opening + seeding the database.
 /// The frontend treats this as a transient, retryable condition (it re-invokes
 /// with backoff) rather than a real load failure, so a cold-start race never
@@ -396,8 +379,7 @@ pub(crate) fn set_agent_cli_enabled(
     Ok(detect_agent_clis(&snapshot.workspace.disabled_agent_kinds))
 }
 
-/// Install the inter-agent bridge entries for one CLI. Unix-only.
-#[cfg(unix)]
+/// Install the inter-agent bridge entries for one CLI. Available on hosts supporting local IPC.
 fn install_bridge_for(app: &AppHandle, kind: AgentKind) -> Result<()> {
     use crate::bridge_installer::{
         install_claude_bridge, install_codex_bridge, install_cortex_bridge,
@@ -418,14 +400,7 @@ fn install_bridge_for(app: &AppHandle, kind: AgentKind) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(unix))]
-fn install_bridge_for(_app: &AppHandle, _kind: AgentKind) -> Result<()> {
-    Ok(())
-}
-
-/// Remove the inter-agent bridge entries for one CLI. Unix-only (the installer
-/// is too); a no-op elsewhere.
-#[cfg(unix)]
+/// Remove the inter-agent bridge entries for one CLI.
 fn remove_bridge_for(_app: &AppHandle, kind: AgentKind) -> Result<()> {
     use crate::bridge_installer::{
         uninstall_claude_bridge, uninstall_codex_bridge, uninstall_cortex_bridge,
@@ -435,11 +410,6 @@ fn remove_bridge_for(_app: &AppHandle, kind: AgentKind) -> Result<()> {
         AgentKind::CodexCli => uninstall_codex_bridge(),
         AgentKind::ClaudeCode => uninstall_claude_bridge(),
     }
-}
-
-#[cfg(not(unix))]
-fn remove_bridge_for(_app: &AppHandle, _kind: AgentKind) -> Result<()> {
-    Ok(())
 }
 
 #[tauri::command]
@@ -633,32 +603,36 @@ pub(crate) fn create_session(
         .map_err(|err| err.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn set_session_archived(
     service: State<'_, WorkspaceService>,
     runtime: State<'_, TerminalSessionRuntime>,
     request: SetSessionArchivedRequest,
 ) -> Result<WorkspaceSnapshot, String> {
+    let _guard = runtime.lifecycle.lock().unwrap();
     // Closing a session stops its agent. Reap the live process tree backend-side
     // (authoritative, independent of any frontend terminal binding) before
     // flipping the archive flag, so a dropped binding (HMR/cold reload) or a tab
     // closed from elsewhere can never leave the CLI running. Restore re-launches
     // via --resume, so "stopped" is the correct closed state.
     if request.archived {
-        runtime.terminate_for_session(request.shell_session_id);
+        runtime
+            .terminate_for_session(request.shell_session_id)
+            .map_err(|err| err.to_string())?;
     }
     service
         .set_session_archived(request.shell_session_id, request.archived)
         .map_err(|err| err.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn remove_session(
     app: AppHandle,
     service: State<'_, WorkspaceService>,
     runtime: State<'_, TerminalSessionRuntime>,
     session_id: SessionId,
 ) -> Result<WorkspaceSnapshot, String> {
+    let _guard = runtime.lifecycle.lock().unwrap();
     // Stop any live process for this session before deleting the record, so a
     // removed session can never leave an orphaned CLI behind (the frontend may
     // have lost its terminal binding and skipped its own terminate call).
@@ -672,7 +646,7 @@ pub(crate) fn remove_session(
             .find(|session| session.id == session_id)
             .map(|session| session.cwd)
     });
-    reap_session_runtime(&app, &runtime, session_id);
+    reap_session_runtime(&app, &runtime, session_id)?;
     let snapshot = service
         .remove_session(session_id)
         .map_err(|err| err.to_string())?;
@@ -687,8 +661,14 @@ pub(crate) fn remove_session(
 /// deletes, so purging a subtree can never leave an orphaned CLI running or a
 /// live hook token authorizing against a now-gone session id. Does not touch the
 /// record itself or its scratch workspace; the caller owns those.
-fn reap_session_runtime(app: &AppHandle, runtime: &TerminalSessionRuntime, session_id: SessionId) {
-    runtime.terminate_for_session(session_id);
+fn reap_session_runtime(
+    app: &AppHandle,
+    runtime: &TerminalSessionRuntime,
+    session_id: SessionId,
+) -> Result<(), String> {
+    runtime
+        .terminate_for_session(session_id)
+        .map_err(|err| err.to_string())?;
     if let (Some(control), Some(registry)) = (
         app.try_state::<HookServerControl>(),
         app.try_state::<HookTokenRegistry>(),
@@ -699,6 +679,7 @@ fn reap_session_runtime(app: &AppHandle, runtime: &TerminalSessionRuntime, sessi
     }
     cleanup_session_hook_config(app, session_id);
     unregister_session_from_bridge(app, session_id);
+    Ok(())
 }
 
 /// Delete the per-session hook config directory written at launch. Best-effort:
@@ -733,8 +714,7 @@ const PASTED_IMAGES_DIR: &str = "pasted-images";
 const PASTED_IMAGE_MAX_AGE_SECS: u64 = 24 * 60 * 60;
 
 fn cli_files_root(app: &AppHandle) -> Result<PathBuf, String> {
-    let home = env::var_os("HOME")
-        .map(PathBuf::from)
+    let home = crate::path_env::user_home()
         .ok_or_else(|| "HOME is not set, so Reverie cannot create CLI files".to_owned())?;
     Ok(cli_files_root_for(
         home,
@@ -1302,16 +1282,17 @@ pub(crate) fn set_workspace_nav_state(
         .map_err(|err| err.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn archive_focus(
     service: State<'_, WorkspaceService>,
     runtime: State<'_, TerminalSessionRuntime>,
     focus_id: FocusId,
 ) -> Result<WorkspaceSnapshot, String> {
+    let _guard = runtime.lifecycle.lock().unwrap();
+    terminate_focus_sessions(service.inner(), runtime.inner(), focus_id)?;
     let snapshot = service
         .archive_focus(focus_id)
         .map_err(|err| err.to_string())?;
-    terminate_focus_sessions(service.inner(), runtime.inner(), focus_id);
     Ok(snapshot)
 }
 
@@ -1329,16 +1310,17 @@ pub(crate) fn restore_focus(
 
 /// Permanently delete a topic and its sessions. Reaps each session's process and
 /// hook/bridge wiring first so the purge leaves nothing orphaned.
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn delete_focus(
     app: AppHandle,
     service: State<'_, WorkspaceService>,
     runtime: State<'_, TerminalSessionRuntime>,
     focus_id: FocusId,
 ) -> Result<WorkspaceSnapshot, String> {
-    let doomed = sessions_under(&service, |session| session.focus_id == focus_id);
+    let _guard = runtime.lifecycle.lock().unwrap();
+    let doomed = sessions_under(&service, |session| session.focus_id == focus_id)?;
     for (id, _) in &doomed {
-        reap_session_runtime(&app, &runtime, *id);
+        reap_session_runtime(&app, &runtime, *id)?;
     }
     let snapshot = service
         .delete_focus(focus_id)
@@ -1349,16 +1331,17 @@ pub(crate) fn delete_focus(
     Ok(snapshot)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn archive_project(
     service: State<'_, WorkspaceService>,
     runtime: State<'_, TerminalSessionRuntime>,
     project_id: ProjectId,
 ) -> Result<WorkspaceSnapshot, String> {
+    let _guard = runtime.lifecycle.lock().unwrap();
+    terminate_project_sessions(service.inner(), runtime.inner(), project_id)?;
     let snapshot = service
         .archive_project(project_id)
         .map_err(|err| err.to_string())?;
-    terminate_project_sessions(service.inner(), runtime.inner(), project_id);
     Ok(snapshot)
 }
 
@@ -1366,26 +1349,22 @@ fn terminate_focus_sessions(
     service: &WorkspaceService,
     runtime: &TerminalSessionRuntime,
     focus_id: FocusId,
-) {
-    let Ok(snapshot) = service.snapshot() else {
-        return;
-    };
+) -> Result<(), String> {
+    let snapshot = service.snapshot().map_err(|err| err.to_string())?;
     let session_ids = snapshot
         .sessions
         .iter()
         .filter(|session| session.focus_id == focus_id)
         .map(|session| session.id);
-    terminate_sessions(runtime, session_ids);
+    terminate_sessions(runtime, session_ids)
 }
 
 fn terminate_project_sessions(
     service: &WorkspaceService,
     runtime: &TerminalSessionRuntime,
     project_id: ProjectId,
-) {
-    let Ok(snapshot) = service.snapshot() else {
-        return;
-    };
+) -> Result<(), String> {
+    let snapshot = service.snapshot().map_err(|err| err.to_string())?;
     let focus_ids = snapshot
         .focuses
         .iter()
@@ -1397,16 +1376,19 @@ fn terminate_project_sessions(
         .iter()
         .filter(|session| focus_ids.contains(&session.focus_id))
         .map(|session| session.id);
-    terminate_sessions(runtime, session_ids);
+    terminate_sessions(runtime, session_ids)
 }
 
 fn terminate_sessions(
     runtime: &TerminalSessionRuntime,
     session_ids: impl Iterator<Item = SessionId>,
-) {
+) -> Result<(), String> {
     for session_id in session_ids.collect::<HashSet<_>>() {
-        runtime.terminate_for_session(session_id);
+        runtime
+            .terminate_for_session(session_id)
+            .map_err(|err| err.to_string())?;
     }
+    Ok(())
 }
 
 /// Repoint a project at a folder the user chose. This is the manual "Locate
@@ -1433,28 +1415,25 @@ pub(crate) fn relocate_project(
 /// the Settings purge for an archived project. Reaps each session's runtime
 /// first; an archived project's sessions are already stopped, but this stays
 /// defensive in case a process slipped through.
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn delete_project(
     app: AppHandle,
     service: State<'_, WorkspaceService>,
     runtime: State<'_, TerminalSessionRuntime>,
     project_id: ProjectId,
 ) -> Result<WorkspaceSnapshot, String> {
-    let focus_ids: Vec<FocusId> = service
+    let _guard = runtime.lifecycle.lock().unwrap();
+    let focus_ids: HashSet<_> = service
         .snapshot()
-        .ok()
-        .map(|snapshot| {
-            snapshot
-                .focuses
-                .into_iter()
-                .filter(|focus| focus.project_id == Some(project_id))
-                .map(|focus| focus.id)
-                .collect()
-        })
-        .unwrap_or_default();
-    let doomed = sessions_under(&service, |session| focus_ids.contains(&session.focus_id));
+        .map_err(|err| err.to_string())?
+        .focuses
+        .into_iter()
+        .filter(|focus| focus.project_id == Some(project_id))
+        .map(|focus| focus.id)
+        .collect();
+    let doomed = sessions_under(&service, |session| focus_ids.contains(&session.focus_id))?;
     for (id, _) in &doomed {
-        reap_session_runtime(&app, &runtime, *id);
+        reap_session_runtime(&app, &runtime, *id)?;
     }
     let snapshot = service
         .delete_project(project_id)
@@ -1471,19 +1450,15 @@ pub(crate) fn delete_project(
 fn sessions_under(
     service: &WorkspaceService,
     predicate: impl Fn(&reverie_core::domain::Session) -> bool,
-) -> Vec<(SessionId, PathBuf)> {
-    service
+) -> Result<Vec<(SessionId, PathBuf)>, String> {
+    Ok(service
         .snapshot()
-        .ok()
-        .map(|snapshot| {
-            snapshot
-                .sessions
-                .into_iter()
-                .filter(|session| predicate(session))
-                .map(|session| (session.id, session.cwd))
-                .collect()
-        })
-        .unwrap_or_default()
+        .map_err(|err| err.to_string())?
+        .sessions
+        .into_iter()
+        .filter(predicate)
+        .map(|session| (session.id, session.cwd))
+        .collect())
 }
 
 #[tauri::command]
@@ -1544,7 +1519,7 @@ pub(crate) fn capture_cortex_session(
         .map_err(|err| err.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn start_session(
     app: AppHandle,
     service: State<'_, WorkspaceService>,
@@ -1559,13 +1534,16 @@ pub(crate) fn start_session(
 ) -> Result<TerminalId, String> {
     let terminal_id = request.terminal_id.unwrap_or_else(TerminalId::new_v4);
     let session_id = request.session_id;
-    // Reap any process still live for this session before spawning a new one. The
-    // frontend only reaches start_session when it believes the session is not
-    // running (no terminal binding); if the backend still holds a live process
-    // for it (a binding lost to an HMR or cold reload), launching again would
-    // leave two CLIs resuming the same conversation. Stop the stale one first.
-    if let Some(session_id) = session_id {
-        runtime.terminate_for_session(session_id);
+    let _guard = runtime.lifecycle.lock().unwrap();
+    let owner = app.state::<Owner>();
+    if owner.quitting() || app.state::<ShutdownState>().get() != Shutdown::Open {
+        return Err("Reverie is shutting down".into());
+    }
+    if let Some(id) = session_id {
+        runtime.require_resolved(id).map_err(|e| e.to_string())?;
+    }
+    if session_id.is_some_and(|id| runtime.has_live_session(id)) {
+        return Err("Session is already running. Reattach to its terminal.".into());
     }
     // The caller-supplied `spawn_spec` path runs an arbitrary program, args,
     // cwd, and env. It exists only for the dev bench/proof harness, so it is
@@ -1581,7 +1559,7 @@ pub(crate) fn start_session(
     // apply this CLI's title rule and suppress folder-name defaults. The
     // caller-supplied-spec path (bench/proof) has no session, so both stay
     // `None` and the worker skips title derivation. One snapshot load builds all.
-    let (mut spawn_spec, agent_kind, folder_name, injected_native_id) = match request.spawn_spec {
+    let (spawn_spec, agent_kind, _folder_name, injected_native_id) = match request.spawn_spec {
         Some(spawn_spec) => (spawn_spec, None, None, None),
         None => {
             let shell_session_id = session_id.ok_or_else(|| {
@@ -1613,6 +1591,49 @@ pub(crate) fn start_session(
         }
     };
 
+    install_launch(
+        app,
+        session_id,
+        terminal_id,
+        spawn_spec,
+        agent_kind,
+        injected_native_id,
+        Some(on_frame),
+    )
+}
+
+/// Both callers hold the runtime lifecycle lock. Only the local command
+/// accepts a frontend frame channel. A remote launch starts in background.
+pub(crate) fn install_launch(
+    app: AppHandle,
+    session_id: Option<SessionId>,
+    terminal_id: TerminalId,
+    mut spawn_spec: TerminalSpawnSpec,
+    agent_kind: Option<AgentKind>,
+    injected_native_id: Option<String>,
+    on_frame: Option<Channel<InvokeResponseBody>>,
+) -> Result<TerminalId, String> {
+    let owner = app.state::<Owner>();
+    let service = app.state::<WorkspaceService>();
+    let runtime = app.state::<TerminalSessionRuntime>();
+    let mut host = Connection::prepare(
+        &owner.root,
+        Run {
+            session_id,
+            terminal_id,
+            cols: spawn_spec.cols,
+            rows: spawn_spec.rows,
+            started_ms: crate::state::unix_time_millis(),
+            pid: None,
+            child_started: None,
+            injected_native_id,
+            exit: None,
+        },
+    )
+    .map_err(|err| format!("{err:#}"))?;
+    runtime.track_pending(&host.ticket);
+    let endpoints = &host.hello.endpoints;
+    let mut registration = Registration::default();
     // Claude Code and Codex must keep their normal credential/config homes:
     // redirecting CLAUDE_CONFIG_DIR / CODEX_HOME makes them behave like a fresh
     // install and re-prompt for sign-in. We attach Reverie's lifecycle hooks a
@@ -1624,9 +1645,21 @@ pub(crate) fn start_session(
             .map_err(|err| err.to_string())?;
         crate::correlator::begin_run(&app, shell_session_id);
         if agent_kind == Some(AgentKind::ClaudeCode) {
-            attach_claude_hooks(&app, shell_session_id, &mut spawn_spec);
+            attach_claude_hooks(
+                &app,
+                shell_session_id,
+                &mut spawn_spec,
+                endpoints,
+                &mut registration,
+            );
         } else if agent_kind == Some(AgentKind::CodexCli) {
-            attach_codex_hooks(&app, shell_session_id, &mut spawn_spec);
+            attach_codex_hooks(
+                &app,
+                shell_session_id,
+                &mut spawn_spec,
+                endpoints,
+                &mut registration,
+            );
         }
     }
 
@@ -1637,46 +1670,31 @@ pub(crate) fn start_session(
     // Failures here log and continue: the session still starts, just
     // without inter-agent connection capability.
     if let Some(shell_session_id) = session_id {
-        register_session_with_bridge(&app, &service, shell_session_id, &mut spawn_spec);
+        register_session_with_bridge(
+            &app,
+            &service,
+            shell_session_id,
+            &mut spawn_spec,
+            endpoints,
+            &mut registration,
+        );
     }
 
-    // The scrollback budget is a fixed 100 MB dial applied at terminal
-    // construction (see ghostty::SCROLLBACK_LIMIT_BYTES, decisions.md D7), so the
-    // request carries no per-session row count.
-    // `spawn_session_stream` consumes the app handle; keep a clone so we can
-    // nudge the frontend to refetch once the pairing is recorded.
-    let app_for_record = app.clone();
-    let terminal_id = runtime
-        .spawn_session_stream(
-            app,
-            TerminalStreamRequest {
-                session_id,
-                terminal_id,
-                spawn_spec,
-                target_frames: None,
-                agent_kind,
-                folder_name,
-                frame_channel: Some(on_frame),
-            },
-        )
-        .map_err(|err| err.to_string())?;
-
-    // The launch succeeded with our injected `--session-id`, so record the
-    // pairing now, deterministically, instead of leaving it to a filesystem
-    // guess. Idempotent with the token-bound SessionStart hook: whichever runs
-    // first wins, and both carry the exact id we injected. Best-effort: a
-    // failure here only means we fall back to the hook capturing the same id.
-    if let (Some(shell_session_id), Some(native_id)) = (session_id, injected_native_id) {
-        match service.attach_native_session_id(shell_session_id, &native_id) {
-            Ok(true) => {
-                let _ = app_for_record.emit("session_record_changed", ());
-            }
-            Ok(false) => {}
-            Err(err) => {
-                eprintln!("[reverie] failed to persist injected native session id: {err:#}");
-            }
-        }
-    }
+    let colors = runtime.default_colors();
+    let config = EngineConfig {
+        terminal_id,
+        spawn_spec,
+        target_frames: None,
+        foreground: colors.foreground,
+        background: colors.background,
+        frontend_active: on_frame.is_some(),
+        window_visible: runtime.window_visible(),
+    };
+    host.start(config, registration, Targets::current(&app))
+        .map_err(|err| format!("{err:#}"))?;
+    runtime
+        .install(app.clone(), host, on_frame)
+        .map_err(|e| format!("{e:#}"))?;
 
     Ok(terminal_id)
 }
@@ -1727,13 +1745,24 @@ pub(crate) fn hook_server_port(info: State<'_, HookServerInfo>) -> u16 {
 }
 
 #[tauri::command]
+pub(crate) fn attach_terminal(
+    runtime: State<'_, TerminalSessionRuntime>,
+    terminal_id: TerminalId,
+    on_frame: Channel<InvokeResponseBody>,
+) -> Result<(), String> {
+    runtime
+        .attach(terminal_id, on_frame)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
 pub(crate) fn list_terminal_sessions(
     runtime: State<'_, TerminalSessionRuntime>,
 ) -> Result<Vec<TerminalSessionRecord>, String> {
     runtime.list_sessions().map_err(|err| err.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn write_terminal_input(
     runtime: State<'_, TerminalSessionRuntime>,
     terminal_id: TerminalId,
@@ -1744,7 +1773,7 @@ pub(crate) fn write_terminal_input(
         .map_err(|err| err.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn paste_terminal_text(
     runtime: State<'_, TerminalSessionRuntime>,
     terminal_id: TerminalId,
@@ -1847,7 +1876,7 @@ fn parse_hex_color(value: &str) -> Result<reverie_core::terminal::TerminalColor,
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn terminate_session(
     runtime: State<'_, TerminalSessionRuntime>,
     terminal_id: TerminalId,
@@ -1855,50 +1884,6 @@ pub(crate) fn terminate_session(
     runtime
         .terminate_session(terminal_id)
         .map_err(|err| err.to_string())
-}
-
-/// Finalize a deliberate quit. The window-close / app-exit handlers defer the
-/// quit and let the frontend confirm any in-flight agent work; once the user
-/// confirms (or there is nothing to confirm), the frontend calls this. We mark
-/// shutdown as begun (so the re-issued exit is not deferred again), gracefully
-/// stop every live session's whole process tree, persist each session as
-/// finished/restorable, then exit the app.
-#[tauri::command]
-pub(crate) fn confirm_quit(
-    app: AppHandle,
-    service: State<'_, WorkspaceService>,
-    runtime: State<'_, TerminalSessionRuntime>,
-    shutdown: State<'_, ShutdownState>,
-) -> Result<(), String> {
-    shutdown.begin();
-    let live_sessions = runtime.shutdown_all();
-    for session_id in live_sessions {
-        // child_success = true: a deliberate quit is not a failure. The status
-        // becomes Restorable when a native ref exists, else Exited.
-        let _ = service.mark_session_finished(session_id, true);
-    }
-    app.exit(0);
-    Ok(())
-}
-
-/// Prepare for an updater relaunch. The frontend has already installed the new
-/// bundle (via the updater plugin) and cleared the in-flight-work gate; this
-/// stops every live session's process tree and marks shutdown as begun, the same
-/// graceful teardown as `confirm_quit`, but WITHOUT exiting. With shutdown
-/// flagged, the `restart()` the frontend issues next passes straight through the
-/// exit guard instead of being deferred into another quit prompt.
-#[tauri::command]
-pub(crate) fn prepare_update_relaunch(
-    service: State<'_, WorkspaceService>,
-    runtime: State<'_, TerminalSessionRuntime>,
-    shutdown: State<'_, ShutdownState>,
-) -> Result<(), String> {
-    shutdown.begin();
-    let live_sessions = runtime.shutdown_all();
-    for session_id in live_sessions {
-        let _ = service.mark_session_finished(session_id, true);
-    }
-    Ok(())
 }
 
 // Benchmark-only commands the React perf harness still calls. They should move
@@ -2016,7 +2001,7 @@ pub(crate) fn request_dispatch_input_monitoring() -> bool {
 /// that as "home unknown" and falls back safely.
 #[tauri::command]
 pub(crate) fn system_home_dir() -> String {
-    env::var_os("HOME")
+    crate::path_env::user_home()
         .map(|home| home.to_string_lossy().into_owned())
         .unwrap_or_default()
 }
@@ -2026,8 +2011,8 @@ fn cortex_home_dir() -> Result<PathBuf, String> {
         return Ok(PathBuf::from(path));
     }
 
-    env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join(".cortex"))
+    crate::path_env::user_home()
+        .map(|home| home.join(".cortex"))
         .ok_or_else(|| "HOME is not set, so Reverie cannot locate ~/.cortex".to_owned())
 }
 
@@ -2061,6 +2046,8 @@ fn attach_claude_hooks(
     app: &AppHandle,
     shell_session_id: SessionId,
     spawn_spec: &mut TerminalSpawnSpec,
+    endpoints: &crate::terminal::ingress::Endpoints,
+    registration: &mut crate::terminal::ingress::Registration,
 ) {
     let (control, registry) = match (
         app.try_state::<HookServerControl>(),
@@ -2083,7 +2070,7 @@ fn attach_claude_hooks(
     // (and a still-running prior CLI's hook coverage) instead of being left with
     // no hook integration at all.
     let token = uuid::Uuid::new_v4().to_string();
-    let url = hook_url(HookSource::ClaudeCode, control.port, &token);
+    let url = hook_url(HookSource::ClaudeCode, endpoints.hook_port, &token);
     let inline_settings = spawn_spec
         .command
         .args
@@ -2104,12 +2091,13 @@ fn attach_claude_hooks(
     // The write succeeded, so commit the token: revoke any token left from a
     // previous launch of this session (so a stale CLI can't keep pushing state),
     // then authorize the new one.
-    if let Some((prev_source, prev_token)) =
-        registry.replace(shell_session_id, HookSource::ClaudeCode, token.clone())
-    {
-        control.revoke_session(prev_source, &prev_token);
-    }
-    control.register_session(HookSource::ClaudeCode, token, shell_session_id);
+    registration.register_hook(
+        &control,
+        &registry,
+        shell_session_id,
+        HookSource::ClaudeCode,
+        token,
+    );
 
     if let Some(index) = inline_settings {
         spawn_spec.command.args.drain(index..index + 2);
@@ -2143,6 +2131,8 @@ fn attach_codex_hooks(
     app: &AppHandle,
     shell_session_id: SessionId,
     spawn_spec: &mut TerminalSpawnSpec,
+    endpoints: &crate::terminal::ingress::Endpoints,
+    registration: &mut crate::terminal::ingress::Registration,
 ) {
     let (control, registry) = match (
         app.try_state::<HookServerControl>(),
@@ -2169,12 +2159,13 @@ fn attach_codex_hooks(
     // Commit the token: revoke any token left from a previous launch of this
     // session (so a stale forwarder can't keep pushing), then authorize the new
     // one.
-    if let Some((prev_source, prev_token)) =
-        registry.replace(shell_session_id, HookSource::CodexCli, token.clone())
-    {
-        control.revoke_session(prev_source, &prev_token);
-    }
-    control.register_session(HookSource::CodexCli, token.clone(), shell_session_id);
+    registration.register_hook(
+        &control,
+        &registry,
+        shell_session_id,
+        HookSource::CodexCli,
+        token.clone(),
+    );
 
     // (a) Hook definitions + pre-seeded trust, injected as `-c` overrides.
     spawn_spec
@@ -2211,10 +2202,10 @@ fn attach_codex_hooks(
         }
     }
     // (b) The forwarder reads these from the env to address + authorize its POST.
-    spawn_spec
-        .command
-        .env
-        .insert("REVERIE_HOOK_PORT".to_owned(), control.port.to_string());
+    spawn_spec.command.env.insert(
+        "REVERIE_HOOK_PORT".to_owned(),
+        endpoints.hook_port.to_string(),
+    );
     spawn_spec
         .command
         .env
@@ -2254,7 +2245,7 @@ fn assert_safe_cli_env(
 /// Resolve a [`SessionAddress`] from the workspace snapshot. Returns `None`
 /// if the session does not exist or its focus has been dropped concurrently;
 /// callers treat that the same as bridge-disabled and skip injection.
-fn resolve_session_address(
+pub(crate) fn resolve_session_address(
     snapshot: &WorkspaceSnapshot,
     session_id: SessionId,
 ) -> Option<SessionAddress> {
@@ -2282,22 +2273,23 @@ fn resolve_session_address(
 /// Register a session with the inter-agent connection bridge and inject the
 /// three `REVERIE_*` environment variables the helper needs to authenticate.
 ///
-/// No-op when the bridge is not managed (non-Unix, or `start_bridge` failed
+/// No-op when the bridge is not managed (`start_bridge` failed
 /// at boot). No-op when the session record cannot be resolved (transient
 /// inconsistency); the session still launches, just without bridge support.
-#[cfg(unix)]
 fn register_session_with_bridge(
     app: &AppHandle,
     service: &WorkspaceService,
     shell_session_id: SessionId,
     spawn_spec: &mut TerminalSpawnSpec,
+    endpoints: &crate::terminal::ingress::Endpoints,
+    registration: &mut crate::terminal::ingress::Registration,
 ) {
     let Some(connection_service) = app.try_state::<Arc<ConnectionService>>() else {
         return;
     };
-    let Some(bridge_info) = app.try_state::<BridgeInfo>() else {
+    if app.try_state::<BridgeInfo>().is_none() {
         return;
-    };
+    }
     let snapshot = match service.snapshot() {
         Ok(snapshot) => snapshot,
         Err(err) => {
@@ -2311,11 +2303,13 @@ fn register_session_with_bridge(
     };
 
     let secret = mint_session_secret();
-    connection_service.register_session(RegisteredSession {
+    let session = RegisteredSession {
         session_id: shell_session_id,
         secret: secret.clone(),
         address,
-    });
+    };
+    connection_service.register_session(session.clone());
+    registration.bridge = Some(session);
     spawn_spec.command.env.insert(
         "REVERIE_SESSION_ID".to_owned(),
         shell_session_id.to_string(),
@@ -2326,31 +2320,18 @@ fn register_session_with_bridge(
         .insert("REVERIE_SESSION_SECRET".to_owned(), secret);
     spawn_spec.command.env.insert(
         "REVERIE_BRIDGE_SOCK".to_owned(),
-        bridge_info.socket_path.to_string_lossy().into_owned(),
+        endpoints.bridge_socket.to_string_lossy().into_owned(),
     );
-}
-
-#[cfg(not(unix))]
-fn register_session_with_bridge(
-    _app: &AppHandle,
-    _service: &WorkspaceService,
-    _shell_session_id: SessionId,
-    _spawn_spec: &mut TerminalSpawnSpec,
-) {
 }
 
 /// Remove a session from the bridge registry. Safe to call when the bridge
 /// is not enabled (no-op) or when the session was never registered
 /// (`unregister_session` is idempotent in `ConnectionService`).
-#[cfg(unix)]
 fn unregister_session_from_bridge(app: &AppHandle, session_id: SessionId) {
     if let Some(connection_service) = app.try_state::<Arc<ConnectionService>>() {
         connection_service.unregister_session(session_id);
     }
 }
-
-#[cfg(not(unix))]
-fn unregister_session_from_bridge(_app: &AppHandle, _session_id: SessionId) {}
 
 fn build_ghostty_frame_sequence() -> Result<GhosttyFrameSequence> {
     let mut terminal = GhosttyTerminalState::new(PROOF_COLS, PROOF_ROWS)?;

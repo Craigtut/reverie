@@ -16,8 +16,6 @@
     "core:window:allow-center",
     "core:window:allow-set-position",
     "core:window:allow-set-size",
-    "core:window:allow-outer-position",
-    "updater:default",
-    "process:allow-restart"
+    "core:window:allow-outer-position"
   ]
 }

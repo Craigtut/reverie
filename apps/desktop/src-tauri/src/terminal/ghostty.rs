@@ -36,7 +36,7 @@ const MAX_READ_ROWS: usize = 4_096;
 pub const SCROLLBACK_LIMIT_BYTES: usize = 100 * 1024 * 1024;
 
 /// A frontend-owned viewport anchor resolved by libghostty during resize.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TerminalResizeAnchor {
     pub stable_id: u64,
     pub col: u16,

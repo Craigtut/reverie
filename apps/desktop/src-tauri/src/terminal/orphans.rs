@@ -1,16 +1,14 @@
-//! Persistent spawn registry for boot-time cleanup of agent process groups.
-//!
-//! Normal quits terminate the runtime's in-memory controllers. A crash or force
-//! quit skips that path, so this registry records enough identity to find and
-//! kill verified survivors on the next launch.
+//! Legacy in-process spawn records. Independent session hosts use their
+//! own protected registry. Never feed them to this PID-based cleanup path.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process;
 use std::sync::{Mutex, OnceLock};
 
 use reverie_core::domain::SessionId;
-use reverie_core::terminal::{TerminalId, TerminalSpawnSpec};
+use reverie_core::terminal::TerminalId;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
@@ -34,6 +32,17 @@ struct SpawnRecord {
     owner_pid: Option<u32>,
     #[serde(default)]
     owner_started: Option<String>,
+}
+
+pub(crate) fn check_legacy_owner(app: &AppHandle) -> anyhow::Result<()> {
+    if let Some(path) = registry_path(app).filter(|path| path.exists()) {
+        let records: Vec<SpawnRecord> = serde_json::from_reader(fs::File::open(path)?)?;
+        anyhow::ensure!(
+            !records.iter().any(owner_process_still_alive),
+            "An older copy of Reverie is still managing agents. Quit that copy before upgrading."
+        );
+    }
+    Ok(())
 }
 
 pub(crate) fn reap_stale_spawns(app: &AppHandle) {
@@ -67,61 +76,6 @@ pub(crate) fn reap_stale_spawns(app: &AppHandle) {
 
     if let Err(error) = write_records(&path, &remaining) {
         eprintln!("[reverie] failed to clear terminal spawn registry: {error:#}");
-    }
-}
-
-pub(crate) fn record_spawn(
-    app: &AppHandle,
-    session_id: Option<SessionId>,
-    terminal_id: TerminalId,
-    pid: Option<u32>,
-    spec: &TerminalSpawnSpec,
-    started_ms: i64,
-) {
-    let Some(pid) = pid else {
-        return;
-    };
-    let Some(path) = registry_path(app) else {
-        return;
-    };
-    let _guard = registry_lock()
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
-    let mut records = read_records(&path);
-    records.retain(|record| record.terminal_id != terminal_id);
-    let owner_pid = process::id();
-    records.push(SpawnRecord {
-        terminal_id,
-        session_id,
-        pid,
-        program: spec.command.program.display().to_string(),
-        args: spec.command.args.clone(),
-        cwd: spec.command.cwd.display().to_string(),
-        started_ms,
-        process_started: process_start_signature(pid),
-        owner_pid: Some(owner_pid),
-        owner_started: process_start_signature(owner_pid),
-    });
-    if let Err(error) = write_records(&path, &records) {
-        eprintln!("[reverie] failed to record terminal spawn: {error:#}");
-    }
-}
-
-pub(crate) fn clear_spawn(app: &AppHandle, terminal_id: TerminalId) {
-    let Some(path) = registry_path(app) else {
-        return;
-    };
-    let _guard = registry_lock()
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
-    let mut records = read_records(&path);
-    let before = records.len();
-    records.retain(|record| record.terminal_id != terminal_id);
-    if records.len() == before {
-        return;
-    }
-    if let Err(error) = write_records(&path, &records) {
-        eprintln!("[reverie] failed to clear terminal spawn: {error:#}");
     }
 }
 
@@ -234,7 +188,7 @@ fn verified_process_matches(_record: &SpawnRecord) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn process_start_signature(pid: u32) -> Option<String> {
+pub(super) fn process_start_signature(pid: u32) -> Option<String> {
     let pid_arg = pid.to_string();
     let output = process::Command::new("/bin/ps")
         .args(["-p", pid_arg.as_str(), "-o", "lstart="])
@@ -247,18 +201,8 @@ fn process_start_signature(pid: u32) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-fn process_exists(pid: u32) -> bool {
+pub(super) fn process_exists(pid: u32) -> bool {
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn process_exists(_pid: u32) -> bool {
-    false
-}
-
-#[cfg(not(target_os = "macos"))]
-fn process_start_signature(_pid: u32) -> Option<String> {
-    None
 }
 
 #[cfg(target_os = "macos")]
@@ -276,11 +220,6 @@ fn process_cwd(pid: u32) -> Option<PathBuf> {
         .find_map(|line| line.strip_prefix('n').map(PathBuf::from))
 }
 
-#[cfg(not(target_os = "macos"))]
-fn process_cwd(_pid: u32) -> Option<PathBuf> {
-    None
-}
-
 #[cfg(target_os = "macos")]
 fn process_command(pid: u32) -> Option<String> {
     let pid_arg = pid.to_string();
@@ -294,11 +233,13 @@ fn process_command(pid: u32) -> Option<String> {
     nonempty_stdout(output.stdout)
 }
 
+#[cfg(target_os = "macos")]
 fn nonempty_stdout(stdout: Vec<u8>) -> Option<String> {
     let value = String::from_utf8_lossy(&stdout).trim().to_owned();
     (!value.is_empty()).then_some(value)
 }
 
+#[cfg(any(test, target_os = "macos"))]
 fn paths_match(recorded: &Path, current: &Path) -> bool {
     if recorded == current {
         return true;

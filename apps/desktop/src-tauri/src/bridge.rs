@@ -6,23 +6,15 @@
 //! 1. A [`ConnectionService`] backed by an in-memory repository. Phase 6 will
 //!    swap this for a SQLite-backed repo via the
 //!    [`ConnectionRepository`](reverie_core::ConnectionRepository) trait.
-//! 2. A Unix-domain socket listener that, for each accepted connection,
-//!    spawns a per-connection thread running
-//!    [`reverie_core::serve_connection`]. One helper subprocess = one
-//!    accepted connection = one dispatch thread.
-//!
-//! Windows support is a follow-up; the bridge is currently Unix-only because
-//! the helper uses `UnixStream`. The path of least resistance for a Windows
-//! port is to abstract the transport in `reverie-bridge` and reuse the same
-//! framing over named pipes.
+//! 2. A local listener dispatching each helper connection through
+//!    [`reverie_core::serve_connection`] on its own thread.
 
-#![cfg(unix)]
-
+use reverie_core::local_ipc::LocalListener;
 use std::io::BufReader;
-use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
+#[cfg(unix)]
 use std::time::SystemTime;
 
 use anyhow::{Context, Result};
@@ -49,6 +41,12 @@ impl SystemClockIso {
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn default_socket_path() -> PathBuf {
+    // Logical pipe name only. No file is created at this path.
+    PathBuf::from(format!("reverie-bridge-{}", uuid::Uuid::new_v4()))
+}
+
 /// Best-effort: locate a writable, short-enough directory for the bridge
 /// socket. Unix-domain socket paths are capped (~104 chars on macOS, ~108 on
 /// Linux), so `$TMPDIR` is preferable to the app-data dir which can be quite
@@ -58,6 +56,7 @@ impl SystemClockIso {
 /// limit, which would make `bind()` fail with `ENAMETOOLONG` and silently
 /// disable the entire bridge. As a fallback for that case we drop to a
 /// hash-suffixed name under `/tmp` (always present and short).
+#[cfg(unix)]
 pub(crate) fn default_socket_path() -> PathBuf {
     const SOFT_LIMIT: usize = 100;
     let dir = std::env::temp_dir();
@@ -93,9 +92,10 @@ pub(crate) fn start_bridge(
     // Clean up any stale socket file from a prior crash. Best-effort: a
     // missing path is fine; an `EACCES` here will surface immediately on the
     // `bind` below with a more useful error.
+    #[cfg(unix)]
     let _ = std::fs::remove_file(&socket_path);
 
-    let listener = UnixListener::bind(&socket_path).with_context(|| {
+    let listener = LocalListener::bind(&socket_path).with_context(|| {
         format!(
             "binding inter-agent bridge socket at {}",
             socket_path.display()
@@ -106,6 +106,7 @@ pub(crate) fn start_bridge(
     // umask to keep other local users out: restrict it to the owner explicitly.
     // Connecting to an AF_UNIX socket needs write access to the node, so 0600
     // means only this user can open the bridge even before the secret check.
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600))
@@ -177,7 +178,7 @@ mod tests {
     use reverie_core::SessionAddress;
     use reverie_core::connection_service::RegisteredSession;
     use reverie_core::domain::AgentKind;
-    use std::os::unix::net::UnixStream;
+    use reverie_core::local_ipc::LocalStream;
     use std::time::Duration;
     use tempfile::TempDir;
     use uuid::Uuid;
@@ -227,7 +228,7 @@ mod tests {
         });
 
         // Connect as a fake helper and send a handshake frame.
-        let mut stream = UnixStream::connect(&socket).expect("connect");
+        let mut stream = LocalStream::connect(&socket).expect("connect");
         stream
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();

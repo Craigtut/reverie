@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "resources": {
+      "frameworks/ghostty-vt.dll": "ghostty-vt.dll"
+    },
+    "createUpdaterArtifacts": false
+  }
+}

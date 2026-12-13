@@ -109,8 +109,7 @@ fn codex_config_path() -> Result<PathBuf, String> {
 }
 
 fn home_dir() -> Result<PathBuf, String> {
-    env::var_os("HOME")
-        .map(PathBuf::from)
+    crate::path_env::user_home()
         .ok_or_else(|| "HOME is not set, so Reverie cannot locate the CLI config".to_owned())
 }
 

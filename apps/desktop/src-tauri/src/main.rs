@@ -6,43 +6,46 @@ mod agent_automation;
 mod agent_trust;
 #[cfg(target_os = "macos")]
 mod bookmark;
-#[cfg(unix)]
 mod bridge;
-#[cfg(unix)]
 mod bridge_installer;
 mod claude_activity_poll;
 mod clipboard;
 mod codex_titles;
 mod commands;
-#[cfg(unix)]
 mod connection_commands;
 mod correlator;
 mod crash_log;
+mod device;
 mod dispatch;
 #[cfg(target_os = "macos")]
 mod dispatch_tap;
 mod git_watch;
 mod keep_awake;
+mod lifecycle;
 mod path_env;
+mod peers;
 mod power;
 mod reentry_summary;
+mod session_files;
 mod shutdown_marker;
 mod speech_commands;
 mod state;
 mod terminal;
+mod tray;
+mod updates;
 mod webview_health;
 #[cfg(target_os = "macos")]
 mod window_chrome;
 #[cfg(target_os = "macos")]
 mod window_visibility;
+mod workspace_startup;
 
 use crate::correlator::ActivityIngestion;
 use reverie_core::WorkspaceService;
 use reverie_core::hook_server::{HookPushSource, start_hook_server, start_hook_server_with};
 use reverie_core::session_log::{SessionLogControl, start_session_log_watcher};
 use reverie_core::{CodexLogSource, CompositeLogSource, CortexStateSource};
-use reverie_persistence::SqliteWorkspaceRepository;
-use tauri::{Emitter, Listener, Manager, Url};
+use tauri::{Emitter, Listener, Manager};
 
 use crate::activity_bridge::{drain_file_activity, drain_hook_activity};
 use crate::git_watch::GitWatch;
@@ -54,7 +57,7 @@ use crate::webview_health::WebviewHealth;
 /// Bring the macOS keep-awake assertion in line with the current setting and
 /// live-session count. Cheap and idempotent: call it whenever a session starts
 /// or ends, and when the toggle changes. A session is "alive" while its process
-/// is `Starting` or `Running`; we deliberately do not look at the finer
+/// is `Running`; we deliberately do not look at the finer
 /// working/idle micro-state, because a long task often sits quietly between
 /// turns and must not let the Mac sleep in that gap.
 pub(crate) fn reconcile_keep_awake(app: &tauri::AppHandle) {
@@ -71,12 +74,9 @@ pub(crate) fn reconcile_keep_awake(app: &tauri::AppHandle) {
         return;
     };
     let has_live_session = runtime.list_sessions().is_ok_and(|records| {
-        records.iter().any(|record| {
-            matches!(
-                record.status,
-                TerminalRuntimeStatus::Starting | TerminalRuntimeStatus::Running
-            )
-        })
+        records
+            .iter()
+            .any(|record| matches!(record.status, TerminalRuntimeStatus::Running))
     });
     manager.reconcile(
         snapshot.workspace.keep_awake_enabled,
@@ -146,6 +146,21 @@ fn set_macos_dock_icon(png_bytes: &[u8]) {
 }
 
 fn main() {
+    #[cfg(unix)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(terminal::host::GATE_ARG))
+    {
+        if terminal::host::exec_after_release().is_err() {
+            std::process::exit(126);
+        }
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(terminal::host::ARG)) {
+        if let Err(error) = terminal::host::run() {
+            eprintln!("session host failed: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // Must run before anything spawns a thread: a GUI launch (Finder/Dock) only
     // carries launchd's minimal PATH, so without this neither agent detection
     // nor the node-shebang CLIs can find their binaries. Rehydrates the process
@@ -154,18 +169,18 @@ fn main() {
 
     crate::crash_log::install_dev();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        // Auto-updates (production channel only; the frontend gates the actual
-        // check on `updater_status` so the dev channel never reaches out). The
-        // process plugin backs the post-install relaunch.
-        .plugin(tauri_plugin_process::init())
+        // Only the native lifecycle controller can install an update or restart.
         .plugin(tauri_plugin_updater::Builder::new().build())
         // Global shortcut that toggles the dispatch capture window. The window
         // itself is created hidden in `setup`; the accelerator is registered
         // there too. See `dispatch.rs`.
-        .plugin(dispatch::global_shortcut_plugin())
-        .on_web_content_process_terminate(webview_health::on_content_process_terminated)
+        .plugin(dispatch::global_shortcut_plugin());
+    #[cfg(target_os = "macos")]
+    let builder =
+        builder.on_web_content_process_terminate(webview_health::on_content_process_terminated);
+    builder
         .on_window_event(|window, event| {
             // The dispatch popup is a secondary window. Closing it must not quit
             // the app, and its focus changes must not drive the main window's
@@ -183,15 +198,19 @@ fn main() {
                 }
                 return;
             }
-            // Closing the window (red traffic-light button) is a quit for this
-            // single-window app. Defer it the first time so the frontend can
-            // confirm any in-flight agent work, then it calls `confirm_quit`,
-            // which stops every session and re-issues the exit.
+            // Window close leaves the owner running. Fall back to the quit
+            // flow if the tray failed to initialize.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.app_handle();
-                if !app.state::<ShutdownState>().is_started() {
+                if !app.state::<ShutdownState>().allows_exit() {
                     api.prevent_close();
-                    let _ = app.emit("app_quit_requested", ());
+                    if app.tray_by_id(tray::ID).is_some() && window.hide().is_ok() {
+                        let _ = window.emit("main_window_hidden", ());
+                        #[cfg(target_os = "macos")]
+                        let _ = app.set_dock_visibility(false);
+                    } else {
+                        lifecycle::request_quit(app);
+                    }
                 }
             }
             // AppKit snaps the window buttons back to the corner every time it
@@ -211,10 +230,7 @@ fn main() {
                     control.set_foreground(*focused);
                 }
                 #[cfg(not(target_os = "macos"))]
-                if let Some(runtime) = window
-                    .app_handle()
-                    .try_state::<TerminalSessionRuntime>()
-                {
+                if let Some(runtime) = window.app_handle().try_state::<TerminalSessionRuntime>() {
                     runtime.set_window_visible(*focused);
                 }
                 if *focused {
@@ -227,10 +243,9 @@ fn main() {
         })
         .setup(|app| {
             match app.path().app_data_dir() {
-                Ok(dir) => crate::crash_log::install_release(
-                    dir,
-                    app.package_info().version.to_string(),
-                ),
+                Ok(dir) => {
+                    crate::crash_log::install_release(dir, app.package_info().version.to_string())
+                }
                 Err(error) => eprintln!("[reverie] crash log disabled: {error}"),
             }
             app.state::<WebviewHealth>().mark_heartbeat();
@@ -241,64 +256,20 @@ fn main() {
                     "version": app.package_info().version.to_string(),
                 }),
             );
-            let store_path = app
-                .path()
-                .app_data_dir()?
-                .join("workspace-shell.v1.sqlite3");
-            let repository = std::sync::Arc::new(
-                SqliteWorkspaceRepository::open(&store_path)
-                    .map_err(|err| anyhow::anyhow!("failed to open Reverie database: {err}"))?,
-            );
-            let service = WorkspaceService::new(repository.clone());
-            // Attach the macOS folder-identity bookmark provider so a project can
-            // follow its folder across a rename or move (auto-reconnect).
-            #[cfg(target_os = "macos")]
-            let service =
-                service.with_bookmark_provider(std::sync::Arc::new(bookmark::MacBookmarkProvider));
-            // Did the previous run die without a graceful shutdown (crash, panic,
-            // force-kill, power loss)? If so, any session still marked `running` is
-            // stale: its process is gone (and the orphan reaper below SIGKILLs any
-            // that somehow survived). `ensure_seeded` reconciles those records; we
-            // surface the count first so an unclean exit is observable in the log
-            // instead of resurfacing later as a phantom "still running" session.
-            let unclean_shutdown =
-                crate::shutdown_marker::detect_unclean_shutdown_and_arm(app.handle());
-            if unclean_shutdown {
-                let stale = service
-                    .snapshot()
-                    .map(|snapshot| {
-                        snapshot
-                            .sessions
-                            .iter()
-                            .filter(|session| {
-                                session.status == reverie_core::SessionStatus::Running
-                            })
-                            .count()
-                    })
-                    .unwrap_or(0);
-                eprintln!(
-                    "[reverie] previous run exited uncleanly; reconciling {stale} session(s) left marked running"
-                );
-            }
-            service.ensure_seeded()?;
-            crate::terminal::orphans::reap_stale_spawns(app.handle());
-            // Reap scratch workspaces left by General sessions that no longer
-            // exist (e.g. if a crash interrupted delete-time cleanup).
-            commands::sweep_orphan_general_sessions(app.handle(), &service);
-            // Reap stale clipboard-image temp files from earlier runs.
-            commands::sweep_pasted_images(app.handle());
-            // Publish the service only after the database is opened, migrated,
-            // and seeded. `WorkspaceBoot` is managed on the builder below, so it
-            // is available the instant the webview fires its first
-            // `workspace_shell` invoke; until this `set` runs, that command
-            // returns a retryable "still starting" signal instead of failing
-            // hard, and once it returns a service the read is guaranteed seeded.
-            app.state::<WorkspaceBoot>().set(service.clone());
-            app.manage(service);
-            // Stash the repository for the bridge to share. We keep it as
-            // managed state so background threads can still hold an Arc to
-            // it without going through a Tauri command boundary.
-            app.manage(repository.clone());
+            let startup = match workspace_startup::WorkspaceStartup::open(app.handle()) {
+                Ok(Some(startup)) => startup,
+                Ok(None) => std::process::exit(0), // Existing owner will restore its window.
+                Err(error) => {
+                    rfd::MessageDialog::new()
+                        .set_title("Reverie couldn't open your workspace")
+                        .set_description(format!("{error:#}"))
+                        .set_level(rfd::MessageLevel::Error)
+                        .show();
+                    return Err(error.into());
+                }
+            };
+            let service = startup.service.clone();
+            let repository = startup.repository.clone();
 
             #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
@@ -315,7 +286,9 @@ fn main() {
                             url.set_query(Some("tauriTerminalStress=1"));
                             url
                         })
-                        .or_else(|_| Url::parse("http://127.0.0.1:1420/?tauriTerminalStress=1"));
+                        .or_else(|_| {
+                            tauri::Url::parse("http://127.0.0.1:1420/?tauriTerminalStress=1")
+                        });
                     if let Ok(url) = target {
                         let _ = window.navigate(url);
                     }
@@ -353,20 +326,7 @@ fn main() {
                 Ok(watcher) => {
                     let control = watcher.control.clone();
                     app.manage(control.clone());
-                    // We deliberately do NOT blanket-register persisted sessions'
-                    // state files at boot. On a fresh launch this instance owns no
-                    // live agent process: a graceful quit stopped them all, and the
-                    // orphan reaper above SIGKILLs any process that survived a crash.
-                    // Registering a dead session's file makes the engine immediately
-                    // fold its last on-disk record and emit it (`register_file` reads
-                    // from offset 0), and a crash leaves that record mid-turn, i.e.
-                    // `working`. Because boot reconciliation reset the persisted
-                    // activity's status to rest WITHOUT moving its `updated_at`, that
-                    // re-folded `working` is not "older" than the reset state, so the
-                    // out-of-order guard lets it win and the session falsely lights up
-                    // as actively running again. The launch path registers the watch
-                    // when a session is actually (re)started (`spawn_launch_capture_poll`),
-                    // which is the only moment live state can legitimately flow.
+                    // Register watches only for verified live hosts or new launches.
                     let app_handle = app.handle().clone();
                     std::thread::Builder::new()
                         .name("reverie-activity-file-bridge".to_owned())
@@ -400,10 +360,7 @@ fn main() {
             // is what the `reverie-bridge` helper (run as a stdio MCP
             // child by each agent CLI) connects back to.
             // See docs/technical/inter-agent-connections.md.
-            #[cfg(unix)]
-            let connection_service_for_push: Option<
-                std::sync::Arc<dyn HookPushSource>,
-            > = {
+            let connection_service_for_push: Option<std::sync::Arc<dyn HookPushSource>> = {
                 let socket_path = bridge::default_socket_path();
                 let repo_for_bridge: std::sync::Arc<dyn reverie_core::ConnectionRepository> =
                     repository.clone();
@@ -428,11 +385,6 @@ fn main() {
                     }
                 }
             };
-            #[cfg(not(unix))]
-            let connection_service_for_push: Option<
-                std::sync::Arc<dyn HookPushSource>,
-            > = None;
-
             // Start the localhost hook HTTP server. Claude Code and Codex CLI
             // hook ingestion is available once we have a non-invasive attachment
             // path. We intentionally do not redirect CLAUDE_CONFIG_DIR/CODEX_HOME
@@ -462,6 +414,15 @@ fn main() {
                 }
             }
 
+            startup.recover(app.handle())?;
+            peers::Peers::restore(app.handle().clone());
+            // Release the boot barrier after the live inventory and hooks are ready.
+            if let Err(err) = tray::install(app.handle()) {
+                eprintln!("[reverie] tray unavailable: {err}");
+            }
+            #[cfg(target_os = "macos")]
+            lifecycle::install_quit_handler(app.handle())?;
+            app.state::<WorkspaceBoot>().set(service.clone());
             crate::claude_activity_poll::spawn(app.handle().clone());
 
             // Start the idle-session reaper. It always parks archived sessions,
@@ -519,6 +480,7 @@ fn main() {
                         }
                     });
                 let speech_engine = reverie_speech::SpeechEngine::new(speech_events);
+                #[cfg(target_os = "macos")]
                 speech_engine.provision();
                 // Apply the persisted input-device choice so voice capture uses
                 // the user's selected microphone after a restart.
@@ -552,15 +514,19 @@ fn main() {
                 .and_then(|service| service.snapshot().ok())
                 .map(|snapshot| snapshot.workspace.dispatch_shortcut)
                 .unwrap_or_else(|| dispatch::DEFAULT_DISPATCH_SHORTCUT.to_owned());
-            if let Err(error) = dispatch::apply_dispatch_shortcut(app.handle(), &dispatch_shortcut) {
+            if let Err(error) = dispatch::apply_dispatch_shortcut(app.handle(), &dispatch_shortcut)
+            {
                 eprintln!("[reverie] failed to register dispatch shortcut: {error}");
             }
 
             Ok(())
         })
         .manage(TerminalSessionRuntime::default())
+        .manage(peers::Peers::default())
         .manage(WorkspaceBoot::default())
         .manage(ShutdownState::default())
+        .manage(lifecycle::QuitRequests::default())
+        .manage(updates::Updates::default())
         .manage(WebviewHealth::default())
         .manage(KeepAwakeManager::default())
         .manage(GitWatch::default())
@@ -568,9 +534,22 @@ fn main() {
         // correlator on every Codex activity update.
         .manage(ActivityIngestion::default())
         .invoke_handler(tauri::generate_handler![
+            device::device_capabilities,
+            peers::peer_state,
+            peers::peer_invite,
+            peers::peer_approve,
+            peers::peer_command,
+            peers::terminal::peer_terminal,
+            peers::peer_remove,
+            peers::peer_retry,
+            peers::peer_connect,
+            peers::peer_cancel,
             set_window_chrome_theme,
             commands::app_status,
-            commands::updater_status,
+            updates::updater_status,
+            updates::check_update,
+            updates::download_update,
+            updates::install_update_and_relaunch,
             commands::ghostty_frame_sequence,
             commands::workspace_shell,
             commands::list_agent_clis,
@@ -625,6 +604,7 @@ fn main() {
             commands::move_session,
             commands::capture_cortex_session,
             commands::start_session,
+            commands::attach_terminal,
             commands::list_terminal_sessions,
             commands::write_terminal_input,
             commands::paste_terminal_text,
@@ -633,8 +613,8 @@ fn main() {
             commands::set_terminal_frontend_active,
             commands::set_terminal_theme,
             commands::terminate_session,
-            commands::confirm_quit,
-            commands::prepare_update_relaunch,
+            lifecycle::acknowledge_quit,
+            lifecycle::confirm_quit,
             commands::record_render_metrics,
             commands::record_terminal_diagnostics,
             commands::webview_heartbeat,
@@ -649,68 +629,45 @@ fn main() {
             git_watch::git_status,
             git_watch::git_pull,
             git_watch::git_push,
-            #[cfg(unix)]
             connection_commands::bridge_installation_status,
-            #[cfg(unix)]
             connection_commands::install_cortex_bridge_command,
-            #[cfg(unix)]
             connection_commands::uninstall_cortex_bridge_command,
-            #[cfg(unix)]
             connection_commands::install_codex_bridge_command,
-            #[cfg(unix)]
             connection_commands::uninstall_codex_bridge_command,
-            #[cfg(unix)]
             connection_commands::install_claude_bridge_command,
-            #[cfg(unix)]
             connection_commands::uninstall_claude_bridge_command,
-            #[cfg(unix)]
             connection_commands::list_pending_connection_requests,
-            #[cfg(unix)]
             connection_commands::accept_connection_request,
-            #[cfg(unix)]
             connection_commands::deny_connection_request,
-            #[cfg(unix)]
             connection_commands::list_session_connections,
-            #[cfg(unix)]
             connection_commands::close_connection_command,
-            #[cfg(unix)]
             connection_commands::user_open_connection,
-            #[cfg(unix)]
             connection_commands::connection_transcript,
-            #[cfg(unix)]
             connection_commands::connection_policy,
-            #[cfg(unix)]
             connection_commands::set_connection_policy,
-            #[cfg(unix)]
             connection_commands::set_focus_policy_override,
-            #[cfg(unix)]
             connection_commands::focus_policy_override,
-            #[cfg(unix)]
             connection_commands::pair_recently_denied,
-            #[cfg(unix)]
             connection_commands::block_session_pair,
-            #[cfg(unix)]
             connection_commands::clear_session_pair_block,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Reverie desktop shell")
         .run(|app_handle, event| match event {
-            // Cmd-Q / Quit menu. Defer the first time and route through the
-            // frontend confirm + `confirm_quit`, which sets the shutdown flag
-            // and re-exits so this pass falls through.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => tray::restore(app_handle),
             tauri::RunEvent::ExitRequested { api, .. } => {
-                if !app_handle.state::<ShutdownState>().is_started() {
+                if !app_handle.state::<ShutdownState>().allows_exit() {
                     api.prevent_exit();
-                    let _ = app_handle.emit("app_quit_requested", ());
+                    lifecycle::request_quit(app_handle);
                 }
             }
-            // Final backstop: once the app is actually terminating, make sure no
-            // agent process tree outlives it, even if the graceful path never
-            // ran (e.g. a wedged or closed webview).
+            // Only an explicit quit requests shutdown. Reloads, failed window
+            // processes and updater exits drop subscriptions without killing hosts.
             tauri::RunEvent::Exit => {
+                app_handle.state::<peers::Peers>().close();
                 #[cfg(target_os = "macos")]
                 window_visibility::stop_observing();
-                app_handle.state::<TerminalSessionRuntime>().kill_all_now();
                 app_handle.state::<KeepAwakeManager>().release_all();
                 // We reached the runtime's exit event, so this is a graceful stop
                 // (Cmd-Q / window close / app.exit), not a crash. Clear the marker

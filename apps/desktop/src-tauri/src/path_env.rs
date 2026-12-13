@@ -219,8 +219,7 @@ mod imp {
 /// Resolve the login-shell `PATH` and merge it into this process's `PATH`.
 ///
 /// Call this as the first statement in `main()`, before any threads spawn. On
-/// non-macOS targets it is a no-op (Reverie ships macOS only, and only macOS GUI
-/// launches strip the shell `PATH`).
+/// non-macOS targets, preserve the environment supplied by the OS.
 pub fn hydrate_path_from_login_shell() {
     #[cfg(target_os = "macos")]
     {
@@ -229,4 +228,13 @@ pub fn hydrate_path_from_login_shell() {
             eprintln!("[reverie] hydrated PATH from login shell: {_path}");
         }
     }
+}
+
+/// Keep launch, config installation and transcript discovery on the same
+/// profile. SSH and graphical Windows sessions can differ in whether HOME is set.
+pub(crate) fn user_home() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME").filter(|path| !path.is_empty());
+    #[cfg(windows)]
+    let home = home.or_else(|| std::env::var_os("USERPROFILE").filter(|path| !path.is_empty()));
+    home.map(std::path::PathBuf::from)
 }

@@ -5,7 +5,7 @@
   "identifier": "com.muselab.reverie",
   "build": {
     "beforeDevCommand": "npm --prefix ../.. run stage:bridge -- --profile debug && npm --prefix ../.. run dev:web",
-    "beforeBuildCommand": "npm --prefix ../.. run build:web && npm --prefix ../.. run stage:bridge -- --profile release --triple aarch64-apple-darwin",
+    "beforeBuildCommand": "npm --prefix ../.. run build:web && npm --prefix ../.. run stage:bridge -- --profile release",
     "devUrl": "http://127.0.0.1:1420",
     "frontendDist": "../web/dist"
   },
@@ -15,7 +15,8 @@
     "externalBin": [
       "binaries/reverie-bridge",
       "binaries/reverie-bridge-preturn-hook",
-      "binaries/reverie-codex-hook"
+      "binaries/reverie-codex-hook",
+      "binaries/reverie-peer"
     ],
     "icon": [
       "icons/32x32.png",
@@ -52,6 +53,7 @@
   },
   "plugins": {
     "updater": {
+      "requireSignedVersion": true,
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM5RjQ2M0VBNjcwMjIxODYKUldTR0lRSm42bVAweVNxRUZ1RVhDL1YyTHVkcXB1U05VZmQzTm02cFMvT3ZkTmRrdE9GZWNuTTYK",
       "endpoints": ["https://github.com/Craigtut/reverie/releases/latest/download/latest.json"]
     }

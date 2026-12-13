@@ -1,7 +1,6 @@
 //! Managed Tauri state shared across the command handlers and activity bridges.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -74,25 +73,30 @@ impl HookTokenRegistry {
     }
 }
 
-/// Tracks whether the deliberate quit sequence has begun. The window-close and
-/// app-exit handlers prevent the default the first time and route the quit
-/// through the frontend (so it can confirm in-flight agent work) and then the
-/// `confirm_quit` command, which gracefully stops every session and re-issues
-/// the exit. This flag lets that re-issued exit pass straight through instead
-/// of being deferred again.
-#[derive(Default)]
-pub(crate) struct ShutdownState {
-    started: AtomicBool,
+/// The lifecycle lock serializes changes with session launches. Window
+/// callbacks only read this state, so they never wait on a stopping agent.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shutdown {
+    #[default]
+    Open,
+    Stopping,
+    Installing,
+    Relaunch,
+    Quit,
 }
 
-impl ShutdownState {
-    /// Mark the deliberate shutdown as begun, returning the previous value.
-    pub(crate) fn begin(&self) -> bool {
-        self.started.swap(true, Ordering::SeqCst)
-    }
+#[derive(Default)]
+pub(crate) struct ShutdownState(Mutex<Shutdown>);
 
-    pub(crate) fn is_started(&self) -> bool {
-        self.started.load(Ordering::SeqCst)
+impl ShutdownState {
+    pub(crate) fn get(&self) -> Shutdown {
+        *self.0.lock().unwrap()
+    }
+    pub(crate) fn set(&self, phase: Shutdown) {
+        *self.0.lock().unwrap() = phase;
+    }
+    pub(crate) fn allows_exit(&self) -> bool {
+        matches!(self.get(), Shutdown::Relaunch | Shutdown::Quit)
     }
 }
 

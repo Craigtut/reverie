@@ -51,6 +51,7 @@ static ATTEMPTED_MESSAGE_COUNTS: OnceLock<Mutex<HashMap<SessionId, u64>>> = Once
 
 #[derive(Clone, Debug)]
 struct CodexTitleTarget {
+    native_id: String,
     session_id: SessionId,
     cwd: PathBuf,
     rollout_path: PathBuf,
@@ -278,6 +279,7 @@ fn find_target(app: &AppHandle, native_session_id: &str) -> Option<CodexTitleTar
     let native = session.native_session_ref.as_ref()?;
     let rollout_path = native.metadata_path.clone()?;
     Some(CodexTitleTarget {
+        native_id: native.session_id.clone()?,
         session_id: session.id,
         cwd: session.cwd.clone(),
         rollout_path,
@@ -297,6 +299,7 @@ fn find_target_by_session(app: &AppHandle, session_id: SessionId) -> Option<Code
     let native = session.native_session_ref.as_ref()?;
     let rollout_path = native.metadata_path.clone()?;
     Some(CodexTitleTarget {
+        native_id: native.session_id.clone()?,
         session_id: session.id,
         cwd: session.cwd.clone(),
         rollout_path,
@@ -431,12 +434,16 @@ fn run_title_generation(app: &AppHandle, target: &CodexTitleTarget) -> Result<()
         "userMessageCount": context.user_message_count,
         "sequence": context.sequence,
     });
-    service.set_generated_session_title(
+    if !service.set_generated_session_title(
         target.session_id,
         AgentKind::CodexCli,
+        &target.native_id,
+        &target.current_title,
         title.clone(),
         generated_payload,
-    )?;
+    )? {
+        return Ok(());
+    }
     record_title_diagnostic(
         app,
         "title_updated",

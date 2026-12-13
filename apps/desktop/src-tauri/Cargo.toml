@@ -27,6 +27,8 @@ tauri-build = { version = "2", features = [] }
 cc = "1"
 
 [dependencies]
+reverie-peer = { path = "../../../packages/reverie-peer" }
+tiny_http = "0.12"
 anyhow = "1"
 crossbeam-channel = "0.5"
 libghostty-vt = { version = "=0.2.0", default-features = false, features = ["link-dynamic"] }
@@ -43,23 +45,24 @@ libghostty-vt-sys = { version = "=0.2.0", default-features = false, features = [
 portable-pty = "0.9"
 reverie-core = { path = "../../../packages/reverie-core" }
 reverie-persistence = { path = "../../../packages/reverie-persistence" }
-# On-device speech engine. The native `capture` (cpal/rubato) and `asr`
-# (fluidaudio/Swift build) features are enabled in their respective build
-# phases; until then this is the pure command/event scaffold (the engine reports
-# Unavailable). The crate stays Swift-free in the root workspace's `cargo test`.
-reverie-speech = { path = "../../../packages/reverie-speech", features = ["capture", "asr"] }
+reverie-speech = { path = "../../../packages/reverie-speech" }
 rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "2", features = ["macos-private-api"] }
+tauri = { version = "2", features = ["macos-private-api", "tray-icon"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-opener = "2"
-tauri-plugin-process = "2"
+flate2 = "1"
+plist = "1"
+tar = "0.4"
 tauri-plugin-updater = "2"
 toml_edit = "0.22"
 uuid = { version = "1.23", features = ["v4"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"
+security-framework-sys = "2.17"
+reverie-speech = { path = "../../../packages/reverie-speech", features = ["capture", "asr"] }
 objc = "0.2"
 libc = "0.2"
 # A passive keyboard event tap powers the lone/handed modifier "tap" dispatch
@@ -82,6 +85,12 @@ objc2-foundation = { version = "0.3.2", features = [
   "block2",
 ] }
 objc2-web-kit = { version = "0.3.2", features = ["WKSnapshotConfiguration", "WKWebView", "block2"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+dirs = "7"
+tempfile = "3"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+zeroize = "1"
 
 [dev-dependencies]
 tempfile = "3"

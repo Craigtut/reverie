@@ -10,8 +10,6 @@
 //! The Reverie-managed key in every file is `reverie_bridge`. Reverie never
 //! touches any other keys; merging is structural.
 
-#![cfg(unix)]
-
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
@@ -72,13 +70,11 @@ const TOOL_TIMEOUT_MS: i64 = 600_000;
 // Cortex
 // ---------------------------------------------------------------------------
 
-/// Resolve `~/.cortex` from `$HOME` (or `$USERPROFILE` on Windows; bridge is
-/// Unix-only today but the helper stays generic for clarity).
+/// Resolve `~/.cortex` from `$HOME` or `$USERPROFILE` on Windows.
 fn cortex_home() -> Result<PathBuf> {
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
+    let home = crate::path_env::user_home()
         .ok_or_else(|| anyhow::anyhow!("HOME is not set; cannot locate ~/.cortex"))?;
-    Ok(PathBuf::from(home).join(".cortex"))
+    Ok(home.join(".cortex"))
 }
 
 pub(crate) fn cortex_mcp_path() -> Result<PathBuf> {
@@ -216,10 +212,9 @@ fn claude_home() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("CLAUDE_CONFIG_DIR") {
         return Ok(PathBuf::from(path));
     }
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
+    let home = crate::path_env::user_home()
         .ok_or_else(|| anyhow::anyhow!("HOME is not set; cannot locate ~/.claude.json"))?;
-    Ok(PathBuf::from(home))
+    Ok(home)
 }
 
 pub(crate) fn claude_config_path() -> Result<PathBuf> {
@@ -295,10 +290,9 @@ fn codex_home() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("CODEX_HOME") {
         return Ok(PathBuf::from(path));
     }
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
+    let home = crate::path_env::user_home()
         .ok_or_else(|| anyhow::anyhow!("HOME is not set; cannot locate ~/.codex"))?;
-    Ok(PathBuf::from(home).join(".codex"))
+    Ok(home.join(".codex"))
 }
 
 pub(crate) fn codex_config_path() -> Result<PathBuf> {

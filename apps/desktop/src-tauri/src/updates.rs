@@ -1,0 +1,319 @@
+//! One update per running desktop. A WebView only observes its progress.
+//! The updater verifies the archive on download and again before installation.
+mod bundle;
+mod journal;
+pub(crate) use journal::{commit_exit, expected_runs};
+
+use crate::state::{Shutdown, ShutdownState};
+use crate::terminal::{
+    host::{self, Owner},
+    runtime::{TerminalRuntimeStatus, TerminalSessionRuntime},
+};
+use anyhow::{Context, Result, ensure};
+use reverie_core::session_supervision::ExpectedRuns;
+use serde::Serialize;
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+use tauri::{AppHandle, Manager, State, ipc::Channel};
+use tauri_plugin_updater::{Update, UpdaterExt};
+
+#[derive(Default)]
+pub(crate) struct Updates {
+    // Only serialize network operations. Quit can always proceed during a download.
+    network: tauri::async_runtime::Mutex<()>,
+    candidate: Mutex<Option<Update>>,
+    ready: Mutex<Option<Arc<Package>>>,
+}
+
+struct Package {
+    update: Update,
+    bytes: Vec<u8>,
+    protocol: Option<u64>,
+}
+
+impl Updates {
+    fn staged(&self) -> Option<Arc<Package>> {
+        self.ready.lock().unwrap().clone()
+    }
+    pub fn ready_version(&self) -> Option<String> {
+        self.staged().map(|p| p.update.version.clone())
+    }
+}
+
+// In a bare cargo run the updater would resolve the build output directory
+// itself as the replacement target. Only installed bundles can be updated.
+fn enabled(app: &AppHandle) -> bool {
+    if crate::commands::is_dev_channel(app) {
+        return false;
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from))
+        .is_some_and(|p| {
+            p.ends_with("Contents/MacOS")
+                && p.ancestors()
+                    .nth(2)
+                    .is_some_and(|root| root.extension().is_some_and(|ext| ext == "app"))
+        })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UpdaterStatus {
+    version: String,
+    enabled: bool,
+    ready_version: Option<String>,
+}
+
+#[tauri::command]
+pub(crate) fn updater_status(app: AppHandle, updates: State<'_, Updates>) -> UpdaterStatus {
+    UpdaterStatus {
+        version: app.package_info().version.to_string(),
+        enabled: enabled(&app),
+        ready_version: updates.ready_version(),
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct Offer {
+    version: String,
+    notes: Option<String>,
+}
+impl From<&Update> for Offer {
+    fn from(update: &Update) -> Self {
+        Self {
+            version: update.version.clone(),
+            notes: update.body.clone(),
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn check_update(
+    app: AppHandle,
+    updates: State<'_, Updates>,
+) -> Result<Option<Offer>, String> {
+    if !enabled(&app) {
+        return Ok(None);
+    }
+    let _network = updates.network.lock().await;
+    if let Some(package) = updates.staged() {
+        return Ok(Some(Offer::from(&package.update)));
+    }
+    let update = app
+        .updater()
+        .map_err(|e| e.to_string())?
+        .check()
+        .await
+        .map_err(|e| e.to_string())?;
+    let offer = update.as_ref().map(Offer::from);
+    *updates.candidate.lock().unwrap() = update;
+    Ok(offer)
+}
+
+#[tauri::command]
+pub(crate) async fn download_update(
+    app: AppHandle,
+    updates: State<'_, Updates>,
+    on_progress: Channel<f64>,
+) -> Result<(), String> {
+    let _network = updates.network.lock().await;
+    if updates.staged().is_some() {
+        return Ok(());
+    }
+    let update = updates
+        .candidate
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or("Check for an update first.")?;
+    let mut downloaded = 0u64;
+    let mut sent = 0;
+    let bytes = update
+        .download(
+            |chunk, total| {
+                downloaded += chunk as u64;
+                if let Some(size) = total.filter(|s| *s > 0) {
+                    let percent = (downloaded.saturating_mul(100) / size).min(99);
+                    if percent > sent {
+                        let _ = on_progress.send(percent as f64 / 100.);
+                        sent = percent;
+                    }
+                }
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let identifier = app.config().identifier.clone();
+    let package = tauri::async_runtime::spawn_blocking(move || -> Result<Package> {
+        let protocol = bundle::inspect(&bytes, &identifier, &update.version)?;
+        Ok(Package {
+            update,
+            bytes,
+            protocol,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    *updates.ready.lock().unwrap() = Some(Arc::new(package));
+    let _ = on_progress.send(1.);
+    crate::tray::refresh(&app);
+    Ok(())
+}
+
+fn apply(app: &AppHandle, package: &Package, preserve: bool) -> Result<()> {
+    let owner = app.state::<Owner>();
+    let runtime = app.state::<TerminalSessionRuntime>();
+    if preserve {
+        runtime.verify_managed(&owner)?;
+    } else {
+        owner.verify_stopped()?;
+    }
+    journal::prepare(
+        &owner.root,
+        app.package_info().version.to_string(),
+        package.update.version.clone(),
+        || {
+            if !preserve {
+                return Ok(ExpectedRuns::new());
+            }
+            let tickets = host::inventory(&owner.root)?;
+            for session in runtime.list_sessions()? {
+                if session.status == TerminalRuntimeStatus::Running {
+                    ensure!(
+                        tickets
+                            .iter()
+                            .any(|t| t.run.terminal_id == session.terminal_id
+                                && t.run.session_id == session.session_id),
+                        "A running session lost its recovery record. Wait for it to reconnect before updating."
+                    );
+                }
+            }
+            let runs: ExpectedRuns = tickets
+                .into_iter()
+                .filter(|t| !t.settled(&owner.root))
+                .map(|t| (t.run.terminal_id, t.run.session_id))
+                .collect();
+            ensure!(
+                runs.is_empty() || package.protocol == Some(host::VERSION as u64),
+                "This update needs a new session host. Keep working and it will install when you quit Reverie."
+            );
+            Ok(runs)
+        },
+    )?;
+    if let Err(error) = package.update.install(&package.bytes) {
+        // The installer already reports its failure to the caller. Keep
+        // protecting runs if we cannot prove that they are still accounted for.
+        if let Err(e) = reconcile_runs(&owner, &runtime, None) {
+            eprintln!("[reverie] recovery after failed installation: {e:#}");
+        }
+        return Err(error).context("Reverie couldn't install the update.");
+    }
+    Ok(())
+}
+
+fn reconcile_runs(
+    owner: &Owner,
+    runtime: &TerminalSessionRuntime,
+    version: Option<&str>,
+) -> Result<Option<String>> {
+    let inventory = host::inventory(&owner.root)?;
+    let tickets = inventory
+        .iter()
+        .map(|t| (t.run.terminal_id, t.run.session_id))
+        .collect();
+    let recovered = if runtime.verify_managed(owner).is_ok() {
+        let mut live: ExpectedRuns = runtime
+            .list_sessions()?
+            .into_iter()
+            .filter(|s| s.status == TerminalRuntimeStatus::Running)
+            .map(|s| (s.terminal_id, s.session_id))
+            .collect();
+        // The monitor might not have committed the receipt yet.
+        for ticket in inventory {
+            if ticket.settled(&owner.root) {
+                live.remove(&ticket.run.terminal_id);
+            }
+        }
+        Some(live)
+    } else {
+        None
+    };
+    journal::reconcile(&owner.root, version, &tickets, recovered.as_ref())
+}
+
+// Never treat a recorded update as consent to stop a terminal or rerun the
+// installer. Repeated audit passes only report a discrepancy once.
+pub(crate) fn reconcile_install(app: &AppHandle) {
+    let owner = app.state::<Owner>();
+    if !owner.root.join("update.intent").exists() {
+        return;
+    }
+    let runtime = app.state::<TerminalSessionRuntime>();
+    let result = {
+        let _guard = runtime.lifecycle.lock().unwrap();
+        if app.state::<ShutdownState>().get() != Shutdown::Open {
+            return;
+        }
+        reconcile_runs(
+            &owner,
+            &runtime,
+            Some(&app.package_info().version.to_string()),
+        )
+    };
+    match result {
+        Ok(Some(message)) => {
+            std::thread::spawn(move || {
+                rfd::MessageDialog::new()
+                    .set_title("Reverie update recovery")
+                    .set_description(message)
+                    .set_level(rfd::MessageLevel::Warning)
+                    .show();
+            });
+        }
+        Ok(None) => {}
+        Err(error) => eprintln!("[reverie] update recovery pending: {error:#}"),
+    }
+}
+
+pub(crate) fn install_on_quit(app: &AppHandle) {
+    if let Some(package) = app.state::<Updates>().staged() {
+        if let Err(error) = apply(app, &package, false) {
+            eprintln!("[reverie] install on quit failed: {error:#}");
+        }
+    }
+}
+
+pub(crate) fn relaunch(app: &AppHandle) -> Result<(), String> {
+    let runtime = app.state::<TerminalSessionRuntime>();
+    let shutdown = app.state::<ShutdownState>();
+    let package = app
+        .state::<Updates>()
+        .staged()
+        .ok_or("Download an update first.")?;
+    {
+        let _guard = runtime.lifecycle.lock().unwrap();
+        if shutdown.get() != Shutdown::Open || app.state::<Owner>().quitting() {
+            return Err("Reverie is already quitting or updating.".into());
+        }
+        shutdown.set(Shutdown::Installing);
+    }
+    if let Err(e) = apply(app, &package, true) {
+        shutdown.set(Shutdown::Open);
+        return Err(format!("{e:#}"));
+    }
+    shutdown.set(Shutdown::Relaunch);
+    app.request_restart();
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn install_update_and_relaunch(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || relaunch(&app))
+        .await
+        .map_err(|e| e.to_string())?
+}

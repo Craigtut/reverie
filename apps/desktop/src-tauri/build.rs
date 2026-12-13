@@ -6,7 +6,7 @@ use std::time::SystemTime;
 fn main() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
 
-    // Reverie ships macOS (Apple Silicon) only. Bake an rpath so the bundled app
+    // On macOS, bake an rpath so the bundled app
     // resolves `@rpath/libghostty-vt.dylib` from `Contents/Frameworks/` without
     // any runtime DYLD_LIBRARY_PATH. Development and tests do NOT need this:
     // `cargo run`/`cargo test` inject the build-output library directory into the
@@ -57,9 +57,11 @@ fn main() {
         // NSBitmapImageRep, NSImage). Backs clipboard-image paste into terminals.
         cc::Build::new()
             .file("native/reverie_clipboard.m")
+            .file("native/reverie_quit.m")
             .flag("-fobjc-arc")
             .compile("reverie_clipboard");
         println!("cargo:rerun-if-changed=native/reverie_clipboard.m");
+        println!("cargo:rerun-if-changed=native/reverie_quit.m");
         println!("cargo:rustc-link-lib=framework=AppKit");
     }
 
@@ -88,6 +90,10 @@ fn main() {
         }
     }
 
+    if target_os == "windows" {
+        stage_ghostty_dll().expect("failed to stage ghostty-vt.dll");
+    }
+
     // Guarantee the reverie-bridge helper sidecars exist where `externalBin`
     // expects them. `tauri_build::build()` validates configured `externalBin`
     // files at COMPILE time (same as `frameworks`), so a bare `cargo check`,
@@ -106,10 +112,11 @@ fn main() {
 /// Ensure `binaries/<name>-<target-triple>` exists for each bridge helper so
 /// Tauri's compile-time `externalBin` validation passes for any desktop build.
 fn ensure_bridge_external_bins() -> std::io::Result<()> {
-    const NAMES: [&str; 3] = [
+    const NAMES: [&str; 4] = [
         "reverie-bridge",
         "reverie-bridge-preturn-hook",
         "reverie-codex-hook",
+        "reverie-peer",
     ];
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let triple = env::var("TARGET").expect("TARGET must be set in build scripts");
@@ -125,13 +132,18 @@ fn ensure_bridge_external_bins() -> std::io::Result<()> {
         .ok_or_else(|| io_error("unexpected CARGO_MANIFEST_DIR layout"))?;
     let built_dir = workspace_root.join("target").join(&profile);
 
+    let suffix = if triple.contains("windows") {
+        ".exe"
+    } else {
+        ""
+    };
     for name in NAMES {
-        let dest = binaries_dir.join(format!("{name}-{triple}"));
+        let dest = binaries_dir.join(format!("{name}-{triple}{suffix}"));
         // A non-empty file is a real binary (staged here or by stage-bridge.mjs).
         if fs::metadata(&dest).map(|m| m.len() > 0).unwrap_or(false) {
             continue;
         }
-        let src = built_dir.join(name);
+        let src = built_dir.join(format!("{name}{suffix}"));
         if src.exists() {
             fs::copy(&src, &dest)?;
             println!("cargo:rerun-if-changed={}", src.display());
@@ -144,6 +156,27 @@ fn ensure_bridge_external_bins() -> std::io::Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+/// Tauri's Windows resource map places this next to the executable in
+/// both the dev profile and the installed app.
+fn stage_ghostty_dll() -> std::io::Result<()> {
+    let include = env::var_os("DEP_GHOSTTY_VT_INCLUDE")
+        .ok_or_else(|| io_error("missing Ghostty install metadata"))?;
+    let source = env::split_paths(&include)
+        .find_map(|dir| {
+            let path = dir.parent()?.join("bin/ghostty-vt.dll");
+            path.is_file().then_some(path)
+        })
+        .ok_or_else(|| io_error("missing Ghostty DLL"))?;
+    let dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("frameworks");
+    fs::create_dir_all(&dir)?;
+    let bytes = fs::metadata(&source)?.len();
+    if bytes == 0 || fs::copy(&source, dir.join("ghostty-vt.dll"))? != bytes {
+        return Err(io_error("empty or incomplete Ghostty DLL"));
+    }
+    println!("cargo:rerun-if-changed={}", source.display());
     Ok(())
 }
 

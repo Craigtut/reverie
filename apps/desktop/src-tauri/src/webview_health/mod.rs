@@ -14,7 +14,9 @@ mod recovery;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 pub(crate) use log::record;
-pub(crate) use recovery::{on_content_process_terminated, schedule_recovery_check};
+#[cfg(target_os = "macos")]
+pub(crate) use recovery::on_content_process_terminated;
+pub(crate) use recovery::schedule_recovery_check;
 
 use crate::state::unix_time_millis;
 

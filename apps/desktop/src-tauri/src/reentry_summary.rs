@@ -380,7 +380,7 @@ fn non_empty(value: String) -> Option<String> {
 fn claude_home_dir() -> Option<PathBuf> {
     std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".claude")))
+        .or_else(|| crate::path_env::user_home().map(|home| home.join(".claude")))
 }
 
 struct ConcurrencyPermit;
@@ -455,7 +455,10 @@ fn record_diagnostic(app: &AppHandle, event: &str, target: Option<&ReentryTarget
     entry.insert("event".to_owned(), json!(event));
     if let Some(target) = target {
         entry.insert("sessionId".to_owned(), json!(target.session_id));
-        entry.insert("agentKind".to_owned(), json!(format!("{:?}", target.agent_kind)));
+        entry.insert(
+            "agentKind".to_owned(),
+            json!(format!("{:?}", target.agent_kind)),
+        );
         entry.insert("cwd".to_owned(), json!(target.cwd.display().to_string()));
         entry.insert("restingSince".to_owned(), json!(target.resting_since));
     }
@@ -476,7 +479,9 @@ fn unix_time_millis() -> u128 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reverie_core::activity::{ActivityError, ActivityState, ActivityTurn, ErrorCategory, TurnStatus};
+    use reverie_core::activity::{
+        ActivityError, ActivityState, ActivityTurn, ErrorCategory, TurnStatus,
+    };
 
     fn state(status: ActivityStatus, has_turn: bool, recoverable: Option<bool>) -> ActivityState {
         ActivityState {
@@ -507,11 +512,23 @@ mod tests {
     #[test]
     fn rest_detection_matches_dashboard_classification() {
         assert!(is_resting(&state(ActivityStatus::Done, true, None)));
-        assert!(is_resting(&state(ActivityStatus::AwaitingInput, true, None)));
+        assert!(is_resting(&state(
+            ActivityStatus::AwaitingInput,
+            true,
+            None
+        )));
         assert!(is_resting(&state(ActivityStatus::Error, true, Some(true))));
-        assert!(!is_resting(&state(ActivityStatus::Error, true, Some(false))));
+        assert!(!is_resting(&state(
+            ActivityStatus::Error,
+            true,
+            Some(false)
+        )));
         assert!(!is_resting(&state(ActivityStatus::Working, true, None)));
-        assert!(!is_resting(&state(ActivityStatus::AwaitingPermission, true, None)));
+        assert!(!is_resting(&state(
+            ActivityStatus::AwaitingPermission,
+            true,
+            None
+        )));
     }
 
     #[test]
@@ -526,7 +543,10 @@ mod tests {
         assert_eq!(fields.current_goal, "Fix the parser");
         assert_eq!(fields.where_we_left_off, vec!["ran tests", "edited file"]);
         assert_eq!(fields.what_changed, None);
-        assert_eq!(fields.pending_decision.as_deref(), Some("Approve the migration?"));
+        assert_eq!(
+            fields.pending_decision.as_deref(),
+            Some("Approve the migration?")
+        );
 
         assert!(parse_fields(json!({ "currentGoal": "   " })).is_none());
     }

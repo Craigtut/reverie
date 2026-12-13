@@ -84,6 +84,12 @@ pub(crate) fn apply_dispatch_shortcut<R: Runtime>(
             return Ok(());
         }
     }
+    #[cfg(not(target_os = "macos"))]
+    let accelerator = if accelerator.starts_with("tap:") {
+        DEFAULT_DISPATCH_SHORTCUT
+    } else {
+        accelerator
+    };
     register_dispatch_shortcut(app, accelerator)
 }
 

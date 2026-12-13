@@ -12,7 +12,7 @@ use std::thread;
 use std::time::Duration;
 
 use serde_json::json;
-use tauri::{AppHandle, Manager, Webview, WebviewWindow};
+use tauri::{AppHandle, Manager, WebviewWindow};
 
 use super::probe::{PageProbe, probe_main_webview};
 use super::{WebviewHealth, record};
@@ -161,7 +161,8 @@ fn run_check(app: &AppHandle, reason: &'static str, heartbeat_before: i64) {
 
 /// WebKit reported the web content process gone (crash, jetsam, or our own
 /// restart). Reload the page into a fresh process and verify it came back.
-pub(crate) fn on_content_process_terminated(webview: &Webview) {
+#[cfg(target_os = "macos")]
+pub(crate) fn on_content_process_terminated(webview: &tauri::Webview) {
     let app = webview.app_handle().clone();
     let label = webview.label().to_owned();
     if let Some(health) = app.try_state::<WebviewHealth>() {

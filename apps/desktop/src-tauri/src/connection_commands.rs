@@ -11,8 +11,6 @@
 //! long-running work. The bridge listener thread (`bridge::start_bridge`)
 //! handles the heavy lifting.
 
-#![cfg(unix)]
-
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -349,6 +347,8 @@ pub(crate) fn resolve_bridge_binaries(app: &AppHandle) -> Result<BridgeBinaries>
 /// next-to-exe path so callers can report it; `BridgeBinaries::ensure_present`
 /// is what stops a missing path from ever reaching a CLI config.
 pub(crate) fn locate_helper(name: &str) -> PathBuf {
+    let executable = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let name = executable.as_str();
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
