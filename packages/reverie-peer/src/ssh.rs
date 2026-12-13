@@ -4,11 +4,11 @@ use crate::{
     wire::{self, Pipe},
 };
 use std::{
-    io::{self, Write},
+    io::{self, Read, Write},
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver, SyncSender},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 
@@ -70,10 +70,130 @@ fn preferred_kex(config: &str) -> Option<String> {
     (preferred != enabled).then_some(preferred)
 }
 
+// Match exec and proxy commands can keep a pipe open beyond the lifetime
+// of ssh itself. Only apply the preference after a complete, successful -G.
+fn effective_kex(mut command: Command) -> Option<String> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let output = child.stdout.take()?;
+    let (tx, rx) = mpsc::sync_channel(1);
+    let result = (|| {
+        thread::Builder::new()
+            .name("peer-ssh-policy".into())
+            .spawn(move || {
+                const LIMIT: u64 = 1024 * 1024;
+                let mut config = Vec::new();
+                if let Ok(size) = output.take(LIMIT + 1).read_to_end(&mut config)
+                    && size <= LIMIT as usize
+                {
+                    let _ = tx.send(preferred_kex(&String::from_utf8_lossy(&config)));
+                }
+            })
+            .ok()?;
+        let kex = rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .ok()?;
+        while Instant::now() < deadline {
+            if let Some(status) = child.try_wait().ok()? {
+                return status.success().then_some(kex).flatten();
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        None
+    })();
+    if result.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
+// Keep only a typed reason. OpenSSH diagnostics may include hostnames,
+// paths, account names and arbitrary remote text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    Login,
+    HostKey,
+    Network,
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SSH failure ({self:?})")
+    }
+}
+
+impl std::error::Error for Failure {}
+
+fn classify(message: &str) -> Option<Failure> {
+    if message.contains("host key verification failed")
+        || message.contains("remote host identification has changed")
+        || message.contains("host key is known for") && message.contains("strict checking")
+    {
+        Some(Failure::HostKey)
+    } else if message.contains("permission denied (")
+        || message.contains("no supported authentication methods")
+        || message.contains("too many authentication failures")
+        || message.contains("sign_and_send_pubkey: signing failed")
+    {
+        Some(Failure::Login)
+    } else if [
+        "could not resolve hostname",
+        "connection timed out",
+        "operation timed out",
+        "connection refused",
+        "no route to host",
+        "network is unreachable",
+        "connection reset by peer",
+        "connection timeout",
+    ]
+    .iter()
+    .any(|text| message.contains(text))
+    {
+        Some(Failure::Network)
+    } else {
+        None
+    }
+}
+
+fn drain_diagnostics(mut source: impl Read, tx: SyncSender<Failure>) {
+    // Retain enough overlap for a phrase split across two reads. After
+    // classification or the byte budget, drain without parsing more text.
+    const OVERLAP: usize = 96;
+    let mut buf = [0; 4096];
+    let mut keep = 0;
+    let mut remaining: usize = 64 * 1024;
+    while remaining > 0 {
+        let n = match source.read(&mut buf[keep..]) {
+            Ok(0) => return,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
+        };
+        remaining = remaining.saturating_sub(n);
+        let end = keep + n;
+        buf[..end].make_ascii_lowercase();
+        if let Some(reason) = classify(&String::from_utf8_lossy(&buf[..end])) {
+            let _ = tx.try_send(reason);
+            break;
+        }
+        keep = end.min(OVERLAP);
+        buf.copy_within(end - keep..end, 0);
+    }
+    drop(tx);
+    let _ = io::copy(&mut source, &mut io::sink());
+}
+
 pub struct Session {
     process: Child,
     io: SyncSender<Io>,
     received: Receiver<io::Result<Vec<u8>>>,
+    diagnostic: Receiver<Failure>,
 }
 
 enum Io {
@@ -117,27 +237,32 @@ impl Session {
         let mut ssh = relay();
         // Evaluate Host and Match rules with the same destination and command.
         // Leave negotiation to the client if it cannot report its policy.
-        if let Ok(config) = relay().arg("-G").args(remote).output()
-            && config.status.success()
-            && let Some(kex) = preferred_kex(&String::from_utf8_lossy(&config.stdout))
-        {
+        let mut query = relay();
+        query.arg("-G").args(remote);
+        if let Some(kex) = effective_kex(query) {
             ssh.arg(format!("-oKexAlgorithms={kex}"));
         }
         let mut process = ssh
             .args(remote)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()?;
+        let stderr = process.stderr.take().unwrap();
         let mut input = process.stdin.take().unwrap();
         let mut output = process.stdout.take().unwrap();
         let (io, requests) = mpsc::sync_channel(1);
         let (responses, received) = mpsc::sync_channel(1);
+        let (report, diagnostic) = mpsc::sync_channel(1);
         let session = Self {
             process,
             io,
             received,
+            diagnostic,
         };
+        thread::Builder::new()
+            .name("peer-ssh-status".into())
+            .spawn(move || drain_diagnostics(stderr, report))?;
         // A stalled pipe cannot hold the device worker forever. Dropping
         // the session closes the child and wakes blocked stdio.
         thread::Builder::new()
@@ -160,12 +285,30 @@ impl Session {
         Ok(session)
     }
     fn exchange(&self, request: Io) -> io::Result<Vec<u8>> {
-        self.io
-            .try_send(request)
-            .map_err(|_| io::ErrorKind::BrokenPipe)?;
-        self.received
-            .recv_timeout(Duration::from_secs(15))
-            .map_err(|_| io::ErrorKind::TimedOut)?
+        if self.io.try_send(request).is_err() {
+            return Err(self.transport_error(io::ErrorKind::BrokenPipe));
+        }
+        match self.received.recv_timeout(Duration::from_secs(15)) {
+            Ok(Ok(bytes)) => Ok(bytes),
+            Ok(Err(error)) => Err(self.transport_error(error.kind())),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                Err(self.transport_error(io::ErrorKind::TimedOut))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err(self.transport_error(io::ErrorKind::BrokenPipe))
+            }
+        }
+    }
+
+    fn transport_error(&self, kind: io::ErrorKind) -> io::Error {
+        // EOF can race the last diagnostic. Never join a reader whose
+        // pipe might still be held by a proxy. Keep transport failures
+        // distinct from the peer protocol's identity refusal.
+        match self.diagnostic.recv_timeout(Duration::from_millis(150)) {
+            Ok(reason) => io::Error::other(reason),
+            Err(_) if kind == io::ErrorKind::TimedOut => io::Error::other(Failure::Network),
+            Err(_) => io::Error::other("SSH connection interrupted"),
+        }
     }
 }
 impl Pipe for Session {
@@ -206,6 +349,32 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn diagnostics_cross_reads_without_exposing_text_or_blocking_redial() {
+        use super::*;
+        for (text, expected) in [
+            ("Permission denied (publickey).", Failure::Login),
+            ("Host key verification failed.", Failure::HostKey),
+            ("Could not resolve hostname", Failure::Network),
+        ] {
+            let mut input = vec![b' '; 4090];
+            input.extend_from_slice(text.as_bytes());
+            input.extend_from_slice(b" private diagnostic");
+            let (tx, rx) = mpsc::sync_channel(1);
+            drain_diagnostics(&input[..], tx);
+            let error = io::Error::other(rx.recv().unwrap());
+            assert_eq!(error.kind(), io::ErrorKind::Other);
+            assert_eq!(
+                error.get_ref().unwrap().downcast_ref::<Failure>(),
+                Some(&expected)
+            );
+            assert!(!error.to_string().contains("private diagnostic"));
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        drain_diagnostics(&b"unrecognized output"[..], tx);
+        assert!(rx.recv().is_err());
     }
 
     #[test]

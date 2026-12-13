@@ -18,6 +18,21 @@ const UNREACHABLE: &str =
     "Check the SSH address, trusted host key, key-based login and running Reverie installation.";
 const OFFLINE: &str = "Offline. Check SSH access and that Reverie is running on both devices.";
 
+fn ssh_message(error: &io::Error) -> Option<&'static str> {
+    let failure = error.get_ref()?.downcast_ref::<ssh::Failure>()?;
+    Some(match failure {
+        ssh::Failure::Login => {
+            "SSH key login failed. Check the username and that SSH can sign in without a password prompt."
+        }
+        ssh::Failure::HostKey => {
+            "SSH could not verify this computer. Verify its host key outside Reverie before reconnecting."
+        }
+        ssh::Failure::Network => {
+            "SSH could not reach the computer. Check the address, network and SSH service."
+        }
+    })
+}
+
 fn locator(dev: bool) -> Uuid {
     Uuid::from_u128(if dev {
         0x0619e84cbb824fd2b6f24acfca5f10a3
@@ -107,6 +122,9 @@ impl Hub {
             (false, false) => Installation::Mac,
         };
         let result = ssh::Session::open(&route.destination, target, locator(self.identity.dev))
+            // OS errors launching ssh are transport failures. Only the
+            // authenticated peer handshake can block a saved relationship.
+            .map_err(io::Error::other)
             .and_then(|pipe| self.outgoing(pipe, &dial));
         if let Err(error) = result {
             let mut state = self.state.lock().unwrap();
@@ -119,7 +137,7 @@ impl Hub {
                             error: if error.kind() == io::ErrorKind::Unsupported {
                                 VERSION_ERROR
                             } else {
-                                UNREACHABLE
+                                ssh_message(&error).unwrap_or(UNREACHABLE)
                             },
                         }
                     }
@@ -133,7 +151,7 @@ impl Hub {
                         let (phase, msg) = match error.kind() {
                             io::ErrorKind::Unsupported => (Phase::Incompatible, VERSION_ERROR),
                             io::ErrorKind::PermissionDenied => (Phase::Blocked, VERIFY_ERROR),
-                            _ => (Phase::Offline, OFFLINE),
+                            _ => (Phase::Offline, ssh_message(&error).unwrap_or(OFFLINE)),
                         };
                         p.lost(phase, msg)
                     }
