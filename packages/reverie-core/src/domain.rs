@@ -741,6 +741,23 @@ pub struct WorkspaceSnapshot {
     pub sessions: Vec<Session>,
 }
 
+impl WorkspaceSnapshot {
+    /// Missing or archived ancestors also prevent a live terminal launch.
+    pub fn can_run(&self, session: &Session) -> bool {
+        self.effectively_archived(session) == Some(false)
+    }
+
+    /// An incomplete graph cannot authorize a launch or an automatic stop.
+    pub fn effectively_archived(&self, session: &Session) -> Option<bool> {
+        let focus = self.focuses.iter().find(|f| f.id == session.focus_id)?;
+        let project_archived = match focus.project_id {
+            Some(id) => self.projects.iter().find(|p| p.id == id)?.archived,
+            None => false,
+        };
+        Some(session.archived || focus.archived || project_archived)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

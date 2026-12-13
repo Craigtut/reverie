@@ -5,12 +5,12 @@
 //! struct over an `Arc<dyn ConnectionRepository>`, fully testable against
 //! [`crate::connection_repository::InMemoryConnectionRepository`].
 //!
-//! The service owns three things on top of the persistent record store:
+//! The service owns the following state alongside persistent records.
 //!
 //! 1. The in-memory registry of currently-running registered sessions (their
 //!    secrets and addresses) so peer lookups and authentication work without
-//!    a round-trip to persistence. A desktop restart wipes this registry,
-//!    matching the lifecycle of the underlying CLI processes.
+//!    a round-trip to persistence. On restart, surviving session hosts
+//!    register again as part of recovery.
 //! 2. The configured workspace-level [`ConnectionPolicy`], evaluated at
 //!    request time. Per-focus overrides should be applied by the caller
 //!    before invoking [`ConnectionService::request_connection`]; the service
@@ -20,9 +20,13 @@
 //!    is signalled when the UI accepts or denies a request. The Condvar is
 //!    paired with the `pending` mutex so waiters atomically release and
 //!    re-acquire as required by `Condvar::wait_timeout`.
+//! 4. Live routes for paired devices. The paired module owns the directory,
+//!    conversation grants and delivery state. The device link carries typed
+//!    events between services without forwarding bridge credentials.
 //!
 //! The full design lives in `docs/technical/inter-agent-connections.md`.
 
+mod paired;
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -60,7 +64,7 @@ pub struct SessionAddress {
 /// Identity record for a session known to be live. Registered at spawn,
 /// removed at terminate. The `secret` field is the per-session token the
 /// helper binary presents on the local socket; see the bridge protocol.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct RegisteredSession {
     pub session_id: SessionId,
     pub secret: String,
@@ -72,6 +76,8 @@ pub struct RegisteredSession {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
     pub session_id: SessionId,
     pub address: SessionAddress,
     /// The peer's currently reported activity status, if any. Populated from
@@ -96,6 +102,7 @@ pub enum PeerScope {
     Focus,
     Project,
     Workspace,
+    Paired,
 }
 
 /// Decision the configured policy makes for a particular (caller, target)
@@ -242,6 +249,7 @@ pub enum ConnectionEvent {
 pub type ConnectionObserver = Arc<dyn Fn(ConnectionEvent) + Send + Sync>;
 
 pub struct ConnectionService {
+    paired: Mutex<paired::Routes>,
     repo: Arc<dyn ConnectionRepository>,
     sessions: Mutex<HashMap<SessionId, RegisteredSession>>,
     policy: Mutex<ConnectionPolicy>,
@@ -267,9 +275,16 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+impl RegisteredSession {
+    pub fn matches_secret(&self, secret: &str) -> bool {
+        constant_time_eq(self.secret.as_bytes(), secret.as_bytes())
+    }
+}
+
 impl ConnectionService {
     pub fn new(repo: Arc<dyn ConnectionRepository>) -> Self {
         Self {
+            paired: Mutex::default(),
             repo,
             sessions: Mutex::new(HashMap::new()),
             policy: Mutex::new(ConnectionPolicy::AlwaysAsk),
@@ -309,6 +324,10 @@ impl ConnectionService {
     /// re-launched session cannot reuse an old secret.
     pub fn register_session(&self, session: RegisteredSession) {
         let mut guard = self.sessions.lock().expect("sessions mutex");
+        let same = guard
+            .get(&session.session_id)
+            .is_some_and(|old| old.matches_secret(&session.secret));
+        self.paired.lock().unwrap().register(self, &session, same);
         guard.insert(session.session_id, session);
     }
 
@@ -319,6 +338,7 @@ impl ConnectionService {
     pub fn unregister_session(&self, session_id: SessionId) {
         let mut guard = self.sessions.lock().expect("sessions mutex");
         guard.remove(&session_id);
+        self.paired.lock().unwrap().unregister(self, session_id);
     }
 
     /// Authenticate a (session_id, presented_secret) tuple. Returns
@@ -329,7 +349,7 @@ impl ConnectionService {
         let session = guard
             .get(&session_id)
             .ok_or_else(|| anyhow!("session {session_id} is not registered with the bridge"))?;
-        if !constant_time_eq(session.secret.as_bytes(), secret.as_bytes()) {
+        if !session.matches_secret(secret) {
             bail!("session {session_id} presented an invalid bridge secret");
         }
         Ok(session.address.clone())
@@ -456,6 +476,10 @@ impl ConnectionService {
             .ok_or_else(|| anyhow!("session {caller} is not registered with the bridge"))?
             .clone();
 
+        if scope == PeerScope::Paired {
+            drop(sessions);
+            return Ok(self.paired.lock().unwrap().peers(caller));
+        }
         let mut peers: Vec<PeerView> = Vec::new();
         for session in sessions.values() {
             if session.session_id == caller {
@@ -465,6 +489,7 @@ impl ConnectionService {
                 continue;
             }
             peers.push(PeerView {
+                device_name: None,
                 session_id: session.session_id,
                 address: session.address.clone(),
                 current_activity: None,
@@ -505,7 +530,10 @@ impl ConnectionService {
 
     pub fn peer_status(&self, caller: SessionId, peer: SessionId) -> Result<Option<PeerView>> {
         let peers = self.list_peers(caller, PeerScope::Workspace)?;
-        Ok(peers.into_iter().find(|view| view.session_id == peer))
+        Ok(peers
+            .into_iter()
+            .chain(self.paired.lock().unwrap().peers(caller))
+            .find(|view| view.session_id == peer))
     }
 
     // ---------------------------------------------------------------
@@ -527,6 +555,17 @@ impl ConnectionService {
         if initiator == target {
             bail!("cannot request a connection to your own session");
         }
+        let (reason, now, expires_at) = (reason.into(), now.into(), expires_at.into());
+        if let Some(outcome) = self.paired.lock().unwrap().request(
+            self,
+            initiator,
+            target,
+            &reason,
+            &now,
+            &expires_at,
+        )? {
+            return Ok(outcome);
+        }
         let (caller_addr, target_addr) = {
             let sessions = self.sessions.lock().expect("sessions mutex");
             let caller = sessions
@@ -539,8 +578,6 @@ impl ConnectionService {
                 .clone();
             (caller.address, target.address)
         };
-
-        let now: String = now.into();
 
         // Deduplicate against any existing open or in-flight connection
         // between the pair. A concurrent second agent (or a slow one re-
@@ -611,8 +648,6 @@ impl ConnectionService {
         // wraps it.
         let policy = self.effective_policy_for(&caller_addr);
         let decision = self.evaluate_policy_with(policy, &caller_addr, &target_addr);
-        let expires_at: String = expires_at.into();
-        let reason: String = reason.into();
 
         match decision {
             PolicyDecision::Allow => {
@@ -773,6 +808,13 @@ impl ConnectionService {
             .repo
             .get_connection(connection_id)?
             .ok_or_else(|| anyhow!("connection {connection_id} disappeared from storage"))?;
+        if conn.is_remote() {
+            self.paired
+                .lock()
+                .unwrap()
+                .decide(self, connection_id, true, &now, None)?;
+            return Ok(connection_id);
+        }
         conn.accept(now)?;
         self.repo.upsert_connection(&conn)?;
 
@@ -826,13 +868,20 @@ impl ConnectionService {
             .repo
             .get_connection(connection_id)?
             .ok_or_else(|| anyhow!("connection {connection_id} disappeared from storage"))?;
+        if conn.is_remote() {
+            return self
+                .paired
+                .lock()
+                .unwrap()
+                .decide(self, connection_id, false, &now, reason);
+        }
         let closed_by = match by {
             DecisionBy::User => ConnectionClosedBy::User,
             DecisionBy::Policy { reason: r } => ConnectionClosedBy::Policy { reason: r },
         };
         conn.deny(now, closed_by, reason)?;
         let initiator = match &conn.initiator {
-            ConnectionInitiator::Agent { session_id } => Some(*session_id),
+            ConnectionInitiator::Agent { session_id, .. } => Some(*session_id),
             ConnectionInitiator::User => None,
         };
         let other = initiator.and_then(|s| conn.other_participant(s));
@@ -938,6 +987,20 @@ impl ConnectionService {
             .other_participant(caller)
             .ok_or_else(|| anyhow!("session {caller} is not a participant of {connection_id}"))?;
 
+        if connection.is_remote() {
+            let confirmed = self.paired.lock().unwrap().send(
+                self,
+                connection_id,
+                caller,
+                body.into(),
+                now.into(),
+            )?;
+            return confirmed
+                .recv_timeout(Duration::from_secs(10))
+                .map_err(|_| {
+                    anyhow!("Delivery uncertain. Check the transcript before sending again.")
+                });
+        }
         let existing = self.repo.messages_after(connection_id, 0)?;
         let next_sequence = existing.iter().map(|m| m.sequence).max().unwrap_or(0) + 1;
         let message = ConnectionMessage::new(connection_id, caller, peer, body, now, next_sequence);
@@ -983,6 +1046,9 @@ impl ConnectionService {
         if !connection.involves(caller) {
             bail!("session {caller} is not a participant of {connection_id}");
         }
+        if connection.is_remote() && !self.paired.lock().unwrap().recipient(connection_id, caller) {
+            bail!("session {caller} is not a participant of a live paired connection");
+        }
         let now: String = now.into();
         let messages = self.repo.messages_after(connection_id, since_sequence)?;
         let mut inbound = Vec::with_capacity(messages.len());
@@ -1024,6 +1090,15 @@ impl ConnectionService {
                 bail!("session {session_id} is not a participant of {connection_id}");
             }
         }
+        if connection.is_remote() {
+            return self.paired.lock().unwrap().close(
+                self,
+                connection_id,
+                caller,
+                now.into(),
+                reason,
+            );
+        }
         connection.close(now, caller.into_closed_by(), reason)?;
         self.repo.upsert_connection(&connection)?;
         self.notify(ConnectionEvent::StateChanged { connection_id });
@@ -1035,11 +1110,40 @@ impl ConnectionService {
     // ---------------------------------------------------------------
 
     pub fn get_connection(&self, id: ConnectionId) -> Result<Option<Connection>> {
-        Ok(self.repo.get_connection(id)?)
+        let mut record = self.repo.get_connection(id)?;
+        if let Some(c) = record.as_mut() {
+            self.retire_stale_route(c);
+        }
+        Ok(record)
     }
 
     pub fn list_connections_for(&self, session: SessionId) -> Result<Vec<Connection>> {
-        Ok(self.repo.list_connections_for(session)?)
+        let mut records = self.repo.list_connections_for(session)?;
+        for c in &mut records {
+            self.retire_stale_route(c);
+        }
+        Ok(records)
+    }
+
+    // A runtime restart invalidates any live grant. Keep the transcript
+    // readable, but never infer a routable connection from a database row.
+    fn retire_stale_route(&self, conn: &mut Connection) {
+        if !conn.is_remote() || self.paired.lock().unwrap().active(conn.id) {
+            return;
+        }
+        use crate::bridge_server::{Clock, SystemClock};
+        let reason = ConnectionClosedBy::Policy {
+            reason: "Paired session ended".to_owned(),
+        };
+        match conn.status {
+            ConnectionStatus::Open => {
+                let _ = conn.close(SystemClock.now_iso8601(), reason, None);
+            }
+            ConnectionStatus::Requested => {
+                let _ = conn.deny(SystemClock.now_iso8601(), reason, None);
+            }
+            _ => (),
+        }
     }
 
     // ---------------------------------------------------------------
@@ -1102,7 +1206,9 @@ impl ConnectionService {
         let mut out = Vec::with_capacity(pending_ids.len());
         for id in pending_ids {
             if let Some(connection) = self.repo.get_connection(id)? {
-                if connection.status == ConnectionStatus::Requested {
+                if connection.status == ConnectionStatus::Requested
+                    && (!connection.is_remote() || self.paired.lock().unwrap().approvable(id))
+                {
                     out.push(connection);
                 }
             }
@@ -1116,6 +1222,7 @@ fn scope_matches(scope: PeerScope, caller: &SessionAddress, peer: &SessionAddres
         PeerScope::Focus => caller.focus_id == peer.focus_id,
         PeerScope::Project => caller.project_id == peer.project_id,
         PeerScope::Workspace => true,
+        PeerScope::Paired => false,
     }
 }
 
@@ -1147,10 +1254,14 @@ impl HookPushSource for ConnectionService {
             if undelivered.is_empty() {
                 continue;
             }
-            let label = connection
-                .topic
-                .clone()
-                .unwrap_or_else(|| connection.reason_opened.clone());
+            let label = if connection.is_remote() {
+                "paired session".to_owned()
+            } else {
+                connection
+                    .topic
+                    .clone()
+                    .unwrap_or_else(|| connection.reason_opened.clone())
+            };
             notices.push(format!(
                 "You have {n} unread message{plural} on connection \"{label}\" (id {id}). \
 Call `reverie.pending_messages` with that connection id to read them.",

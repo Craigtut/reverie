@@ -10,10 +10,16 @@
 //! Backend errors (`rusqlite`, serde) are flattened into the core
 //! [`PersistenceError`] so callers never depend on SQLite.
 
+mod peer_operations;
+mod upgrade;
+
+pub use peer_operations::{PeerKey, PeerRecord, PeerStatus};
+
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::{Connection, params};
+use upgrade::migrate;
 
 use reverie_core::ActivityState;
 use reverie_core::connection::{
@@ -306,6 +312,20 @@ const MIGRATIONS: &[&str] = &[
     // Derived against the session's state timeline (a later turn supersedes it),
     // so it is stored verbatim. NULL for existing rows.
     "ALTER TABLE sessions ADD COLUMN set_aside_at TEXT;",
+    // v30 -> v31: keep receipts across session deletion so a retry cannot
+    // recreate work. The owner retires receipts when replacing a grant.
+    "CREATE TABLE peer_operations (
+        grant_id TEXT NOT NULL,
+        viewer_id TEXT NOT NULL,
+        operation_id TEXT NOT NULL,
+        digest BLOB NOT NULL,
+        session_id TEXT NOT NULL,
+        terminal_id TEXT NOT NULL,
+        status INTEGER NOT NULL CHECK (status BETWEEN 0 AND 5),
+        PRIMARY KEY (grant_id, viewer_id, operation_id)
+     );
+     CREATE INDEX peer_operations_run
+        ON peer_operations(grant_id, viewer_id, status, session_id, terminal_id);",
 ];
 
 const CONNECTION_COLUMNS: &str = "id, participant_a, participant_b, initiator_json, status, \
@@ -321,6 +341,7 @@ const SESSION_COLUMNS: &str = "id, focus_id, title, agent_kind, cwd, native_sess
      custom_title, flagged_at, reentry_summary_json, set_aside_at";
 
 pub struct SqliteWorkspaceRepository {
+    writer: Mutex<()>,
     conn: Mutex<Connection>,
 }
 
@@ -350,15 +371,15 @@ impl SqliteWorkspaceRepository {
     }
 
     fn from_connection(conn: Connection) -> RepoResult<Self> {
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA foreign_keys = ON;
-             PRAGMA busy_timeout = 5000;
-             PRAGMA synchronous = NORMAL;",
-        )
-        .map_err(backend)?;
+        // Journal mode is persistent. Check compatibility and take any
+        // required backup before changing the on-disk format.
+        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")
+            .map_err(backend)?;
         migrate(&conn)?;
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
+            .map_err(backend)?;
         Ok(Self {
+            writer: Mutex::new(()),
             conn: Mutex::new(conn),
         })
     }
@@ -370,44 +391,13 @@ impl SqliteWorkspaceRepository {
     }
 }
 
-fn migrate(conn: &Connection) -> RepoResult<()> {
-    let current: i64 = conn
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .map_err(backend)?;
-    let mut current = current as usize;
-    // A database stamped *newer* than this build knows about means a shipped
-    // migration was removed or reordered, or the file was written by a future
-    // Reverie. Because migration keys are positional (the count of applied
-    // entries), reading on with a stale schema would later blow up on a missing
-    // column and look like vanished data. Refuse loudly instead so the failure
-    // surfaces as a real error, not a silently empty workspace.
-    if current > MIGRATIONS.len() {
-        return Err(PersistenceError::Backend(format!(
-            "workspace database schema version {current} is newer than this build of Reverie \
-             supports ({}); the database was created by a newer version or migrations were \
-             reordered. Refusing to open it with a mismatched schema.",
-            MIGRATIONS.len()
-        )));
-    }
-    if current < MIGRATIONS.len() {
-        // One concise line so a dev watching `npm run dev` can see migrations
-        // run (and notice an unexpected jump that signals a desync).
-        eprintln!(
-            "[reverie-persistence] migrating workspace database from v{current} to v{}",
-            MIGRATIONS.len()
-        );
-    }
-    while current < MIGRATIONS.len() {
-        conn.execute_batch(MIGRATIONS[current]).map_err(backend)?;
-        current += 1;
-        // PRAGMA values cannot be bound; `current` is a controlled integer.
-        conn.execute_batch(&format!("PRAGMA user_version = {current};"))
-            .map_err(backend)?;
-    }
-    Ok(())
-}
-
 impl WorkspaceRepository for SqliteWorkspaceRepository {
+    fn begin_write(&self) -> RepoResult<MutexGuard<'_, ()>> {
+        self.writer
+            .lock()
+            .map_err(|_| PersistenceError::Backend("workspace writer poisoned".into()))
+    }
+
     fn load_snapshot(&self) -> RepoResult<WorkspaceSnapshot> {
         let conn = self.conn()?;
         Ok(WorkspaceSnapshot {
@@ -578,7 +568,7 @@ impl WorkspaceRepository for SqliteWorkspaceRepository {
 
     fn upsert_session(&self, session: &Session) -> RepoResult<()> {
         let conn = self.conn()?;
-        upsert_session_row(&conn, session)?;
+        write_session_row(&conn, session, SessionWrite::Upsert)?;
         Ok(())
     }
 
@@ -621,11 +611,12 @@ impl WorkspaceRepository for SqliteWorkspaceRepository {
         }))
     }
 
-    fn claim_native_session(
+    fn claim_native_session_with_activity(
         &self,
         session_id: SessionId,
         native_session_ref: NativeSessionRef,
-    ) -> RepoResult<bool> {
+        activity: Option<&ActivityState>,
+    ) -> RepoResult<Option<SessionStateTimeline>> {
         let mut conn = self.conn()?;
         let tx = conn.transaction().map_err(backend)?;
         let sessions = load_sessions(&tx)?;
@@ -648,17 +639,13 @@ impl WorkspaceRepository for SqliteWorkspaceRepository {
                         .and_then(|reference| reference.session_id.as_deref())
                         == Some(native_session_id)
             }) {
-                return Ok(false);
+                return Ok(None);
             }
         }
-        session.native_session_ref = Some(native_session_ref);
-        session.launch_mode = LaunchMode::Resume;
-        if session.status != SessionStatus::Running {
-            session.status = SessionStatus::Restorable;
-        }
-        upsert_session_row(&tx, &session)?;
+        reverie_core::repository::apply_native_claim(&mut session, native_session_ref, activity);
+        write_session_row(&tx, &session, SessionWrite::Upsert)?;
         tx.commit().map_err(backend)?;
-        Ok(true)
+        Ok(Some(session.state_timeline))
     }
 
     fn set_project_archived(&self, id: ProjectId, archived: bool) -> RepoResult<()> {
@@ -751,7 +738,12 @@ impl WorkspaceRepository for SqliteWorkspaceRepository {
     }
 }
 
-fn upsert_session_row(conn: &Connection, session: &Session) -> RepoResult<()> {
+enum SessionWrite {
+    Insert,
+    Upsert,
+}
+
+fn write_session_row(conn: &Connection, session: &Session, mode: SessionWrite) -> RepoResult<()> {
     let native_session_ref_json = native_session_ref_to_db(&session.native_session_ref)?;
     let latest_activity_json = match &session.latest_activity {
         Some(state) => Some(
@@ -762,14 +754,10 @@ fn upsert_session_row(conn: &Connection, session: &Session) -> RepoResult<()> {
     };
     let state_timeline_json = state_timeline_to_db(&session.state_timeline)?;
     let reentry_summary_json = reentry_summary_to_db(&session.reentry_summary)?;
-    conn.execute(
-        "INSERT INTO sessions (
-            id, focus_id, title, agent_kind, cwd, native_session_ref_json, launch_mode,
-            launch_policy_override, status, last_exit_code, latest_activity_json,
-            archived, sort_order, last_viewed_at, state_timeline_json, custom_title,
-            flagged_at, reentry_summary_json, set_aside_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
-         ON CONFLICT(id) DO UPDATE SET
+    let conflict = match mode {
+        SessionWrite::Insert => "",
+        SessionWrite::Upsert => {
+            "ON CONFLICT(id) DO UPDATE SET
             focus_id = excluded.focus_id, title = excluded.title,
             agent_kind = excluded.agent_kind, cwd = excluded.cwd,
             native_session_ref_json = excluded.native_session_ref_json,
@@ -784,7 +772,13 @@ fn upsert_session_row(conn: &Connection, session: &Session) -> RepoResult<()> {
             custom_title = excluded.custom_title,
             flagged_at = excluded.flagged_at,
             reentry_summary_json = excluded.reentry_summary_json,
-            set_aside_at = excluded.set_aside_at",
+            set_aside_at = excluded.set_aside_at"
+        }
+    };
+    conn.execute(
+        &format!("INSERT INTO sessions ({SESSION_COLUMNS})
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+            {conflict}"),
         params![
             session.id.to_string(),
             session.focus_id.to_string(),

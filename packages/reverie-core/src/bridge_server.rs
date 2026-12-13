@@ -4,7 +4,7 @@
 //! `reverie-bridge` helper. The wire format is the JSON-RPC 2.0 NDJSON shape
 //! defined in [`crate::bridge_protocol`]. Dispatch flows are:
 //!
-//! 1. [`handle_handshake`] consumes the very first frame, validates the
+//! 1. [`authenticate_stream`] consumes the very first frame, validates the
 //!    presented session id + secret against
 //!    [`ConnectionService::authenticate`], and returns the [`BridgeSession`]
 //!    every subsequent request must carry as its authenticated identity.
@@ -37,8 +37,9 @@ use crate::bridge_protocol::{
     HandshakeParams, HandshakeResult, ListConnectionsParams, ListConnectionsResult,
     ListPeersParams, ListPeersResult, PeerStatusParams, PeerStatusResult, PendingMessagesParams,
     PendingMessagesResult, PollDecisionParams, PollDecisionResult, RequestConnectionParams,
-    RequestConnectionResult, SendMessageParams, SendMessageResult, WaitForDecisionParams,
-    WaitForDecisionResult, decode_line, encode_line, error_codes, methods,
+    RequestConnectionResult, SendMessageParams, SendMessageResult, UnreadCountParams,
+    UnreadCountResult, WaitForDecisionParams, WaitForDecisionResult, decode_line, encode_line,
+    error_codes, methods,
 };
 use crate::connection_service::{ConnectionCaller, ConnectionService, PeerScope, SessionAddress};
 use crate::domain::SessionId;
@@ -165,8 +166,7 @@ fn is_leap_year(year: u64) -> bool {
 
 /// Identity for an authenticated bridge client. Produced by
 /// [`handle_handshake`] on success; required as input to [`dispatch_request`].
-/// Holding the address inline avoids a `ConnectionService::authenticate`
-/// round-trip on every request.
+/// The transport keeps credentials separate and rechecks them before dispatch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BridgeSession {
     pub session_id: SessionId,
@@ -186,55 +186,49 @@ pub struct HandshakeOutcome {
 /// [`BridgeSession`] for subsequent dispatches. Returns the failure response
 /// with `session = None` if the handshake is rejected.
 pub fn handle_handshake(service: &ConnectionService, request: &BridgeRequest) -> HandshakeOutcome {
+    let (response, authenticated) = authenticate_stream(service, request);
+    HandshakeOutcome {
+        response,
+        session: authenticated.map(|(session, _)| session),
+    }
+}
+
+fn authenticate_stream(
+    service: &ConnectionService,
+    request: &BridgeRequest,
+) -> (BridgeResponse, Option<(BridgeSession, String)>) {
+    let reject = |err| (BridgeResponse::err(request.id, err), None);
     if request.method != methods::HANDSHAKE {
-        return HandshakeOutcome {
-            response: BridgeResponse::err(
-                request.id,
-                BridgeError::new(
-                    error_codes::HANDSHAKE_REQUIRED,
-                    format!(
-                        "first request on a bridge connection must be `{}`, got `{}`",
-                        methods::HANDSHAKE,
-                        request.method
-                    ),
-                ),
+        return reject(BridgeError::new(
+            error_codes::HANDSHAKE_REQUIRED,
+            format!(
+                "first request on a bridge connection must be `{}`, got `{}`",
+                methods::HANDSHAKE,
+                request.method
             ),
-            session: None,
-        };
+        ));
     }
 
     let params: HandshakeParams = match decode_params(&request.params) {
         Ok(params) => params,
-        Err(err) => {
-            return HandshakeOutcome {
-                response: BridgeResponse::err(request.id, err),
-                session: None,
-            };
-        }
+        Err(err) => return reject(err),
     };
-
-    match service.authenticate(params.session_id, &params.secret) {
-        Ok(address) => HandshakeOutcome {
-            response: BridgeResponse::ok(
-                request.id,
-                &HandshakeResult {
-                    address: address.clone(),
-                    protocol_version: PROTOCOL_VERSION,
-                },
-            ),
-            session: Some(BridgeSession {
-                session_id: params.session_id,
-                address,
-            }),
+    let address = match service.authenticate(params.session_id, &params.secret) {
+        Ok(address) => address,
+        Err(err) => return reject(BridgeError::new(error_codes::AUTH_FAILED, err.to_string())),
+    };
+    let response = BridgeResponse::ok(
+        request.id,
+        &HandshakeResult {
+            address: address.clone(),
+            protocol_version: PROTOCOL_VERSION,
         },
-        Err(err) => HandshakeOutcome {
-            response: BridgeResponse::err(
-                request.id,
-                BridgeError::new(error_codes::AUTH_FAILED, err.to_string()),
-            ),
-            session: None,
-        },
-    }
+    );
+    let session = BridgeSession {
+        session_id: params.session_id,
+        address,
+    };
+    (response, Some((session, params.secret)))
 }
 
 /// Dispatch a single authenticated request. Returns the response to send
@@ -266,6 +260,7 @@ pub fn dispatch_request(
         methods::POLL_DECISION => dispatch_poll_decision(service, session, request),
         methods::SEND_MESSAGE => dispatch_send_message(service, clock, session, request),
         methods::PENDING_MESSAGES => dispatch_pending_messages(service, clock, session, request),
+        methods::UNREAD_COUNT => dispatch_unread_count(service, session, request),
         methods::CLOSE_CONNECTION => dispatch_close_connection(service, clock, session, request),
         methods::LIST_CONNECTIONS => dispatch_list_connections(service, session, request),
         methods::GET_CONNECTION => dispatch_get_connection(service, session, request),
@@ -424,18 +419,42 @@ fn dispatch_pending_messages(
         now,
     ) {
         Ok(messages) => BridgeResponse::ok(request.id, &PendingMessagesResult { messages }),
-        Err(err) => {
-            let message = err.to_string();
-            let code = if message.contains("no such connection") {
-                error_codes::NOT_FOUND
-            } else if message.contains("not a participant") {
-                error_codes::NOT_A_PARTICIPANT
-            } else {
-                error_codes::INTERNAL_ERROR
-            };
-            BridgeResponse::err(request.id, BridgeError::new(code, message))
-        }
+        Err(err) => message_read_error(request.id, err),
     }
+}
+
+fn dispatch_unread_count(
+    service: &ConnectionService,
+    session: &BridgeSession,
+    request: &BridgeRequest,
+) -> BridgeResponse {
+    let params: UnreadCountParams = match decode_params(&request.params) {
+        Ok(params) => params,
+        Err(err) => return BridgeResponse::err(request.id, err),
+    };
+    match service.list_messages(session.session_id, params.connection_id, 0) {
+        Ok(messages) => {
+            let unread = messages
+                .iter()
+                .filter(|m| m.to_session == session.session_id && m.delivered_at.is_none())
+                .count();
+            let count = u32::try_from(unread).unwrap_or(u32::MAX);
+            BridgeResponse::ok(request.id, &UnreadCountResult { count })
+        }
+        Err(err) => message_read_error(request.id, err),
+    }
+}
+
+fn message_read_error(id: i64, err: anyhow::Error) -> BridgeResponse {
+    let message = err.to_string();
+    let code = if message.contains("no such connection") {
+        error_codes::NOT_FOUND
+    } else if message.contains("not a participant") {
+        error_codes::NOT_A_PARTICIPANT
+    } else {
+        error_codes::INTERNAL_ERROR
+    };
+    BridgeResponse::err(id, BridgeError::new(code, message))
 }
 
 fn dispatch_close_connection(
@@ -534,7 +553,7 @@ fn decode_params<T: DeserializeOwned>(params: &Value) -> Result<T, BridgeError> 
 }
 
 /// Drive a single bridge connection: enforce handshake, then loop dispatching
-/// requests until EOF, IO error, or a write failure. The dispatch is
+/// requests until EOF, revocation, or IO failure. The dispatch is
 /// synchronous: a slow [`ConnectionService::wait_for_decision`] blocks this
 /// connection only; other connections served by their own threads are
 /// unaffected.
@@ -547,7 +566,7 @@ pub fn serve_connection<R: BufRead, W: Write>(
     mut reader: R,
     mut writer: W,
 ) -> Result<()> {
-    let mut session: Option<BridgeSession> = None;
+    let mut session = None;
     let mut line_buf = String::new();
 
     loop {
@@ -601,13 +620,20 @@ pub fn serve_connection<R: BufRead, W: Write>(
 
         let response = match &session {
             None => {
-                let outcome = handle_handshake(&service, &request);
-                if let Some(new_session) = outcome.session {
-                    session = Some(new_session);
-                }
-                outcome.response
+                let (response, authenticated) = authenticate_stream(&service, &request);
+                session = authenticated;
+                response
             }
-            Some(active) => dispatch_request(&service, clock.as_ref(), active, &request),
+            Some((active, secret)) => {
+                // A helper can outlive its session or a rotation of its secret.
+                if service.authenticate(active.session_id, secret).is_err() {
+                    let error =
+                        BridgeError::new(error_codes::AUTH_FAILED, "bridge session expired");
+                    let response = BridgeResponse::err(request.id, error);
+                    return write_message(&mut writer, &BridgeMessage::Response(response));
+                }
+                dispatch_request(&service, clock.as_ref(), active, &request)
+            }
         };
 
         write_message(&mut writer, &BridgeMessage::Response(response))?;
@@ -938,6 +964,61 @@ mod tests {
         let result: ListPeersResult = serde_json::from_value(resp.result.unwrap()).unwrap();
         assert_eq!(result.peers.len(), 1);
         assert_eq!(result.peers[0].session_id, session_id(0x02));
+    }
+
+    #[test]
+    fn serve_connection_rejects_a_rotated_secret_after_handshake() {
+        struct RotateOnFlush<'a> {
+            service: &'a ConnectionService,
+            output: Vec<u8>,
+        }
+
+        impl Write for RotateOnFlush<'_> {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.output.write(buf)
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.service.register_session(RegisteredSession {
+                    session_id: session_id(1),
+                    secret: "replacement".into(),
+                    address: address(1, "A"),
+                });
+                Ok(())
+            }
+        }
+
+        let svc = service_with(&[(session_id(1), "original", address(1, "A"))]);
+        let input = [
+            make_handshake(1, session_id(1), "original"),
+            make_list_peers(2, None),
+            make_list_peers(3, None),
+        ]
+        .map(|req| encode_line(&BridgeMessage::Request(req)).unwrap())
+        .join("\n");
+        let mut writer = RotateOnFlush {
+            service: &svc,
+            output: Vec::new(),
+        };
+        serve_connection(
+            svc.clone(),
+            Arc::new(FixedClock::new("t0")),
+            Cursor::new(input),
+            &mut writer,
+        )
+        .unwrap();
+        let output = String::from_utf8(writer.output).unwrap();
+        let replies: Vec<BridgeResponse> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 2);
+        assert!(replies[0].is_ok());
+        assert_eq!(replies[1].id, 2);
+        assert_eq!(
+            replies[1].error.as_ref().unwrap().code,
+            error_codes::AUTH_FAILED
+        );
     }
 
     #[test]

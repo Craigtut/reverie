@@ -11,11 +11,12 @@
 //! deliberately no bulk `save_snapshot`; rewriting the entire graph on every
 //! mutation was the previous design's central flaw.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
+use crate::activity::ActivityState;
 use crate::domain::{
-    Focus, FocusId, NativeSessionRef, Project, ProjectId, Session, SessionId, Workspace,
-    WorkspaceSnapshot,
+    Focus, FocusId, NativeSessionRef, Project, ProjectId, Session, SessionId, SessionStateTimeline,
+    Workspace, WorkspaceSnapshot,
 };
 
 /// Errors surfaced by a [`WorkspaceRepository`]. Backend-specific failures
@@ -37,6 +38,12 @@ pub type RepoResult<T> = Result<T, PersistenceError>;
 /// Incremental, by-id persistence of the workspace graph. Implementations must
 /// be `Send + Sync` so the service can be shared as Tauri managed state.
 pub trait WorkspaceRepository: Send + Sync {
+    /// Serialize a domain mutation across all services sharing this repository.
+    /// Take once, before reading the state to edit. Storage calls only acquire
+    /// their own connection/state lock and never re-enter this writer. Release
+    /// before filesystem scans, callbacks or returning a UI snapshot.
+    fn begin_write(&self) -> RepoResult<MutexGuard<'_, ()>>;
+
     /// Load the full workspace graph. Errors if the store has never been
     /// seeded with a workspace row.
     fn load_snapshot(&self) -> RepoResult<WorkspaceSnapshot>;
@@ -67,7 +74,20 @@ pub trait WorkspaceRepository: Send + Sync {
         &self,
         session_id: SessionId,
         native_session_ref: NativeSessionRef,
-    ) -> RepoResult<bool>;
+    ) -> RepoResult<bool> {
+        Ok(self
+            .claim_native_session_with_activity(session_id, native_session_ref, None)?
+            .is_some())
+    }
+
+    /// The first event and the identity it establishes must commit as one row.
+    /// Returns the committed timeline, or None on an identity collision.
+    fn claim_native_session_with_activity(
+        &self,
+        session_id: SessionId,
+        native_session_ref: NativeSessionRef,
+        activity: Option<&ActivityState>,
+    ) -> RepoResult<Option<SessionStateTimeline>>;
 
     /// Set a project's own archived bit. Its focuses and sessions are not
     /// touched: they are hidden (or revealed) by walking ancestry, so restoring
@@ -89,6 +109,23 @@ pub trait WorkspaceRepository: Send + Sync {
     fn delete_focus_cascade(&self, id: FocusId) -> RepoResult<()>;
 }
 
+/// Apply a claim after the repository has verified exclusive ownership.
+pub fn apply_native_claim(
+    session: &mut Session,
+    reference: NativeSessionRef,
+    activity: Option<&ActivityState>,
+) {
+    if let Some(state) = activity {
+        session.note_activity_transition(state);
+        session.latest_activity = Some(state.clone());
+    }
+    session.native_session_ref = Some(reference);
+    session.launch_mode = crate::domain::LaunchMode::Resume;
+    if session.status != crate::domain::SessionStatus::Running {
+        session.status = crate::domain::SessionStatus::Restorable;
+    }
+}
+
 #[derive(Default)]
 struct InMemoryState {
     workspace: Option<Workspace>,
@@ -102,6 +139,7 @@ struct InMemoryState {
 /// Read ordering mirrors the SQLite backend so service tests see the same shape.
 #[derive(Default)]
 pub struct InMemoryWorkspaceRepository {
+    writer: Mutex<()>,
     state: Mutex<InMemoryState>,
 }
 
@@ -118,6 +156,12 @@ impl InMemoryWorkspaceRepository {
 }
 
 impl WorkspaceRepository for InMemoryWorkspaceRepository {
+    fn begin_write(&self) -> RepoResult<MutexGuard<'_, ()>> {
+        self.writer
+            .lock()
+            .map_err(|_| PersistenceError::Backend("workspace writer poisoned".into()))
+    }
+
     fn load_snapshot(&self) -> RepoResult<WorkspaceSnapshot> {
         let state = self.lock()?;
         let workspace = state
@@ -229,11 +273,12 @@ impl WorkspaceRepository for InMemoryWorkspaceRepository {
             .cloned())
     }
 
-    fn claim_native_session(
+    fn claim_native_session_with_activity(
         &self,
         session_id: SessionId,
         native_session_ref: NativeSessionRef,
-    ) -> RepoResult<bool> {
+        activity: Option<&ActivityState>,
+    ) -> RepoResult<Option<SessionStateTimeline>> {
         let mut state = self.lock()?;
         let native_session_id = native_session_ref.session_id.as_deref();
         if let Some(native_session_id) = native_session_id {
@@ -245,7 +290,7 @@ impl WorkspaceRepository for InMemoryWorkspaceRepository {
                         .and_then(|reference| reference.session_id.as_deref())
                         == Some(native_session_id)
             }) {
-                return Ok(false);
+                return Ok(None);
             }
         }
         let Some(session) = state
@@ -258,12 +303,8 @@ impl WorkspaceRepository for InMemoryWorkspaceRepository {
                 id: session_id.to_string(),
             });
         };
-        session.native_session_ref = Some(native_session_ref);
-        session.launch_mode = crate::domain::LaunchMode::Resume;
-        if session.status != crate::domain::SessionStatus::Running {
-            session.status = crate::domain::SessionStatus::Restorable;
-        }
-        Ok(true)
+        apply_native_claim(session, native_session_ref, activity);
+        Ok(Some(session.state_timeline.clone()))
     }
 
     fn set_project_archived(&self, id: ProjectId, archived: bool) -> RepoResult<()> {

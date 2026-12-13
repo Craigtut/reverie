@@ -1,0 +1,200 @@
+use std::path::PathBuf;
+
+use super::*;
+use crate::{NativeSessionRef, SqliteWorkspaceRepository, WorkspaceRepository};
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("reverie-upgrade-{}", Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self) -> PathBuf {
+        self.0.join("workspace-shell.v1.sqlite3")
+    }
+
+    fn backups(&self) -> Vec<PathBuf> {
+        fs::read_dir(&self.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("workspace-before-")
+            })
+            .collect()
+    }
+
+    fn at_version(&self, version: usize) -> Connection {
+        let db = Connection::open(self.path()).unwrap();
+        for sql in &MIGRATIONS[..version] {
+            db.execute_batch(sql).unwrap();
+        }
+        db.pragma_update(None, "user_version", version as i64)
+            .unwrap();
+        db
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn upgrade_captures_wal_and_reopens_without_copying_again() {
+    let fixture = Fixture::new();
+    let legacy = fixture.at_version(29);
+    let session = Uuid::new_v4();
+    let focus = Uuid::new_v4();
+    let reference = NativeSessionRef::cortex("fixture-native-id", None);
+    let encoded = serde_json::to_string(&reference).unwrap();
+    let timeline = r#"{"createdAt":"2026-10-10T11:00:00Z","exitedAt":"2026-10-10T11:30:00Z"}"#;
+    legacy
+        .execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+        .unwrap();
+    legacy
+        .execute(
+            "INSERT INTO workspace (id, name, general_label) VALUES (?1, 'Fixture', 'General')",
+            [Uuid::new_v4().to_string()],
+        )
+        .unwrap();
+    legacy
+        .execute(
+            "INSERT INTO focuses (id, title, sort_order, archived) VALUES (?1, 'Topic', 1, 0)",
+            [focus.to_string()],
+        )
+        .unwrap();
+    legacy.execute("INSERT INTO sessions
+        (id, focus_id, title, agent_kind, cwd, launch_mode, status, archived, native_session_ref_json, state_timeline_json, custom_title)
+        VALUES (?1, ?2, 'Session', 'cortex_code', '/tmp', 'new', 'restorable', 1, ?3, ?4, 'Pinned')",
+        rusqlite::params![session.to_string(), focus.to_string(), encoded, timeline]).unwrap();
+
+    // Keep the old connection open so the last committed records only exist in WAL.
+    assert!(
+        fs::metadata(fixture.path().with_extension("sqlite3-wal"))
+            .unwrap()
+            .len()
+            > 32
+    );
+    for _ in 0..2 {
+        let repo = SqliteWorkspaceRepository::open(fixture.path()).unwrap();
+        let snapshot = repo.load_snapshot().unwrap();
+        assert_eq!(version(&repo.conn().unwrap()).unwrap(), MIGRATIONS.len());
+        let [saved] = snapshot.sessions.as_slice() else {
+            panic!("expected one session")
+        };
+        assert_eq!(saved.id, session);
+        assert_eq!(saved.focus_id, focus);
+        assert_eq!(saved.custom_title.as_deref(), Some("Pinned"));
+        assert!(saved.archived);
+        assert_eq!(saved.native_session_ref.as_ref(), Some(&reference));
+        assert_eq!(
+            saved.state_timeline.exited_at.as_deref(),
+            Some("2026-10-10T11:30:00Z")
+        );
+    }
+    let backups = fixture.backups();
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    let backup =
+        Connection::open_with_flags(&backups[0], OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(version(&backup).unwrap(), 29);
+    let original: (String, String) = backup
+        .query_row(
+            "SELECT native_session_ref_json, state_timeline_json FROM sessions WHERE id=?1",
+            [session.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(original, (encoded, timeline.to_string()));
+}
+
+#[test]
+fn failed_upgrade_rolls_back_every_pending_step_and_stamp() {
+    let fixture = Fixture::new();
+    let legacy = fixture.at_version(28);
+    // v29 can complete, but v30 will fail after v29's destructive column changes.
+    legacy
+        .execute_batch("ALTER TABLE sessions ADD COLUMN set_aside_at TEXT")
+        .unwrap();
+    assert!(SqliteWorkspaceRepository::open(fixture.path()).is_err());
+    assert_eq!(version(&legacy).unwrap(), 28);
+    legacy
+        .prepare("SELECT dangerous_mode_override FROM sessions")
+        .unwrap();
+    assert!(
+        legacy
+            .prepare("SELECT launch_policy_override FROM sessions")
+            .is_err()
+    );
+    assert_eq!(fixture.backups().len(), 1);
+}
+
+#[test]
+fn future_schema_is_refused_before_changing_journal_mode() {
+    let fixture = Fixture::new();
+    let db = Connection::open(fixture.path()).unwrap();
+    db.pragma_update(None, "user_version", MIGRATIONS.len() as i64 + 1)
+        .unwrap();
+    drop(db);
+    assert!(SqliteWorkspaceRepository::open(fixture.path()).is_err());
+    assert!(fixture.backups().is_empty());
+    let db = Connection::open(fixture.path()).unwrap();
+    let journal: String = db
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(journal, "delete");
+    assert_eq!(version(&db).unwrap(), MIGRATIONS.len() + 1);
+}
+
+#[test]
+fn invalid_relationship_blocks_backup_publication_and_migration() {
+    let fixture = Fixture::new();
+    let legacy = fixture.at_version(29);
+    legacy
+        .execute_batch(
+            "PRAGMA foreign_keys = OFF;
+         INSERT INTO sessions (id, focus_id, title, agent_kind, cwd, launch_mode, status)
+         VALUES ('session', 'missing', 'Fixture', 'cortex_code', '/tmp', 'new', 'not_started');",
+        )
+        .unwrap();
+    assert!(SqliteWorkspaceRepository::open(fixture.path()).is_err());
+    assert_eq!(version(&legacy).unwrap(), 29);
+    assert!(legacy.prepare("SELECT set_aside_at FROM sessions").is_err());
+    assert!(fixture.backups().is_empty());
+}
+
+#[test]
+fn v30_upgrade_preserves_a_pending_stop_across_reopen() {
+    use crate::{PeerKey, PeerRecord, PeerStatus};
+
+    let fixture = Fixture::new();
+    drop(fixture.at_version(30));
+    let key = PeerKey {
+        grant: Uuid::new_v4(),
+        viewer: Uuid::new_v4(),
+        operation: Uuid::new_v4(),
+    };
+    let mut record = PeerRecord {
+        digest: vec![4; 32],
+        session: Uuid::new_v4(),
+        terminal: Uuid::new_v4(),
+        status: PeerStatus::Stopping,
+    };
+    {
+        let repo = SqliteWorkspaceRepository::open(fixture.path()).unwrap();
+        let _writer = repo.begin_write().unwrap();
+        repo.reserve_peer_operation(&key, &record, None).unwrap();
+    }
+    let repo = SqliteWorkspaceRepository::open(fixture.path()).unwrap();
+    assert_eq!(fixture.backups().len(), 1);
+    assert_eq!(repo.peer_record(&key).unwrap(), Some(record.clone()));
+    record.status = PeerStatus::Stopped;
+    repo.finish_peer_operation(&key, record.status).unwrap();
+    assert_eq!(repo.peer_record(&key).unwrap(), Some(record));
+}

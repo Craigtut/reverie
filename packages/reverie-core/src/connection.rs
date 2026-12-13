@@ -42,13 +42,28 @@ pub enum ConnectionStatus {
     Denied,
 }
 
+/// Human-readable context only. Live routing is bound to a paired device
+/// and registration, never restored from a stored name or transcript.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteAddress {
+    pub device_name: String,
+    pub remote_title: String,
+    pub local_title: String,
+}
+
 /// Who asked for this connection to exist.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ConnectionInitiator {
     /// An agent CLI called `request_connection` from inside one of the
     /// participant sessions.
-    Agent { session_id: SessionId },
+    Agent {
+        #[serde(rename = "sessionId", alias = "session_id")]
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote: Option<RemoteAddress>,
+    },
     /// The user opened the connection directly from Reverie's UI; their intent
     /// is the consent and no accept banner was shown.
     User,
@@ -190,6 +205,16 @@ pub enum ConnectionTransitionError {
 }
 
 impl Connection {
+    pub fn is_remote(&self) -> bool {
+        matches!(
+            self.initiator,
+            ConnectionInitiator::Agent {
+                remote: Some(_),
+                ..
+            }
+        )
+    }
+
     /// Build a fresh agent-initiated connection in `Requested` state.
     ///
     /// `initiator` is the session whose agent called `request_connection`;
@@ -215,6 +240,7 @@ impl Connection {
             participant_b,
             initiator: ConnectionInitiator::Agent {
                 session_id: initiator,
+                remote: None,
             },
             status: ConnectionStatus::Requested,
             reason_opened: reason,
@@ -440,7 +466,10 @@ mod tests {
         assert_eq!(conn.sequence, 1);
         assert_eq!(
             conn.initiator,
-            ConnectionInitiator::Agent { session_id: alice }
+            ConnectionInitiator::Agent {
+                session_id: alice,
+                remote: None
+            }
         );
         let pending = conn.pending_request.as_ref().expect("pending populated");
         assert_eq!(pending.request_id, request_id);

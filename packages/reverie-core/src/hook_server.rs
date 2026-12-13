@@ -44,7 +44,7 @@ use crate::domain::SessionId;
 /// Which CLI sourced a translated update. Used internally for URL-path routing
 /// and per-CLI token auth; the emitted [`ActivityUpdate`] carries the public
 /// [`ActivitySourceKind`] instead.
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HookSource {
     ClaudeCode,
     CodexCli,
@@ -129,6 +129,7 @@ impl HookServerHandle {
         // this is always an IP socket address.
         match self.server.server_addr() {
             tiny_http::ListenAddr::IP(addr) => addr,
+            #[cfg(unix)]
             tiny_http::ListenAddr::Unix(_) => unreachable!("hook server binds IP only"),
         }
     }
@@ -166,6 +167,7 @@ pub fn start_hook_server_with(
 
     let local = match server.server_addr() {
         tiny_http::ListenAddr::IP(addr) => addr,
+        #[cfg(unix)]
         tiny_http::ListenAddr::Unix(_) => {
             return Err(anyhow!("expected an IP socket for the hook server"));
         }
@@ -212,7 +214,7 @@ pub fn start_hook_server_with(
 /// Upper bound on hook request bodies. Claude/Codex hook envelopes are small
 /// JSON objects; anything larger on this localhost endpoint is malformed or
 /// hostile and is rejected rather than buffered.
-const MAX_HOOK_BODY_BYTES: usize = 64 * 1024;
+pub const MAX_HOOK_BODY_BYTES: usize = 64 * 1024;
 
 /// How long the hook server holds a `PermissionRequest` open waiting for the user
 /// to answer the native card before giving up and letting the CLI fall back to
@@ -225,7 +227,12 @@ const MAX_HOOK_BODY_BYTES: usize = 64 * 1024;
 /// decision or a no-decision 204 at this deadline, before either CLI abandons the
 /// hook on its own. That keeps the fallback a clean "no decision -> show the TUI
 /// prompt" rather than a hard hook timeout.
-const APPROVAL_DECISION_TIMEOUT: Duration = Duration::from_secs(570);
+pub const APPROVAL_DECISION_TIMEOUT: Duration = Duration::from_secs(570);
+
+/// Session hosts preserve the original wait budget across runtime changes.
+/// A missing header keeps the direct CLI behavior and a caller can only
+/// shorten the budget.
+pub const APPROVAL_BUDGET_HEADER: &str = "X-Reverie-Approval-Budget-Ms";
 
 fn run_request_loop(
     server: Arc<Server>,
@@ -299,7 +306,10 @@ fn run_request_loop(
         // A PermissionRequest produces an AwaitingPermission state carrying the id
         // the user's decision is keyed against; grab it before the update is moved
         // into the channel.
-        let pending_permission = translated.as_ref().and_then(permission_request_id);
+        let pending_permission = translated
+            .as_ref()
+            .and_then(permission_request_id)
+            .map(|id| approvals.register((reverie_session_id, id)));
         if let Some(update) = translated {
             let _ = tx.send(update);
         }
@@ -339,13 +349,19 @@ fn run_request_loop(
         // session) until the user decides or the wait times out. The reply carries
         // the decision in the shape the source CLI honors; a timeout replies with
         // no decision (204), so the CLI shows its own prompt. Deny-safe either way.
-        if let Some(perm_id) = pending_permission {
-            let approvals = Arc::clone(&approvals);
-            let key = (reverie_session_id, perm_id);
+        if let Some(waiter) = pending_permission {
+            let timeout = request
+                .headers()
+                .iter()
+                .find(|header| header.field.equiv(APPROVAL_BUDGET_HEADER))
+                .and_then(|header| header.value.as_str().parse::<u64>().ok())
+                .map(Duration::from_millis)
+                .unwrap_or(APPROVAL_DECISION_TIMEOUT)
+                .min(APPROVAL_DECISION_TIMEOUT);
             let spawned = thread::Builder::new()
                 .name("reverie-hook-approval-wait".to_owned())
                 .spawn(move || {
-                    let response = match approvals.wait(key, APPROVAL_DECISION_TIMEOUT) {
+                    let response = match waiter.wait(timeout) {
                         Some(decision) => permission_decision_response(source, decision),
                         None => simple_response(204, ""),
                     };
@@ -469,6 +485,7 @@ fn simple_response(status: u16, body: &'static str) -> Response<std::io::Cursor<
 }
 
 mod translation;
+pub use translation::requires_approval;
 use translation::translate;
 #[cfg(test)]
 use translation::{claude_notification_status, is_asking_tool};

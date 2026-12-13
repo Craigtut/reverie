@@ -1,0 +1,83 @@
+//! Resolve a Windows agent to an executable plus an optional Node entrypoint.
+//! User prompts and paths are ordinary argv data, never cmd.exe source.
+use std::ffi::OsStr;
+use std::path::{Component, Path, PathBuf};
+
+use anyhow::{Context, Result, bail, ensure};
+
+pub(crate) fn executable(path: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
+    let path = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        find_on_path(path).context("Windows executable not found on PATH")?
+    };
+    let extension = path
+        .extension()
+        .and_then(OsStr::to_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if matches!(extension.as_str(), "exe" | "com") {
+        return Ok((path, None));
+    }
+    ensure!(extension == "cmd", "unsupported Windows command wrapper");
+    let name = path
+        .file_stem()
+        .and_then(OsStr::to_str)
+        .context("invalid CLI name")?
+        .to_ascii_lowercase();
+    let package = match name.as_str() {
+        "cortex" | "cortex-code" => "@animus-labs/cortex-code",
+        "codex" => "@openai/codex",
+        "claude" => "@anthropic-ai/claude-code",
+        _ => bail!("expected a native Windows agent executable"),
+    };
+
+    // npm places global shims beside node_modules and local shims in .bin.
+    // Resolve only the known package's declared entrypoint. Never parse,
+    // evaluate, or forward the contents of a batch wrapper.
+    let dir = path.parent().context("missing npm directory")?;
+    let modules = if dir.file_name() == Some(OsStr::new(".bin")) {
+        dir.parent().context("missing node_modules")?.to_owned()
+    } else {
+        dir.join("node_modules")
+    };
+    let package_dir = modules.join(package);
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(package_dir.join("package.json")).context("missing npm agent manifest")?,
+    )?;
+    ensure!(manifest["name"] == package, "unexpected npm agent package");
+    let bin = &manifest["bin"];
+    let relative = Path::new(
+        bin.as_str()
+            .or_else(|| bin[&name].as_str())
+            .context("missing npm agent entrypoint")?,
+    );
+    ensure!(
+        relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_) | Component::CurDir)),
+        "npm entrypoint must be package-relative"
+    );
+    let entry = package_dir.join(relative);
+    ensure!(entry.is_file(), "npm agent entrypoint is missing");
+    match entry.extension().and_then(OsStr::to_str) {
+        Some("exe") => Ok((entry, None)),
+        Some("js" | "mjs" | "cjs") => {
+            let adjacent = dir.join("node.exe");
+            let node = if adjacent.is_file() {
+                adjacent
+            } else {
+                find_on_path(Path::new("node.exe")).context("node.exe not found on PATH")?
+            };
+            Ok((node, Some(entry)))
+        }
+        _ => bail!("unsupported npm agent entrypoint"),
+    }
+}
+
+fn find_on_path(program: &Path) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(program))
+        .find(|candidate| candidate.is_file())
+}

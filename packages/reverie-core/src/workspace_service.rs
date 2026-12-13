@@ -113,6 +113,12 @@ impl WorkspaceService {
     /// Seed the workspace row on first run, then reconcile any sessions left in
     /// a transient state by an unclean shutdown. Idempotent.
     pub fn ensure_seeded(&self) -> Result<()> {
+        self.seed_with_surviving_sessions(&BTreeSet::new())
+    }
+
+    /// A window or desktop restart does not imply an exit. The owner must
+    /// reconcile these candidates before publishing the workspace.
+    pub fn seed_with_surviving_sessions(&self, protected: &BTreeSet<SessionId>) -> Result<()> {
         let seed = Workspace {
             id: seed_workspace_id(),
             name: "Local workspace".to_owned(),
@@ -139,9 +145,12 @@ impl WorkspaceService {
             voice_input_device: None,
             fullscreen_agent_kinds: Vec::new(),
         };
-        self.repo.ensure_seeded(&seed)?;
-        self.ensure_general_focus(&seed.general_label)?;
-        self.normalize_sessions()?;
+        {
+            let _writer = self.repo.begin_write()?;
+            self.repo.ensure_seeded(&seed)?;
+            self.ensure_general_focus(&seed.general_label)?;
+            self.normalize_sessions(protected)?;
+        }
         // Reconnect any project whose folder moved or was renamed while Reverie
         // was closed, before the first snapshot reaches the UI. Best-effort: a
         // failure here must not block boot.
@@ -169,9 +178,32 @@ impl WorkspaceService {
     }
 
     pub fn snapshot(&self) -> Result<WorkspaceSnapshot> {
-        let mut snapshot = self.repo.load_snapshot()?;
+        // Never publish a half-reordered graph or partially moved folder.
+        let mut snapshot = {
+            let _writer = self.repo.begin_write()?;
+            self.repo.load_snapshot()?
+        };
         annotate_folder_missing(&mut snapshot.projects);
         Ok(snapshot)
+    }
+
+    /// All mutation closures operate only on local data and repository rows.
+    /// Release the shared writer before snapshot() probes project folders.
+    fn mutate(&self, change: impl FnOnce() -> Result<()>) -> Result<WorkspaceSnapshot> {
+        {
+            let _writer = self.repo.begin_write()?;
+            change()?;
+        }
+        self.snapshot()
+    }
+
+    fn update_workspace(&self, change: impl FnOnce(&mut Workspace)) -> Result<WorkspaceSnapshot> {
+        self.mutate(|| {
+            let mut workspace = self.repo.load_snapshot()?.workspace;
+            change(&mut workspace);
+            self.repo.save_workspace(&workspace)?;
+            Ok(())
+        })
     }
 
     pub fn create_project(&self, name: String, path: PathBuf) -> Result<WorkspaceSnapshot> {
@@ -191,42 +223,38 @@ impl WorkspaceService {
                 active.path.display()
             );
         }
-        let next_sort_order = snapshot
+        // Resolve aliases and mint the bookmark outside the writer. Reject
+        // stale folder evidence instead of restoring a removed project.
+        let archived = snapshot
             .projects
             .iter()
-            .filter(|project| !project.archived)
-            .map(|project| project.sort_order)
-            .max()
-            .map_or(0, |current| current + 10);
-        // Re-adding the folder of an archived project reconnects it rather than
-        // spawning a duplicate: flip its own bit back (its topics and sessions
-        // return by ancestry, untouched) and float it to the top of the rail. We
-        // keep the existing record's name (preserving any rename the user made)
-        // and only refresh its position.
-        if let Some(existing) = snapshot
-            .projects
-            .iter()
-            .find(|project| project.archived && paths_equivalent(&project.path, &path))
-        {
-            let mut project = existing.clone();
+            .find(|project| project.archived && paths_equivalent(&project.path, &path));
+        let bookmark = self.bookmark.create(archived.map_or(&path, |p| &p.path));
+        self.mutate(|| {
+            let current = self.repo.load_snapshot()?;
+            ensure_project_paths_unchanged(&snapshot.projects, &current.projects)?;
+            let next_sort_order = current
+                .projects
+                .iter()
+                .filter(|project| !project.archived)
+                .map(|project| project.sort_order)
+                .max()
+                .map_or(0, |current| current + 10);
+            let mut project = if let Some(previous) = archived {
+                current
+                    .projects
+                    .into_iter()
+                    .find(|p| p.id == previous.id)
+                    .context("archived project no longer exists")?
+            } else {
+                Project::new(name, path)
+            };
             project.archived = false;
             project.sort_order = next_sort_order;
-            // Refresh the folder-identity bookmark to the folder we just
-            // reconnected through; keep the old one if minting isn't available.
-            if let Some(bookmark) = self.bookmark.create(&project.path) {
-                project.bookmark = Some(bookmark);
-            }
+            project.bookmark = bookmark.or(project.bookmark);
             self.repo.upsert_project(&project)?;
-            return self.snapshot();
-        }
-        // Mint a folder-identity bookmark now, while the folder is known-good, so
-        // a later rename or move can be auto-reconnected.
-        let bookmark = self.bookmark.create(&path);
-        let mut project = Project::new(name, path);
-        project.sort_order = next_sort_order;
-        project.bookmark = bookmark;
-        self.repo.upsert_project(&project)?;
-        self.snapshot()
+            Ok(())
+        })
     }
 
     /// Repoint a project at a new folder location and return the refreshed
@@ -237,19 +265,19 @@ impl WorkspaceService {
         project_id: ProjectId,
         new_path: PathBuf,
     ) -> Result<WorkspaceSnapshot> {
-        self.relocate_inner(project_id, new_path, true)?;
+        self.relocate_inner(project_id, new_path, None)?;
         self.snapshot()
     }
 
     /// Move a project's stored folder path to `new_path`, repointing the cwds of
-    /// its sessions and (when `mint_bookmark`) refreshing the folder-identity
-    /// bookmark. Returns no snapshot so it can run inside [`Self::snapshot`]-free
+    /// its sessions and refreshing the folder-identity bookmark. Returns no
+    /// snapshot so it can run inside [`Self::snapshot`]-free
     /// paths (boot and the poll-loop reconcile) without recursion.
     fn relocate_inner(
         &self,
         project_id: ProjectId,
         new_path: PathBuf,
-        mint_bookmark: bool,
+        expected: Option<&Project>,
     ) -> Result<()> {
         if new_path.as_os_str().is_empty() {
             bail!("new project path is required");
@@ -277,7 +305,24 @@ impl WorkspaceService {
         if paths_equivalent(&old_path, &new_path) {
             return Ok(());
         }
-        let mut updated = project.clone();
+        let bookmark = self.bookmark.create(&new_path);
+        let _writer = self.repo.begin_write()?;
+        let current = self.repo.load_snapshot()?;
+        ensure_project_paths_unchanged(&snapshot.projects, &current.projects)?;
+        let snapshot = current;
+        let mut updated = snapshot
+            .projects
+            .iter()
+            .find(|p| p.id == project_id)
+            .context("project no longer exists")?
+            .clone();
+        if expected.is_some_and(|previous| {
+            previous.path != updated.path
+                || previous.bookmark != updated.bookmark
+                || updated.archived
+        }) {
+            bail!("project changed during bookmark resolution");
+        }
         updated.path = new_path.clone();
         // Follow the folder's name too, but only while the project still carries
         // the folder-derived name. A project is first named after its folder's
@@ -290,11 +335,7 @@ impl WorkspaceService {
                 updated.name = new_basename.to_owned();
             }
         }
-        if mint_bookmark {
-            if let Some(bookmark) = self.bookmark.create(&new_path) {
-                updated.bookmark = Some(bookmark);
-            }
-        }
+        updated.bookmark = bookmark.or(updated.bookmark);
         self.repo.upsert_project(&updated)?;
 
         // Repoint the cwds of this project's sessions that lived under the old
@@ -338,7 +379,17 @@ impl WorkspaceService {
                 // a future move is recoverable.
                 if project.bookmark.is_none() {
                     if let Some(bookmark) = self.bookmark.create(&project.path) {
-                        let mut updated = project.clone();
+                        let _writer = self.repo.begin_write()?;
+                        let Some(mut updated) =
+                            self.repo.load_snapshot()?.projects.into_iter().find(|p| {
+                                p.id == project.id
+                                    && p.path == project.path
+                                    && !p.archived
+                                    && p.bookmark.is_none()
+                            })
+                        else {
+                            continue;
+                        };
                         updated.bookmark = Some(bookmark);
                         if let Err(error) = self.repo.upsert_project(&updated) {
                             eprintln!(
@@ -360,7 +411,7 @@ impl WorkspaceService {
             if !resolved.is_dir() || paths_equivalent(&resolved, &project.path) {
                 continue;
             }
-            match self.relocate_inner(project.id, resolved.clone(), true) {
+            match self.relocate_inner(project.id, resolved.clone(), Some(project)) {
                 Ok(()) => {
                     relocated = true;
                     eprintln!(
@@ -385,36 +436,38 @@ impl WorkspaceService {
         description: Option<String>,
         default_launch_policy: Option<LaunchPolicy>,
     ) -> Result<WorkspaceSnapshot> {
-        let title = required_text(title, "focus title")?;
-        let snapshot = self.repo.load_snapshot()?;
-        if let Some(project_id) = project_id {
-            let project_ok = snapshot
-                .projects
-                .iter()
-                .any(|project| project.id == project_id && !project.archived);
-            if !project_ok {
-                bail!("cannot create focus for unknown or archived project {project_id}");
+        self.mutate(|| {
+            let title = required_text(title, "focus title")?;
+            let snapshot = self.repo.load_snapshot()?;
+            if let Some(project_id) = project_id {
+                let project_ok = snapshot
+                    .projects
+                    .iter()
+                    .any(|project| project.id == project_id && !project.archived);
+                if !project_ok {
+                    bail!("cannot create focus for unknown or archived project {project_id}");
+                }
             }
-        }
-        let sort_order = snapshot
-            .focuses
-            .iter()
-            .filter(|focus| focus.project_id == project_id && !focus.archived)
-            .map(|focus| focus.sort_order)
-            .max()
-            .map_or(0, |current| current + 10);
+            let sort_order = snapshot
+                .focuses
+                .iter()
+                .filter(|focus| focus.project_id == project_id && !focus.archived)
+                .map(|focus| focus.sort_order)
+                .max()
+                .map_or(0, |current| current + 10);
 
-        let focus = Focus {
-            id: FocusId::new_v4(),
-            project_id,
-            title,
-            description: description.and_then(optional_text),
-            sort_order,
-            archived: false,
-            default_launch_policy,
-        };
-        self.repo.upsert_focus(&focus)?;
-        self.snapshot()
+            let focus = Focus {
+                id: FocusId::new_v4(),
+                project_id,
+                title,
+                description: description.and_then(optional_text),
+                sort_order,
+                archived: false,
+                default_launch_policy,
+            };
+            self.repo.upsert_focus(&focus)?;
+            Ok(())
+        })
     }
 
     pub fn create_session(
@@ -425,19 +478,41 @@ impl WorkspaceService {
         cwd: PathBuf,
         launch_policy_override: Option<LaunchPolicy>,
     ) -> Result<WorkspaceSnapshot> {
-        let title = required_text(title, "session title")?;
-        if cwd.as_os_str().is_empty() {
-            bail!("session cwd is required");
-        }
-        let snapshot = self.repo.load_snapshot()?;
-        let focus_ok = snapshot
-            .focuses
-            .iter()
-            .any(|focus| focus.id == focus_id && !focus.archived);
-        if !focus_ok {
-            bail!("cannot create session for unknown or archived focus {focus_id}");
-        }
+        self.mutate(|| {
+            let title = required_text(title, "session title")?;
+            if cwd.as_os_str().is_empty() {
+                bail!("session cwd is required");
+            }
+            let snapshot = self.repo.load_snapshot()?;
+            let focus_ok = snapshot
+                .focuses
+                .iter()
+                .any(|focus| focus.id == focus_id && !focus.archived);
+            if !focus_ok {
+                bail!("cannot create session for unknown or archived focus {focus_id}");
+            }
 
+            let session = Self::new_session(
+                &snapshot,
+                focus_id,
+                title,
+                agent_kind,
+                cwd,
+                launch_policy_override,
+            );
+            self.repo.upsert_session(&session)?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn new_session(
+        snapshot: &WorkspaceSnapshot,
+        focus_id: FocusId,
+        title: String,
+        agent_kind: AgentKind,
+        cwd: PathBuf,
+        launch_policy_override: Option<LaunchPolicy>,
+    ) -> Session {
         let sort_order = snapshot
             .sessions
             .iter()
@@ -448,8 +523,7 @@ impl WorkspaceService {
         let mut session = Session::new(focus_id, title, agent_kind, cwd);
         session.launch_policy_override = launch_policy_override;
         session.sort_order = sort_order;
-        self.repo.upsert_session(&session)?;
-        self.snapshot()
+        session
     }
 
     /// Archive or restore a session by flipping its single `archived` bit.
@@ -529,19 +603,17 @@ impl WorkspaceService {
         &self,
         default_launch_policy: LaunchPolicy,
     ) -> Result<WorkspaceSnapshot> {
-        let mut workspace = self.repo.load_snapshot()?.workspace;
-        workspace.default_launch_policy = default_launch_policy;
-        self.repo.save_workspace(&workspace)?;
-        self.snapshot()
+        self.update_workspace(|workspace| {
+            workspace.default_launch_policy = default_launch_policy;
+        })
     }
 
     /// Persist the workspace appearance (light/dark). The renderer seeds its
     /// live theme from this value on load, so it survives restarts.
     pub fn set_workspace_theme(&self, theme: ThemeMode) -> Result<WorkspaceSnapshot> {
-        let mut workspace = self.repo.load_snapshot()?.workspace;
-        workspace.theme = theme;
-        self.repo.save_workspace(&workspace)?;
-        self.snapshot()
+        self.update_workspace(|workspace| {
+            workspace.theme = theme;
+        })
     }
 
     /// Persist the "keep my Mac awake while tasks run" toggles. `enabled` is the
@@ -553,21 +625,19 @@ impl WorkspaceService {
         enabled: bool,
         keep_display: bool,
     ) -> Result<WorkspaceSnapshot> {
-        let mut workspace = self.repo.load_snapshot()?.workspace;
-        workspace.keep_awake_enabled = enabled;
-        workspace.keep_display_awake = keep_display;
-        self.repo.save_workspace(&workspace)?;
-        self.snapshot()
+        self.update_workspace(|workspace| {
+            workspace.keep_awake_enabled = enabled;
+            workspace.keep_display_awake = keep_display;
+        })
     }
 
     /// Persist the opt-in CRT terminal effect toggle. The frontend renderer reads
     /// it back on load and applies (or removes) the convex-glass post-process over
     /// the terminal; the domain only stores the intent.
     pub fn set_crt_enabled(&self, enabled: bool) -> Result<WorkspaceSnapshot> {
-        let mut workspace = self.repo.load_snapshot()?.workspace;
-        workspace.crt_enabled = enabled;
-        self.repo.save_workspace(&workspace)?;
-        self.snapshot()
+        self.update_workspace(|workspace| {
+            workspace.crt_enabled = enabled;
+        })
     }
 
     /// Persist whether an agent CLI launches in its fullscreen (alternate-screen)
@@ -579,24 +649,22 @@ impl WorkspaceService {
         kind: AgentKind,
         enabled: bool,
     ) -> Result<WorkspaceSnapshot> {
-        let mut workspace = self.repo.load_snapshot()?.workspace;
-        let fullscreen = &mut workspace.fullscreen_agent_kinds;
-        if !enabled {
-            fullscreen.retain(|existing| *existing != kind);
-        } else if !fullscreen.contains(&kind) {
-            fullscreen.push(kind);
-        }
-        self.repo.save_workspace(&workspace)?;
-        self.snapshot()
+        self.update_workspace(|workspace| {
+            let fullscreen = &mut workspace.fullscreen_agent_kinds;
+            if !enabled {
+                fullscreen.retain(|existing| *existing != kind);
+            } else if !fullscreen.contains(&kind) {
+                fullscreen.push(kind);
+            }
+        })
     }
 
     /// Persist the chosen microphone input device for voice capture (`None` =
     /// system default). The desktop app also pushes it to the live speech engine.
     pub fn set_voice_input_device(&self, device: Option<String>) -> Result<WorkspaceSnapshot> {
-        let mut workspace = self.repo.load_snapshot()?.workspace;
-        workspace.voice_input_device = device.filter(|name| !name.trim().is_empty());
-        self.repo.save_workspace(&workspace)?;
-        self.snapshot()
+        self.update_workspace(|workspace| {
+            workspace.voice_input_device = device.filter(|name| !name.trim().is_empty());
+        })
     }
 
     /// Persist the dispatch settings: the global-shortcut accelerator, whether
@@ -611,34 +679,31 @@ impl WorkspaceService {
         window_x: Option<i32>,
         window_y: Option<i32>,
     ) -> Result<WorkspaceSnapshot> {
-        let mut workspace = self.repo.load_snapshot()?.workspace;
-        workspace.dispatch_shortcut = shortcut;
-        workspace.dispatch_default_voice = default_voice;
-        workspace.dispatch_window_x = window_x;
-        workspace.dispatch_window_y = window_y;
-        self.repo.save_workspace(&workspace)?;
-        self.snapshot()
+        self.update_workspace(|workspace| {
+            workspace.dispatch_shortcut = shortcut;
+            workspace.dispatch_default_voice = default_voice;
+            workspace.dispatch_window_x = window_x;
+            workspace.dispatch_window_y = window_y;
+        })
     }
 
     /// Persist the default agent kind seeded into the new-session composer. This
     /// only affects the starting value of future new-session forms; it does not
     /// touch any existing session.
     pub fn set_workspace_default_agent_kind(&self, kind: AgentKind) -> Result<WorkspaceSnapshot> {
-        let mut workspace = self.repo.load_snapshot()?.workspace;
-        workspace.default_agent_kind = kind;
-        self.repo.save_workspace(&workspace)?;
-        self.snapshot()
+        self.update_workspace(|workspace| {
+            workspace.default_agent_kind = kind;
+        })
     }
 
     /// Persist the terminal font size (CSS px), clamped to the renderer's
     /// supported range so an out-of-range value can never store a degenerate
     /// cell. The renderer reads it back on load and re-derives the terminal cell.
     pub fn set_terminal_font_size(&self, font_size: u16) -> Result<WorkspaceSnapshot> {
-        let mut workspace = self.repo.load_snapshot()?.workspace;
-        workspace.terminal_font_size =
-            font_size.clamp(MIN_TERMINAL_FONT_SIZE, MAX_TERMINAL_FONT_SIZE);
-        self.repo.save_workspace(&workspace)?;
-        self.snapshot()
+        self.update_workspace(|workspace| {
+            workspace.terminal_font_size =
+                font_size.clamp(MIN_TERMINAL_FONT_SIZE, MAX_TERMINAL_FONT_SIZE);
+        })
     }
 
     /// Persist the left navigation panel's width (CSS px), clamped to a sane
@@ -646,10 +711,9 @@ impl WorkspaceService {
     /// crushes the rail or swallows the window. The shell reads it back on load
     /// and seeds the layout grid's first column from it.
     pub fn set_sidebar_width(&self, width: u16) -> Result<WorkspaceSnapshot> {
-        let mut workspace = self.repo.load_snapshot()?.workspace;
-        workspace.sidebar_width = width.clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH);
-        self.repo.save_workspace(&workspace)?;
-        self.snapshot()
+        self.update_workspace(|workspace| {
+            workspace.sidebar_width = width.clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH);
+        })
     }
 
     /// Persist the opaque, frontend-owned UI view state (last selected
@@ -657,10 +721,9 @@ impl WorkspaceService {
     /// back on load so the workspace reopens where the user left it. The domain
     /// stores it verbatim and never interprets it; `None` clears it.
     pub fn set_workspace_nav_state(&self, nav_state: Option<String>) -> Result<WorkspaceSnapshot> {
-        let mut workspace = self.repo.load_snapshot()?.workspace;
-        workspace.nav_state = nav_state;
-        self.repo.save_workspace(&workspace)?;
-        self.snapshot()
+        self.update_workspace(|workspace| {
+            workspace.nav_state = nav_state;
+        })
     }
 
     /// Switch a single agent CLI on or off for the workspace. Enabling removes
@@ -673,15 +736,14 @@ impl WorkspaceService {
         kind: AgentKind,
         enabled: bool,
     ) -> Result<WorkspaceSnapshot> {
-        let mut workspace = self.repo.load_snapshot()?.workspace;
-        let disabled = &mut workspace.disabled_agent_kinds;
-        if enabled {
-            disabled.retain(|existing| *existing != kind);
-        } else if !disabled.contains(&kind) {
-            disabled.push(kind);
-        }
-        self.repo.save_workspace(&workspace)?;
-        self.snapshot()
+        self.update_workspace(|workspace| {
+            let disabled = &mut workspace.disabled_agent_kinds;
+            if enabled {
+                disabled.retain(|existing| *existing != kind);
+            } else if !disabled.contains(&kind) {
+                disabled.push(kind);
+            }
+        })
     }
 
     /// The set of agent kinds the user has switched off. Read by the command
@@ -697,76 +759,92 @@ impl WorkspaceService {
     }
 
     pub fn remove_session(&self, session_id: SessionId) -> Result<WorkspaceSnapshot> {
-        self.repo.delete_session(session_id)?;
-        self.snapshot()
+        self.mutate(|| {
+            self.repo.delete_session(session_id)?;
+            Ok(())
+        })
     }
 
     /// Archive a topic: set its own `archived` bit. Its sessions stay untouched
     /// and are hidden by ancestry, so restoring the topic brings them back.
     pub fn archive_focus(&self, focus_id: FocusId) -> Result<WorkspaceSnapshot> {
-        self.repo.set_focus_archived(focus_id, true)?;
-        self.snapshot()
+        self.mutate(|| {
+            self.repo.set_focus_archived(focus_id, true)?;
+            Ok(())
+        })
     }
 
     /// Restore an archived topic. Its sessions reappear exactly as they were,
     /// except any session that was individually archived (own bit still set).
     pub fn restore_focus(&self, focus_id: FocusId) -> Result<WorkspaceSnapshot> {
-        self.repo.set_focus_archived(focus_id, false)?;
-        self.snapshot()
+        self.mutate(|| {
+            self.repo.set_focus_archived(focus_id, false)?;
+            Ok(())
+        })
     }
 
     /// Permanently delete a topic and its sessions. Not reversible.
     pub fn delete_focus(&self, focus_id: FocusId) -> Result<WorkspaceSnapshot> {
-        self.repo.delete_focus_cascade(focus_id)?;
-        self.snapshot()
+        self.mutate(|| {
+            self.repo.delete_focus_cascade(focus_id)?;
+            Ok(())
+        })
     }
 
     /// Rename a topic (focus). A topic must always have a name, so an empty or
     /// whitespace-only title is rejected rather than stored.
     pub fn rename_focus(&self, focus_id: FocusId, title: String) -> Result<WorkspaceSnapshot> {
-        let title = required_text(title, "topic name")?;
-        let mut focus = self
-            .repo
-            .load_snapshot()?
-            .focuses
-            .into_iter()
-            .find(|focus| focus.id == focus_id)
-            .ok_or_else(|| anyhow!("unknown topic {focus_id}"))?;
-        focus.title = title;
-        self.repo.upsert_focus(&focus)?;
-        self.snapshot()
+        self.mutate(|| {
+            let title = required_text(title, "topic name")?;
+            let mut focus = self
+                .repo
+                .load_snapshot()?
+                .focuses
+                .into_iter()
+                .find(|focus| focus.id == focus_id)
+                .ok_or_else(|| anyhow!("unknown topic {focus_id}"))?;
+            focus.title = title;
+            self.repo.upsert_focus(&focus)?;
+            Ok(())
+        })
     }
 
     /// Archive a project: set its own `archived` bit. Its topics and sessions are
     /// hidden by ancestry, not by writes, so re-adding the folder (which restores
     /// the project) brings the whole subtree back as it was.
     pub fn archive_project(&self, project_id: ProjectId) -> Result<WorkspaceSnapshot> {
-        self.repo.set_project_archived(project_id, true)?;
-        self.snapshot()
+        self.mutate(|| {
+            self.repo.set_project_archived(project_id, true)?;
+            Ok(())
+        })
     }
 
     /// Permanently delete a project together with its topics and sessions. Used
     /// by the Settings purge for an archived project; not reversible.
     pub fn delete_project(&self, project_id: ProjectId) -> Result<WorkspaceSnapshot> {
-        self.repo.delete_project_cascade(project_id)?;
-        self.snapshot()
+        self.mutate(|| {
+            self.repo.delete_project_cascade(project_id)?;
+            Ok(())
+        })
     }
 
     /// Rename a project's display name. This changes only the label Reverie shows
     /// in the nav; the folder on disk (`path`) is the source of truth and is left
     /// untouched. A project must always have a name, so empty input is rejected.
     pub fn rename_project(&self, project_id: ProjectId, name: String) -> Result<WorkspaceSnapshot> {
-        let name = required_text(name, "project name")?;
-        let mut project = self
-            .repo
-            .load_snapshot()?
-            .projects
-            .into_iter()
-            .find(|project| project.id == project_id)
-            .ok_or_else(|| anyhow!("unknown project {project_id}"))?;
-        project.name = name;
-        self.repo.upsert_project(&project)?;
-        self.snapshot()
+        self.mutate(|| {
+            let name = required_text(name, "project name")?;
+            let mut project = self
+                .repo
+                .load_snapshot()?
+                .projects
+                .into_iter()
+                .find(|project| project.id == project_id)
+                .ok_or_else(|| anyhow!("unknown project {project_id}"))?;
+            project.name = name;
+            self.repo.upsert_project(&project)?;
+            Ok(())
+        })
     }
 
     /// Reorder focuses to match the given id order, used by drag-and-drop in the
@@ -775,42 +853,48 @@ impl WorkspaceService {
     /// `sort_order` by 10 leaves room between neighbors for future inserts
     /// without renumbering the whole list.
     pub fn reorder_focuses(&self, ordered_ids: Vec<FocusId>) -> Result<WorkspaceSnapshot> {
-        let snapshot = self.repo.load_snapshot()?;
-        for (index, id) in ordered_ids.iter().enumerate() {
-            if let Some(focus) = snapshot.focuses.iter().find(|focus| focus.id == *id) {
-                let mut updated = focus.clone();
-                updated.sort_order = (index as i64) * 10;
-                self.repo.upsert_focus(&updated)?;
+        self.mutate(|| {
+            let snapshot = self.repo.load_snapshot()?;
+            for (index, id) in ordered_ids.iter().enumerate() {
+                if let Some(focus) = snapshot.focuses.iter().find(|focus| focus.id == *id) {
+                    let mut updated = focus.clone();
+                    updated.sort_order = (index as i64) * 10;
+                    self.repo.upsert_focus(&updated)?;
+                }
             }
-        }
-        self.snapshot()
+            Ok(())
+        })
     }
 
     /// Reorder top-level projects to match the given id order (drag-and-drop in
     /// the left nav). Unknown ids are skipped; `sort_order` is spaced by 10.
     pub fn reorder_projects(&self, ordered_ids: Vec<ProjectId>) -> Result<WorkspaceSnapshot> {
-        let snapshot = self.repo.load_snapshot()?;
-        for (index, id) in ordered_ids.iter().enumerate() {
-            if let Some(project) = snapshot.projects.iter().find(|project| project.id == *id) {
-                let mut updated = project.clone();
-                updated.sort_order = (index as i64) * 10;
-                self.repo.upsert_project(&updated)?;
+        self.mutate(|| {
+            let snapshot = self.repo.load_snapshot()?;
+            for (index, id) in ordered_ids.iter().enumerate() {
+                if let Some(project) = snapshot.projects.iter().find(|project| project.id == *id) {
+                    let mut updated = project.clone();
+                    updated.sort_order = (index as i64) * 10;
+                    self.repo.upsert_project(&updated)?;
+                }
             }
-        }
-        self.snapshot()
+            Ok(())
+        })
     }
 
     /// Reorder sessions within a focus (topic) to match the given id order.
     pub fn reorder_sessions(&self, ordered_ids: Vec<SessionId>) -> Result<WorkspaceSnapshot> {
-        let snapshot = self.repo.load_snapshot()?;
-        for (index, id) in ordered_ids.iter().enumerate() {
-            if let Some(session) = snapshot.sessions.iter().find(|session| session.id == *id) {
-                let mut updated = session.clone();
-                updated.sort_order = (index as i64) * 10;
-                self.repo.upsert_session(&updated)?;
+        self.mutate(|| {
+            let snapshot = self.repo.load_snapshot()?;
+            for (index, id) in ordered_ids.iter().enumerate() {
+                if let Some(session) = snapshot.sessions.iter().find(|session| session.id == *id) {
+                    let mut updated = session.clone();
+                    updated.sort_order = (index as i64) * 10;
+                    self.repo.upsert_session(&updated)?;
+                }
             }
-        }
-        self.snapshot()
+            Ok(())
+        })
     }
 
     /// Move a session to a different focus (topic) and drop it at `target_index`
@@ -824,49 +908,48 @@ impl WorkspaceService {
         target_focus_id: FocusId,
         target_index: usize,
     ) -> Result<WorkspaceSnapshot> {
-        let snapshot = self.repo.load_snapshot()?;
-        let focus_ok = snapshot
-            .focuses
-            .iter()
-            .any(|focus| focus.id == target_focus_id && !focus.archived);
-        if !focus_ok {
-            bail!("cannot move session to unknown or archived focus {target_focus_id}");
-        }
-        if !snapshot
-            .sessions
-            .iter()
-            .any(|session| session.id == session_id)
-        {
-            bail!("cannot move unknown session {session_id}");
-        }
-
-        // The destination's current order (already sort_order-ordered by
-        // load_snapshot), minus the moved session, with it spliced back in.
-        let mut order: Vec<SessionId> = snapshot
-            .sessions
-            .iter()
-            .filter(|session| {
-                session.focus_id == target_focus_id && !session.archived && session.id != session_id
-            })
-            .map(|session| session.id)
-            .collect();
-        let index = target_index.min(order.len());
-        order.insert(index, session_id);
-
-        if let Some(session) = snapshot.sessions.iter().find(|s| s.id == session_id) {
-            let mut updated = session.clone();
-            updated.focus_id = target_focus_id;
-            self.repo.upsert_session(&updated)?;
-        }
-        let refreshed = self.repo.load_snapshot()?;
-        for (position, id) in order.iter().enumerate() {
-            if let Some(session) = refreshed.sessions.iter().find(|s| s.id == *id) {
-                let mut updated = session.clone();
-                updated.sort_order = (position as i64) * 10;
-                self.repo.upsert_session(&updated)?;
+        self.mutate(|| {
+            let snapshot = self.repo.load_snapshot()?;
+            let focus_ok = snapshot
+                .focuses
+                .iter()
+                .any(|focus| focus.id == target_focus_id && !focus.archived);
+            if !focus_ok {
+                bail!("cannot move session to unknown or archived focus {target_focus_id}");
             }
-        }
-        self.snapshot()
+            if !snapshot
+                .sessions
+                .iter()
+                .any(|session| session.id == session_id)
+            {
+                bail!("cannot move unknown session {session_id}");
+            }
+
+            // The destination's current order (already sort_order-ordered by
+            // load_snapshot), minus the moved session, with it spliced back in.
+            let mut order: Vec<SessionId> = snapshot
+                .sessions
+                .iter()
+                .filter(|session| {
+                    session.focus_id == target_focus_id
+                        && !session.archived
+                        && session.id != session_id
+                })
+                .map(|session| session.id)
+                .collect();
+            let index = target_index.min(order.len());
+            order.insert(index, session_id);
+
+            for (position, id) in order.iter().enumerate() {
+                if let Some(session) = snapshot.sessions.iter().find(|s| s.id == *id) {
+                    let mut updated = session.clone();
+                    updated.focus_id = target_focus_id;
+                    updated.sort_order = (position as i64) * 10;
+                    self.repo.upsert_session(&updated)?;
+                }
+            }
+            Ok(())
+        })
     }
 
     pub fn mark_session_running(&self, session_id: SessionId) -> Result<WorkspaceSnapshot> {
@@ -889,6 +972,22 @@ impl WorkspaceService {
             };
             session.last_exit_code = Some(if child_success { 0 } else { 1 });
             // Exited/Restorable both read as idle; stamp the moment it became so.
+            session.note_exited(crate::time::now_iso8601());
+        })
+    }
+
+    /// A dead host cannot tell us how its agent exited.
+    pub(crate) fn mark_session_interrupted(
+        &self,
+        session_id: SessionId,
+    ) -> Result<WorkspaceSnapshot> {
+        self.update_session(session_id, |session| {
+            session.status = if session.native_session_ref.is_some() {
+                SessionStatus::Restorable
+            } else {
+                SessionStatus::NotStarted
+            };
+            session.last_exit_code = None;
             session.note_exited(crate::time::now_iso8601());
         })
     }
@@ -952,25 +1051,27 @@ impl WorkspaceService {
         &self,
         session_id: SessionId,
         expected_kind: AgentKind,
+        expected_native_id: &str,
+        expected_title: &str,
         title: String,
         generated_title_payload: Value,
-    ) -> Result<WorkspaceSnapshot> {
+    ) -> Result<bool> {
         let title = required_text(title, "session title")?;
-        let mut session = self
-            .repo
-            .get_session(session_id)?
-            .ok_or_else(|| anyhow!("unknown Reverie session {session_id}"))?;
-        if session.agent_kind != expected_kind {
-            bail!(
-                "cannot set {:?} generated title on {:?} session",
-                expected_kind,
-                session.agent_kind
-            );
+        let _writer = self.repo.begin_write()?;
+        let Some(mut session) = self.repo.get_session(session_id)? else {
+            return Ok(false);
+        };
+        let Some(native) = session.native_session_ref.as_mut() else {
+            return Ok(false);
+        };
+        // A completion may finish after a conversation switch or live title change.
+        if session.agent_kind != expected_kind
+            || session.title != expected_title
+            || native.session_id.as_deref() != Some(expected_native_id)
+        {
+            return Ok(false);
         }
         session.title = title;
-        let Some(native) = session.native_session_ref.as_mut() else {
-            bail!("cannot set generated title without a native session ref");
-        };
         let mut payload = match std::mem::take(&mut native.adapter_payload) {
             Value::Object(object) => object,
             _ => Map::new(),
@@ -978,21 +1079,29 @@ impl WorkspaceService {
         payload.insert("generatedTitle".to_owned(), generated_title_payload);
         native.adapter_payload = Value::Object(payload);
         self.repo.upsert_session(&session)?;
-        self.snapshot()
+        Ok(true)
     }
 
     /// Persist a freshly generated re-entry ("where we left off") summary for a
     /// session. The re-entry generator builds the full payload, keyed to the rest
-    /// it summarizes (`generated_for_resting_since`); this just stores it and
-    /// refreshes the snapshot. Replaces any prior summary, which resets the
-    /// dismissed flag because the new payload carries `dismissed = false`.
+    /// it summarizes (`generated_for_resting_since`). Ignore work that finished
+    /// after the rest changed or another result for this rest was dismissed.
     pub fn set_session_reentry_summary(
         &self,
         session_id: SessionId,
         summary: ReentrySummary,
     ) -> Result<WorkspaceSnapshot> {
         self.update_session(session_id, move |session| {
-            session.reentry_summary = Some(summary);
+            let rest = &summary.generated_for_resting_since;
+            if session.agent_kind == summary.cli
+                && session.state_timeline.resting_since.as_ref() == Some(rest)
+                && !session
+                    .reentry_summary
+                    .as_ref()
+                    .is_some_and(|prior| &prior.generated_for_resting_since == rest)
+            {
+                session.reentry_summary = Some(summary);
+            }
         })
     }
 
@@ -1064,6 +1173,7 @@ impl WorkspaceService {
         native_session_ref: NativeSessionRef,
         expected_kind: AgentKind,
     ) -> Result<()> {
+        let _writer = self.repo.begin_write()?;
         let session = self
             .repo
             .get_session(session_id)?
@@ -1109,7 +1219,6 @@ impl WorkspaceService {
         let Some(session) = self.repo.get_session(session_id)? else {
             return Ok(false);
         };
-        let existing_native_ref = session.native_session_ref.clone();
         let Some(adapter) = built_in_adapters()
             .into_iter()
             .find(|adapter| adapter.kind() == session.agent_kind)
@@ -1139,36 +1248,46 @@ impl WorkspaceService {
             agent_home,
             claimed_native_ids,
         };
-        let Some(native_session_ref) = adapter.discover_native_session(&context)? else {
+        let Some(mut native_session_ref) = adapter.discover_native_session(&context)? else {
             return Ok(false);
         };
-        if let Some(existing) = existing_native_ref {
+        // Discovery can race a token-bound hook, an explicit attach, a move
+        // or deletion. Apply the evidence only to the current matching row.
+        let _writer = self.repo.begin_write()?;
+        let Some(mut current) = self.repo.get_session(session_id)? else {
+            return Ok(false);
+        };
+        if current.cwd != session.cwd || current.agent_kind != session.agent_kind {
+            return Ok(false);
+        }
+        if let Some(existing) = current.native_session_ref.as_ref() {
             let existing_id = existing.session_id.as_deref();
             let discovered_id = native_session_ref.session_id.as_deref();
             // A token-bound hook may have already captured the native id before
             // the file scanner finds the associated metadata path. In that case
             // fill in the same native ref's path so file-transport activity can
             // be watched. Never repoint an existing ref from cwd/mtime discovery.
-            if existing_id.is_some() && existing_id == discovered_id {
-                if existing.metadata_path == native_session_ref.metadata_path
-                    && existing.adapter_payload == native_session_ref.adapter_payload
-                {
-                    return Ok(false);
-                }
-                return Ok(self
-                    .repo
-                    .claim_native_session(session_id, native_session_ref)?);
+            if existing_id.is_none() || existing_id != discovered_id {
+                return Ok(false);
             }
-            return Ok(false);
-        }
-        // Defense in depth: even past the scanner's exclusion, never attach an id
-        // that already resolves to a different session.
-        if let Some(discovered_id) = native_session_ref.session_id.as_deref() {
-            if let Some(owner) = self.repo.find_session_by_native_id(discovered_id)? {
-                if owner.id != session_id {
-                    return Ok(false);
+            // Enrichment must not reset lifecycle state or discard metadata
+            // written while the filesystem lookup was in flight.
+            if let Value::Object(previous) = &existing.adapter_payload {
+                match &mut native_session_ref.adapter_payload {
+                    Value::Object(discovered) => {
+                        for (key, value) in previous {
+                            discovered.entry(key).or_insert_with(|| value.clone());
+                        }
+                    }
+                    _ => native_session_ref.adapter_payload = existing.adapter_payload.clone(),
                 }
             }
+            if existing == &native_session_ref {
+                return Ok(false);
+            }
+            current.native_session_ref = Some(native_session_ref);
+            self.repo.upsert_session(&current)?;
+            return Ok(true);
         }
         Ok(self
             .repo
@@ -1205,13 +1324,21 @@ impl WorkspaceService {
         let Some(rollout_path) = find_codex_rollout_by_native_id(codex_home, &native_id) else {
             return Ok(false);
         };
-        let reference = NativeSessionRef {
-            kind: existing.kind,
-            session_id: Some(native_id),
-            metadata_path: Some(rollout_path),
-            adapter_payload: existing.adapter_payload,
+        let _writer = self.repo.begin_write()?;
+        let Some(mut current) = self.repo.get_session(session_id)? else {
+            return Ok(false);
         };
-        Ok(self.repo.claim_native_session(session_id, reference)?)
+        let Some(reference) = current.native_session_ref.as_mut() else {
+            return Ok(false);
+        };
+        if reference.session_id.as_deref() != Some(native_id.as_str())
+            || reference.metadata_path.is_some()
+        {
+            return Ok(false);
+        }
+        reference.metadata_path = Some(rollout_path);
+        self.repo.upsert_session(&current)?;
+        Ok(true)
     }
 
     /// Activity persistence owns identity binding, ordering, and accepted snapshots.
@@ -1314,6 +1441,9 @@ impl WorkspaceService {
             .iter()
             .find(|session| session.id == session_id)
             .with_context(|| format!("unknown Reverie session {session_id}"))?;
+        if !snapshot.can_run(session) {
+            bail!("Restore this session and its topic or project before starting it.");
+        }
         // Fail loudly rather than spawning into a directory that no longer
         // exists: a CLI launched at a dead cwd misbehaves while Reverie would
         // still mark the session running.
@@ -1334,6 +1464,28 @@ impl WorkspaceService {
                 )
             })?;
         let executable_path = require_detected(adapter.as_ref())?;
+        Self::prepare_launch(
+            &snapshot,
+            session,
+            adapter.as_ref(),
+            executable_path,
+            cols,
+            rows,
+            initial_prompt,
+        )
+    }
+
+    /// Use the same owner snapshot for policy checks, adapter selection and
+    /// spawn arguments, including launches reserved by a peer.
+    pub(crate) fn prepare_launch(
+        snapshot: &WorkspaceSnapshot,
+        session: &Session,
+        adapter: &dyn crate::AgentAdapter,
+        executable_path: PathBuf,
+        cols: u16,
+        rows: u16,
+        initial_prompt: Option<String>,
+    ) -> Result<AgentLaunch> {
         // Focus (topic) default falls back to the workspace default; the
         // session override (applied inside build_spawn_spec) still wins.
         let focus_or_workspace_default = snapshot
@@ -1366,7 +1518,7 @@ impl WorkspaceService {
             cols,
             rows,
             executable_path,
-            adapter.as_ref(),
+            adapter,
             injected_native_id.clone(),
             // Absent from the set means inline: the adapter forces the CLI's
             // classic renderer so the conversation stays in Reverie's own
@@ -1431,6 +1583,7 @@ impl WorkspaceService {
         session_id: SessionId,
         native_session_id: &str,
     ) -> Result<bool> {
+        let _writer = self.repo.begin_write()?;
         let Some(session) = self.repo.get_session(session_id)? else {
             return Ok(false);
         };
@@ -1453,24 +1606,39 @@ impl WorkspaceService {
         session_id: SessionId,
         update: impl FnOnce(&mut Session),
     ) -> Result<WorkspaceSnapshot> {
-        let mut session = self
-            .repo
-            .get_session(session_id)?
-            .ok_or_else(|| anyhow!("unknown Reverie session {session_id}"))?;
-        update(&mut session);
-        self.repo.upsert_session(&session)?;
-        self.snapshot()
+        self.mutate(|| {
+            let mut session = self
+                .repo
+                .get_session(session_id)?
+                .ok_or_else(|| anyhow!("unknown Reverie session {session_id}"))?;
+            update(&mut session);
+            self.repo.upsert_session(&session)?;
+            Ok(())
+        })
     }
 
-    fn normalize_sessions(&self) -> Result<()> {
+    fn normalize_sessions(&self, protected: &BTreeSet<SessionId>) -> Result<()> {
         let snapshot = self.repo.load_snapshot()?;
         for mut session in snapshot.sessions {
-            if normalize_session(&mut session) {
+            if !protected.contains(&session.id) && normalize_session(&mut session) {
                 self.repo.upsert_session(&session)?;
             }
         }
         Ok(())
     }
+}
+
+fn ensure_project_paths_unchanged(previous: &[Project], current: &[Project]) -> Result<()> {
+    let locations = |projects: &[Project]| {
+        projects
+            .iter()
+            .map(|p| (p.id, p.path.clone(), p.archived))
+            .collect::<BTreeSet<_>>()
+    };
+    if locations(previous) != locations(current) {
+        bail!("Project folders changed. Try again.");
+    }
+    Ok(())
 }
 
 fn required_text(value: String, label: &'static str) -> Result<String> {
@@ -2298,6 +2466,8 @@ mod tests {
             .set_generated_session_title(
                 session.id,
                 AgentKind::CodexCli,
+                "codex-native",
+                &session.title,
                 "Fix parser tests".to_owned(),
                 serde_json::json!({
                     "source": "codex_completion",
@@ -2306,11 +2476,22 @@ mod tests {
                 }),
             )
             .unwrap();
-        let session = updated
-            .sessions
-            .iter()
-            .find(|candidate| candidate.id == session.id)
-            .unwrap();
+        assert!(updated);
+        for (native, prior) in [("codex-native", "Codex"), ("other", "Fix parser tests")] {
+            assert!(
+                !service
+                    .set_generated_session_title(
+                        session.id,
+                        AgentKind::CodexCli,
+                        native,
+                        prior,
+                        "Stale".into(),
+                        Value::Null
+                    )
+                    .unwrap()
+            );
+        }
+        let session = repo.get_session(session.id).unwrap().unwrap();
         assert_eq!(session.title, "Fix parser tests");
         let payload = &session.native_session_ref.as_ref().unwrap().adapter_payload;
         assert_eq!(payload["kept"], true);
@@ -2347,6 +2528,30 @@ mod tests {
             Session::new(focus.id, "Resume", AgentKind::CortexCode, "/b".into());
         resume_without_ref.launch_mode = LaunchMode::Resume;
         repo.upsert_session(&resume_without_ref).unwrap();
+
+        // A host keeps its live state while unrelated stale rows are normalized.
+        service
+            .seed_with_surviving_sessions(&[stale_running_resumable.id].into())
+            .unwrap();
+        let snapshot = service.snapshot().unwrap();
+        assert_eq!(
+            snapshot
+                .sessions
+                .iter()
+                .find(|s| s.id == stale_running_resumable.id)
+                .unwrap()
+                .status,
+            SessionStatus::Running
+        );
+        assert_eq!(
+            snapshot
+                .sessions
+                .iter()
+                .find(|s| s.id == stale_running.id)
+                .unwrap()
+                .status,
+            SessionStatus::NotStarted
+        );
 
         // Re-running ensure_seeded re-normalizes existing sessions.
         service.ensure_seeded().unwrap();
@@ -2686,6 +2891,77 @@ mod tests {
         let activity = session.latest_activity.unwrap();
         assert_eq!(activity.status, ActivityStatus::Working);
         assert_eq!(activity.sequence, 1);
+    }
+
+    #[test]
+    fn activity_and_removal_share_the_session_writer_across_service_instances() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (repo, service) = service();
+        let other = WorkspaceService::new(repo.clone());
+        let focus = make_focus(&service);
+        let id = service
+            .create_session(
+                focus,
+                "Original".into(),
+                AgentKind::ClaudeCode,
+                "/tmp".into(),
+                None,
+            )
+            .unwrap()
+            .sessions[0]
+            .id;
+        let event = crate::activity::parse_state(
+            r#"{"version":1,"sessionId":"native","status":"working","updatedAt":"t","sequence":1,"cwd":"/tmp"}"#,
+        ).unwrap();
+
+        // Hold a real title edit between read and save. Neither a first
+        // activity claim nor a delete may slip into that window.
+        for delete in [false, true] {
+            std::thread::scope(|scope| {
+                let (started, ready) = mpsc::channel();
+                let (finished, done) = mpsc::channel();
+                let other = &other;
+                let event = event.clone();
+                service
+                    .update_session(id, |session| {
+                        scope.spawn(move || {
+                            started.send(()).unwrap();
+                            if delete {
+                                other.remove_session(id).unwrap();
+                            } else {
+                                assert!(
+                                    other
+                                        .record_session_activity_by_id(id, "native", event)
+                                        .unwrap()
+                                );
+                            }
+                            finished.send(()).unwrap();
+                        });
+                        ready.recv().unwrap();
+                        assert!(matches!(
+                            done.recv_timeout(Duration::from_millis(50)),
+                            Err(mpsc::RecvTimeoutError::Timeout)
+                        ));
+                        session.title = "Updated".into();
+                    })
+                    .unwrap();
+                done.recv_timeout(Duration::from_secs(2)).unwrap();
+            });
+            let saved = repo.get_session(id).unwrap();
+            if delete {
+                assert!(saved.is_none());
+            } else {
+                let saved = saved.unwrap();
+                assert_eq!(saved.title, "Updated");
+                assert_eq!(saved.latest_activity.as_ref(), Some(&event));
+                assert_eq!(
+                    saved.native_session_ref.unwrap().session_id.as_deref(),
+                    Some("native")
+                );
+            }
+        }
     }
 
     #[test]

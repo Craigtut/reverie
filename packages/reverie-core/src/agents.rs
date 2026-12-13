@@ -8,6 +8,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[cfg(windows)]
+pub(crate) mod windows;
+
 use crate::approval::ApprovalCapability;
 use crate::domain::{
     AgentKind, LaunchMode, LaunchPolicy, NativeSessionRef, PermissionMode, SandboxMode, Session,
@@ -1418,6 +1421,10 @@ fn find_executable(candidates: &[&str]) -> Option<PathBuf> {
             for executable_name in executable_names(candidate) {
                 let path = dir.join(executable_name);
                 if path.is_file() {
+                    #[cfg(windows)]
+                    if !path.is_absolute() || windows::executable(&path).is_err() {
+                        continue;
+                    }
                     return Some(path);
                 }
             }

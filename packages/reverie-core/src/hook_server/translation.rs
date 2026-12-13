@@ -123,6 +123,25 @@ pub(super) fn is_asking_tool(tool_name: &str) -> bool {
     CLAUDE_ASKING_TOOLS.contains(&tool_name)
 }
 
+/// A detached host should only park a hook that could receive a decision.
+/// Claude questions must reach the TUI even while the runtime is offline.
+pub fn requires_approval(source: HookSource, payload: &Value) -> bool {
+    if payload["hook_event_name"] != "PermissionRequest" {
+        return false;
+    }
+    let Some(envelope) = parse_envelope(payload) else {
+        return false;
+    };
+    envelope.session_id.is_some()
+        && match source {
+            HookSource::ClaudeCode => {
+                envelope.agent_id.is_none()
+                    && !is_asking_tool(envelope.tool_name.as_deref().unwrap_or_default())
+            }
+            HookSource::CodexCli => true,
+        }
+}
+
 /// Resolve a Claude `Notification` to a status change, or `None` when it
 /// carries no turn-state meaning. `elicitation_dialog` (an MCP server asking
 /// the user) blocks the turn, so it is an `AwaitingResponse`; its completion
@@ -570,7 +589,9 @@ fn build_state_awaiting_permission(
         turn: None,
         active_tools: Vec::new(),
         awaiting_permission: Some(PermissionRequest {
-            id: format!("perm-{sequence}"),
+            // Source sequences restart with the runtime. Never let an old card
+            // resolve a different waiter after recovery.
+            id: format!("perm-{}", uuid::Uuid::new_v4()),
             tool_name: tool_name.to_owned(),
             display_summary,
             args: tool_input.cloned(),

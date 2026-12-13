@@ -72,6 +72,7 @@ impl ActivityPersistence {
         state: ActivityState,
         boundary: bool,
     ) -> Result<Option<RecordedActivity>> {
+        let _writer = self.repo.begin_write()?;
         let Some(mut session) = self.session(key)? else {
             return Ok(None);
         };
@@ -96,8 +97,8 @@ impl ActivityPersistence {
             return Ok(None);
         }
         let captured = stored_native.is_none() || repoint;
-        if captured {
-            if !self.repo.claim_native_session(
+        let timeline = if captured {
+            let Some(timeline) = self.repo.claim_native_session_with_activity(
                 session.id,
                 NativeSessionRef {
                     kind: session.agent_kind,
@@ -105,25 +106,27 @@ impl ActivityPersistence {
                     metadata_path: None,
                     adapter_payload: serde_json::Value::Null,
                 },
-            )? {
-                return Ok(None);
-            }
-            let Some(refreshed) = self.repo.get_session(session.id)? else {
+                Some(&state),
+            )?
+            else {
                 return Ok(None);
             };
-            session = refreshed;
-        }
-        session.note_activity_transition(&state);
-        session.latest_activity = Some(state.clone());
-        self.repo.upsert_session(&session)?;
+            timeline
+        } else {
+            session.note_activity_transition(&state);
+            session.latest_activity = Some(state.clone());
+            self.repo.upsert_session(&session)?;
+            session.state_timeline
+        };
         Ok(Some(RecordedActivity {
             state,
-            timeline: session.state_timeline,
+            timeline,
             captured_native_session: captured,
         }))
     }
 
     pub fn clear(&self, key: &SessionKey) -> Result<bool> {
+        let _writer = self.repo.begin_write()?;
         let Some(mut session) = self.session(key)? else {
             return Ok(false);
         };
@@ -137,6 +140,7 @@ impl ActivityPersistence {
     /// Publish an idle launch boundary before spawning the CLI. Preserve the
     /// existing timeline: opening a conversation is not a completed turn.
     pub fn begin_run(&self, id: SessionId) -> Result<Option<RecordedActivity>> {
+        let _writer = self.repo.begin_write()?;
         let Some(mut session) = self.repo.get_session(id)? else {
             return Ok(None);
         };
@@ -173,6 +177,7 @@ impl ActivityPersistence {
     }
 
     pub fn reset_sequence(&self, id: SessionId) -> Result<bool> {
+        let _writer = self.repo.begin_write()?;
         let Some(mut session) = self.repo.get_session(id)? else {
             return Ok(false);
         };

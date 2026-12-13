@@ -83,11 +83,16 @@ pub struct WrittenHookConfig {
 /// `http://127.0.0.1:<port>/hooks/<cli>/<token>` so the server can route by
 /// source and authorize by token in a single pass.
 pub fn hook_url(source: HookSource, port: u16, token: &str) -> String {
+    format!("http://127.0.0.1:{port}{}", hook_path(source, token))
+}
+
+/// Exact token-bound path used by the session host and runtime.
+pub fn hook_path(source: HookSource, token: &str) -> String {
     let cli = match source {
         HookSource::ClaudeCode => "claude",
         HookSource::CodexCli => "codex",
     };
-    format!("http://127.0.0.1:{port}/hooks/{cli}/{token}")
+    format!("/hooks/{cli}/{token}")
 }
 
 /// Write the Claude Code settings file for one session into `config_dir`. The
@@ -203,6 +208,36 @@ fn claude_hook_timeout(event: &str) -> Option<u64> {
     }
 }
 
+// Claude 2.1.296 ignores HTTP SessionStart hooks. Send the startup
+// payload directly from stdin. Do not read curl config or use a proxy.
+#[cfg(unix)]
+fn session_start_command(url: &str) -> String {
+    let quoted = url.replace('\'', r#"'"'"'"#);
+    format!(
+        "/usr/bin/curl -q --noproxy '*' --silent --max-time 2 --header 'Content-Type: application/json' --data-binary @- -- '{quoted}' >/dev/null 2>&1 || true"
+    )
+}
+
+#[cfg(windows)]
+fn session_start_command(url: &str) -> String {
+    let windows = std::env::var("SystemRoot")
+        .unwrap_or_else(|_| "C:/Windows".into())
+        .replace('\\', "/");
+    // Only allow a literal path and the generated loopback URL in the command.
+    if !windows
+        .bytes()
+        .all(|c| c.is_ascii_alphanumeric() || b":/-_ .".contains(&c))
+        || !url
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b":/-_.".contains(&c))
+    {
+        return String::new();
+    }
+    format!(
+        r#""{windows}/System32/curl.exe" -q --noproxy "*" --silent --max-time 2 --header "Content-Type: application/json" --data-binary "@-" --output NUL -- "{url}""#
+    )
+}
+
 fn build_claude_settings(hook_url: &str) -> ClaudeSettings<'_> {
     let mut hooks = std::collections::BTreeMap::new();
     for event in CLAUDE_HOOK_EVENTS {
@@ -216,16 +251,15 @@ fn build_claude_settings(hook_url: &str) -> ClaudeSettings<'_> {
             vec![ClaudeMatcherGroup {
                 matcher,
                 hooks: vec![if *event == "SessionStart" {
-                    // Claude 2.1.296 ignores HTTP SessionStart hooks. macOS curl
-                    // forwards stdin without a shell-expanded payload or a new
-                    // runtime dependency. Startup is observational and fail-open.
-                    let quoted_url = format!("'{}'", hook_url.replace('\'', "'\"'\"'"));
                     ClaudeHookEntry::Command {
-                        command: format!("/usr/bin/curl --silent --max-time 2 --header 'Content-Type: application/json' --data-binary @- -- {quoted_url} >/dev/null 2>&1 || true"),
+                        command: session_start_command(hook_url),
                         timeout: 3,
                     }
                 } else {
-                    ClaudeHookEntry::Http { url: hook_url, timeout: claude_hook_timeout(event) }
+                    ClaudeHookEntry::Http {
+                        url: hook_url,
+                        timeout: claude_hook_timeout(event),
+                    }
                 }],
             }],
         );
@@ -234,6 +268,14 @@ fn build_claude_settings(hook_url: &str) -> ClaudeSettings<'_> {
 }
 
 fn ensure_private_dir(dir: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        if let Some(parent) = dir.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        crate::local_ipc::private_directory(dir)?;
+    }
+    #[cfg(unix)]
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     #[cfg(unix)]
     {
@@ -278,10 +320,13 @@ mod tests {
     fn write_claude_settings_uses_supported_transport_for_every_event() {
         let dir = TempDir::new().unwrap();
         let url = "http://127.0.0.1:9000/hooks/claude/tok-1";
-        let written =
-            write_claude_settings(dir.path(), url, Some(r#"{"sandbox":{"enabled":true}}"#))
-                .expect("writes");
-        assert_eq!(written.config_file, dir.path().join("settings.json"));
+        let written = write_claude_settings(
+            &dir.path().join("claude"),
+            url,
+            Some(r#"{"sandbox":{"enabled":true}}"#),
+        )
+        .expect("writes");
+        assert_eq!(written.config_file, dir.path().join("claude/settings.json"));
 
         let body = fs::read_to_string(&written.config_file).expect("read settings.json");
         let parsed: serde_json::Value = serde_json::from_str(&body).expect("valid json");
@@ -353,7 +398,8 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let url = "http://127.0.0.1:9000/hooks/claude/tok-1";
         let inline = r#"{"sandbox":{"enabled":false,"network":{"allowedDomains":["github.com","127.0.0.1:9000"]}}}"#;
-        let written = write_claude_settings(dir.path(), url, Some(inline)).expect("writes");
+        let written =
+            write_claude_settings(&dir.path().join("claude"), url, Some(inline)).expect("writes");
         let parsed: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&written.config_file).unwrap()).unwrap();
         assert_eq!(parsed["sandbox"]["enabled"], false);
@@ -362,7 +408,7 @@ mod tests {
             serde_json::json!(["github.com", "127.0.0.1:9000"])
         );
 
-        let written = write_claude_settings(dir.path(), url, None).expect("writes");
+        let written = write_claude_settings(&dir.path().join("claude"), url, None).expect("writes");
         let parsed: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&written.config_file).unwrap()).unwrap();
         assert!(parsed["sandbox"].get("enabled").is_none());
@@ -377,8 +423,8 @@ mod tests {
     fn config_files_get_owner_only_permissions_on_unix() {
         use std::os::unix::fs::PermissionsExt;
         let dir = TempDir::new().unwrap();
-        let written =
-            write_claude_settings(dir.path(), "http://localhost/h", None).expect("writes");
+        let written = write_claude_settings(&dir.path().join("claude"), "http://localhost/h", None)
+            .expect("writes");
 
         let dir_mode = fs::metadata(&written.config_dir)
             .unwrap()

@@ -29,13 +29,9 @@
 //! ## Methods
 //!
 //! Every connection MUST issue [`methods::HANDSHAKE`] as its first request.
-//! Subsequent requests are authenticated implicitly: the connection's
-//! authenticated session id is whoever passed handshake. Failed handshakes
-//! return [`error_codes::AUTH_FAILED`].
-//!
-//! The other methods correspond one-for-one to [`ConnectionService`] entry
-//! points; see [`methods`] for names and the typed param/result structs in
-//! this module for shapes.
+//! The server rechecks the handshake credentials before each dispatch.
+//! Revoked credentials return [`error_codes::AUTH_FAILED`] and close the stream.
+//! See [`methods`] for names and the typed param/result structs for shapes.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -204,6 +200,7 @@ pub mod methods {
     pub const POLL_DECISION: &str = "poll_decision";
     pub const SEND_MESSAGE: &str = "send_message";
     pub const PENDING_MESSAGES: &str = "pending_messages";
+    pub const UNREAD_COUNT: &str = "unread_count";
     pub const CLOSE_CONNECTION: &str = "close_connection";
     pub const LIST_CONNECTIONS: &str = "list_connections";
     pub const GET_CONNECTION: &str = "get_connection";
@@ -345,6 +342,18 @@ pub struct PendingMessagesResult {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UnreadCountParams {
+    pub connection_id: ConnectionId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnreadCountResult {
+    pub count: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CloseConnectionParams {
     pub connection_id: ConnectionId,
     #[serde(default)]
@@ -458,6 +467,7 @@ mod tests {
                 peers: vec![PeerView {
                     session_id: fake_session(),
                     address: fake_address(),
+                    device_name: None,
                     current_activity: None,
                     current_summary: None,
                     open_connection_id: None,
@@ -677,6 +687,7 @@ mod tests {
         let _ = methods::POLL_DECISION;
         let _ = methods::SEND_MESSAGE;
         let _ = methods::PENDING_MESSAGES;
+        let _ = methods::UNREAD_COUNT;
         let _ = methods::CLOSE_CONNECTION;
         let _ = methods::LIST_CONNECTIONS;
         let _ = methods::GET_CONNECTION;

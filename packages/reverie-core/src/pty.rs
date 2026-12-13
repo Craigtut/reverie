@@ -1,9 +1,20 @@
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
+#[cfg(not(windows))]
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use portable_pty::{Child, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system};
+#[cfg(not(windows))]
+use portable_pty::{Child, MasterPty, native_pty_system};
+use portable_pty::{CommandBuilder, ExitStatus, PtySize};
+
+#[cfg(windows)]
+pub mod windows;
+#[cfg(windows)]
+use windows::{
+    SharedChild, SharedMaster, group_term, terminate_tree_graceful, terminate_tree_now,
+    try_wait_child, wait_child,
+};
 
 use crate::agents::CommandSpec;
 use crate::terminal::{TerminalId, TerminalSpawnSpec};
@@ -16,16 +27,18 @@ use crate::terminal::{TerminalId, TerminalSpawnSpec};
 pub struct PtyProcess {
     terminal_id: TerminalId,
     size: Arc<Mutex<PtySize>>,
-    master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
+    master: SharedMaster,
     child: SharedChild,
-    /// OS process id of the spawned child. Because the child is a `setsid`
-    /// session leader (portable-pty), this id is also its process-group id, so
-    /// signalling the group reaches the agent and everything it spawned.
+    /// The child PID is also its Unix process group. On Windows we use
+    /// only the job handle for control, never the recorded PID.
     pid: Option<u32>,
     reader: Box<dyn Read + Send>,
     writer: SharedWriter,
 }
 
+#[cfg(not(windows))]
+type SharedMaster = Arc<Mutex<Box<dyn MasterPty + Send>>>;
+#[cfg(not(windows))]
 type SharedChild = Arc<Mutex<Box<dyn Child + Send + Sync>>>;
 type SharedWriter = Arc<Mutex<Box<dyn Write + Send>>>;
 
@@ -45,13 +58,19 @@ pub struct PtyReader {
 pub struct PtyController {
     terminal_id: TerminalId,
     size: Arc<Mutex<PtySize>>,
-    master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
+    master: SharedMaster,
     child: SharedChild,
     pid: Option<u32>,
     writer: SharedWriter,
 }
 
 impl PtyProcess {
+    #[cfg(windows)]
+    pub fn spawn(terminal_id: TerminalId, spec: &TerminalSpawnSpec) -> Result<Self> {
+        windows::spawn(terminal_id, spec, |_, _| Ok(()))
+    }
+
+    #[cfg(not(windows))]
     pub fn spawn(terminal_id: TerminalId, spec: &TerminalSpawnSpec) -> Result<Self> {
         let size = pty_size(spec.cols, spec.rows);
         let pty_system = native_pty_system();
@@ -203,6 +222,29 @@ impl PtyController {
         terminate_tree_now(&self.child, self.pid)
     }
 
+    /// The PTY reader just reaped the leader. A grandchild with redirected
+    /// stdio can still be running even though we saw EOF. Only signal the
+    /// original leaderless group here, never fall back to a bare child PID.
+    #[cfg(unix)]
+    pub fn finish_reaped_group(&self) {
+        let Some(pid) = self
+            .pid
+            .and_then(|id| libc::pid_t::try_from(id).ok())
+            .filter(|id| *id > 1)
+        else {
+            return;
+        };
+        // SAFETY: the id comes from our setsid child. A live leader would
+        // indicate PID reuse. This check runs immediately after wait.
+        unsafe {
+            if libc::getpgid(pid) == -1
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            {
+                libc::killpg(pid, libc::SIGKILL);
+            }
+        }
+    }
+
     /// SIGTERM the whole process group without waiting. Batch shutdown signals
     /// every session first, then waits once, then SIGKILLs any stragglers via
     /// [`terminate_now`].
@@ -222,7 +264,7 @@ fn write_input(writer: &SharedWriter, bytes: &[u8]) -> Result<()> {
 }
 
 fn resize_pty(
-    master: &Arc<Mutex<Box<dyn MasterPty + Send>>>,
+    master: &SharedMaster,
     size: &Arc<Mutex<PtySize>>,
     cols: u16,
     rows: u16,
@@ -243,6 +285,7 @@ fn resize_pty(
     Ok(())
 }
 
+#[cfg(not(windows))]
 fn try_wait_child(child: &SharedChild) -> Result<Option<ExitStatus>> {
     child
         .lock()
@@ -251,6 +294,7 @@ fn try_wait_child(child: &SharedChild) -> Result<Option<ExitStatus>> {
         .context("failed to poll PTY child")
 }
 
+#[cfg(not(windows))]
 fn wait_child(child: &SharedChild) -> Result<ExitStatus> {
     child
         .lock()
@@ -259,6 +303,7 @@ fn wait_child(child: &SharedChild) -> Result<ExitStatus> {
         .context("failed waiting for PTY child")
 }
 
+#[cfg(not(windows))]
 fn terminate_child(child: &SharedChild) -> Result<()> {
     child
         .lock()
@@ -269,8 +314,10 @@ fn terminate_child(child: &SharedChild) -> Result<()> {
 
 /// How long a graceful tree-kill waits for SIGTERM to take effect before
 /// escalating to SIGKILL.
+#[cfg(not(windows))]
 const TERMINATE_GRACE: Duration = Duration::from_millis(400);
 /// How often the grace loop polls the child for exit.
+#[cfg(not(windows))]
 const TERMINATE_POLL: Duration = Duration::from_millis(20);
 
 /// SIGTERM the child's whole process group. Falls back to killing just the
@@ -299,12 +346,12 @@ fn group_kill(child: &SharedChild, pid: Option<u32>) {
     let _ = terminate_child(child);
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn group_term(child: &SharedChild, _pid: Option<u32>) {
     let _ = terminate_child(child);
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn group_kill(child: &SharedChild, _pid: Option<u32>) {
     let _ = terminate_child(child);
 }
@@ -312,6 +359,7 @@ fn group_kill(child: &SharedChild, _pid: Option<u32>) {
 /// SIGTERM the process group, wait briefly for a clean exit, then SIGKILL the
 /// group if it is still alive. Always reaps so the child does not linger as a
 /// zombie.
+#[cfg(not(windows))]
 fn terminate_tree_graceful(child: &SharedChild, pid: Option<u32>) -> Result<()> {
     group_term(child, pid);
     let deadline = Instant::now() + TERMINATE_GRACE;
@@ -333,6 +381,7 @@ fn terminate_tree_graceful(child: &SharedChild, pid: Option<u32>) -> Result<()> 
 }
 
 /// SIGKILL the whole process group immediately, then reap.
+#[cfg(not(windows))]
 fn terminate_tree_now(child: &SharedChild, pid: Option<u32>) -> Result<()> {
     group_kill(child, pid);
     let _ = try_wait_child(child);
@@ -377,7 +426,9 @@ pub fn pty_size(cols: u16, rows: u16) -> PtySize {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    #[cfg(unix)]
     use std::sync::mpsc;
+    #[cfg(unix)]
     use std::time::Duration;
 
     #[test]
@@ -441,6 +492,7 @@ mod tests {
         assert_eq!(size.pixel_height, 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn split_reader_accepts_control_input_and_resize() {
         let command = CommandSpec::new("/bin/sh", "/tmp").with_args([

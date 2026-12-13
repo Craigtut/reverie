@@ -1,0 +1,222 @@
+//! The SSH initiator is responsible for redial. Both sides own equal
+//! application privileges once their saved identities have been checked.
+use super::{
+    pairing::{Hello, VERIFY_ERROR, VERSION_ERROR},
+    *,
+};
+use crate::{local_ipc::LocalStream, peer_endpoint::Endpoint};
+use reverie_peer::{
+    Installation,
+    wire::{Channel, Pipe},
+};
+use std::{
+    sync::atomic::{AtomicUsize, Ordering},
+    thread,
+};
+
+const UNREACHABLE: &str =
+    "Check the SSH address, trusted host key, key-based login and running Reverie installation.";
+const OFFLINE: &str = "Offline. Check SSH access and that Reverie is running on both devices.";
+
+fn locator(dev: bool) -> Uuid {
+    Uuid::from_u128(if dev {
+        0x0619e84cbb824fd2b6f24acfca5f10a3
+    } else {
+        0xff867f25e07a4e7c84f992336b0c2f81
+    })
+}
+
+pub(super) fn start(hub: Arc<Hub>) -> io::Result<()> {
+    let endpoint = Endpoint::bind_owner(locator(hub.identity.dev))?;
+    thread::Builder::new()
+        .name("device-manager".into())
+        .spawn(move || {
+            let incoming = Arc::new(AtomicUsize::new(0));
+            loop {
+                let jobs = {
+                    let mut state = hub.state.lock().unwrap();
+                    if state.stopped {
+                        return;
+                    }
+                    state.expire();
+                    let mut jobs = Vec::new();
+                    if let Some((token, route)) = state.pending.as_mut().and_then(Pending::dial) {
+                        jobs.push((route, Dial::Pair(token)))
+                    }
+                    for p in state.peers.values_mut() {
+                        if let Some(route) = &p.record.route
+                            && !p.dialing
+                            && p.active.is_none()
+                            && p.outbox.view.phase != Phase::Blocked
+                            && Instant::now() >= p.retry
+                        {
+                            p.dialing = true;
+                            if p.failures == 0 {
+                                p.outbox.view.phase = Phase::Connecting;
+                            }
+                            jobs.push((route.clone(), Dial::Resume(p.record.clone())))
+                        }
+                    }
+                    jobs
+                };
+                for (route, dial) in jobs {
+                    let h = hub.clone();
+                    thread::spawn(move || h.dial(route, dial));
+                }
+                if incoming.load(Ordering::Relaxed) < 32 {
+                    match endpoint.accept() {
+                        Ok(stream) => {
+                            let h = hub.clone();
+                            let count = incoming.clone();
+                            count.fetch_add(1, Ordering::Relaxed);
+                            thread::spawn(move || {
+                                let _ = h.incoming(stream);
+                                count.fetch_sub(1, Ordering::Relaxed);
+                            });
+                        }
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                            ) =>
+                        {
+                            ()
+                        }
+                        Err(_) => {
+                            hub.state.lock().unwrap().error =
+                                Some("Device listener unavailable. Restart Reverie.")
+                        }
+                    }
+                }
+                thread::sleep(Duration::from_millis(150));
+            }
+        })?;
+    Ok(())
+}
+
+enum Dial {
+    Pair(Uuid),
+    Resume(Saved),
+}
+impl Hub {
+    fn dial(&self, route: Route, dial: Dial) {
+        let target = match (route.windows, self.identity.dev) {
+            (true, true) => Installation::WindowsDev,
+            (true, false) => Installation::Windows,
+            (false, true) => Installation::MacDev,
+            (false, false) => Installation::Mac,
+        };
+        let result = ssh::Session::open(&route.destination, target, locator(self.identity.dev))
+            .and_then(|pipe| self.outgoing(pipe, &dial));
+        if let Err(error) = result {
+            let mut state = self.state.lock().unwrap();
+            match dial {
+                Dial::Pair(token) => {
+                    if let Some(p) = state.pending.as_mut().filter(|p| {
+                        p.token == token && matches!(p.setup, pairing::Setup::Connecting)
+                    }) {
+                        p.setup = pairing::Setup::Failed {
+                            error: if error.kind() == io::ErrorKind::Unsupported {
+                                VERSION_ERROR
+                            } else {
+                                UNREACHABLE
+                            },
+                        }
+                    }
+                }
+                Dial::Resume(saved) => {
+                    if let Some(p) = state
+                        .peers
+                        .get_mut(&saved.id)
+                        .filter(|p| p.record.grant == saved.grant && p.dialing)
+                    {
+                        let (phase, msg) = match error.kind() {
+                            io::ErrorKind::Unsupported => (Phase::Incompatible, VERSION_ERROR),
+                            io::ErrorKind::PermissionDenied => (Phase::Blocked, VERIFY_ERROR),
+                            _ => (Phase::Offline, OFFLINE),
+                        };
+                        p.lost(phase, msg)
+                    }
+                }
+            }
+        }
+    }
+
+    fn outgoing<P: Pipe>(&self, pipe: P, dial: &Dial) -> io::Result<()> {
+        let mut channel = Channel::open(pipe, &self.identity.private_key, true)?;
+        let (grant, new) = match dial {
+            Dial::Pair(_) => (Uuid::new_v4(), true),
+            Dial::Resume(saved) => {
+                if channel.remote_key != saved.key {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                (saved.grant, false)
+            }
+        };
+        channel.send(&self.hello(grant, new))?;
+        let hello: Hello = channel.receive(1024)?;
+        if !self.compatible(&hello) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        if hello.grant != grant || hello.new != new {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let id = match dial {
+            Dial::Pair(token) => self.enroll(&mut channel, *token, hello, true)?,
+            Dial::Resume(saved) if saved.id == hello.id => saved.id,
+            _ => return Err(io::ErrorKind::PermissionDenied.into()),
+        };
+        self.serve(channel, id, grant, true)
+    }
+
+    fn incoming(&self, stream: LocalStream) -> io::Result<()> {
+        stream.set_read_timeout(Some(Duration::from_secs(15)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+        let mut channel = Channel::open(stream, &self.identity.private_key, false)?;
+        let hello: Hello = channel.receive(1024)?;
+        let id = hello.id;
+        let grant = hello.grant;
+        if hello.new {
+            let token = self.claim().ok_or(io::ErrorKind::PermissionDenied)?;
+            if channel.send(&self.hello(grant, true)).is_err() {
+                self.fail(token, OFFLINE);
+                return Ok(());
+            }
+            self.enroll(&mut channel, token, hello, false)?;
+        } else {
+            let status = {
+                let mut state = self.state.lock().unwrap();
+                let peer = state.peers.get_mut(&id).filter(|p| {
+                    p.record.route.is_none()
+                        && p.record.key == channel.remote_key
+                        && p.record.grant == grant
+                });
+                if let Some(peer) = peer {
+                    if !self.compatible(&hello) {
+                        peer.lost(Phase::Incompatible, VERSION_ERROR);
+                        false
+                    } else {
+                        true
+                    }
+                } else {
+                    drop(state);
+                    // Signal a revoked relationship to the former dialer without
+                    // identifying this installation to an unrecognized peer.
+                    let mut refusal = self.hello(Uuid::nil(), false);
+                    refusal.id = Uuid::nil();
+                    refusal.name.clear();
+                    channel.send(&refusal)?;
+                    return Ok(());
+                }
+            };
+            channel.send(&self.hello(grant, false))?;
+            if !status {
+                return Ok(());
+            }
+        }
+        self.serve(channel, id, grant, false)
+    }
+}
+
+#[cfg(test)]
+mod tests;

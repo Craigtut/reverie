@@ -19,8 +19,8 @@
 //! persists for a later re-query"), so a oneshot channel per request is enough.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::domain::SessionId;
@@ -49,14 +49,42 @@ pub enum ApprovalCapability {
 }
 
 /// Identifies one pending request: the Reverie session plus the per-session
-/// permission id the hook server minted (`perm-<sequence>`), which also rides to
+/// permission id the hook server minted (`perm-<nonce>`), which also rides to
 /// the frontend on `awaitingPermission.id` so the card can name it back.
 pub type ApprovalKey = (SessionId, String);
+
+type Pending = Arc<Mutex<HashMap<ApprovalKey, Arc<Sender<ApprovalDecision>>>>>;
 
 /// Rendezvous between a blocked CLI hook and the user's Approve/Deny click.
 #[derive(Default)]
 pub struct ApprovalRegistry {
-    pending: Mutex<HashMap<ApprovalKey, Sender<ApprovalDecision>>>,
+    pending: Pending,
+}
+
+pub(crate) struct ApprovalWaiter {
+    pending: Pending,
+    key: ApprovalKey,
+    sender: std::sync::Weak<Sender<ApprovalDecision>>,
+    receiver: Receiver<ApprovalDecision>,
+}
+
+impl ApprovalWaiter {
+    pub(crate) fn wait(self, timeout: Duration) -> Option<ApprovalDecision> {
+        self.receiver.recv_timeout(timeout).ok()
+    }
+}
+
+impl Drop for ApprovalWaiter {
+    fn drop(&mut self) {
+        let mut guard = self.pending.lock().unwrap_or_else(|err| err.into_inner());
+        // An expired or abandoned wait must not remove a replacement.
+        if guard
+            .get(&self.key)
+            .is_some_and(|tx| self.sender.ptr_eq(&Arc::downgrade(tx)))
+        {
+            guard.remove(&self.key);
+        }
+    }
 }
 
 impl ApprovalRegistry {
@@ -69,15 +97,23 @@ impl ApprovalRegistry {
     /// Each call installs a fresh channel: a re-fired request for the same key
     /// simply replaces the prior waiter (which then times out harmlessly).
     pub fn wait(&self, key: ApprovalKey, timeout: Duration) -> Option<ApprovalDecision> {
-        let (tx, rx) = mpsc::channel();
-        {
-            let mut guard = self.pending.lock().unwrap_or_else(|err| err.into_inner());
-            guard.insert(key.clone(), tx);
-        }
-        let outcome = rx.recv_timeout(timeout).ok();
+        self.register(key).wait(timeout)
+    }
+
+    /// Install before publishing the matching activity update so even an
+    /// immediate decision can reach its waiter.
+    pub(crate) fn register(&self, key: ApprovalKey) -> ApprovalWaiter {
+        let (tx, receiver) = mpsc::channel();
+        let tx = Arc::new(tx);
+        let sender = Arc::downgrade(&tx);
         let mut guard = self.pending.lock().unwrap_or_else(|err| err.into_inner());
-        guard.remove(&key);
-        outcome
+        guard.insert(key.clone(), tx);
+        ApprovalWaiter {
+            pending: self.pending.clone(),
+            key,
+            sender,
+            receiver,
+        }
     }
 
     /// Hand a decision to a waiting request. Returns `true` iff a live waiter was
@@ -85,8 +121,8 @@ impl ApprovalRegistry {
     /// out, was already answered, or the session answers over a different channel
     /// (e.g. Cortex's decision file), in which case the caller routes elsewhere.
     pub fn resolve(&self, key: &ApprovalKey, decision: ApprovalDecision) -> bool {
-        let guard = self.pending.lock().unwrap_or_else(|err| err.into_inner());
-        match guard.get(key) {
+        let mut guard = self.pending.lock().unwrap_or_else(|err| err.into_inner());
+        match guard.remove(key) {
             Some(tx) => tx.send(decision).is_ok(),
             None => false,
         }
@@ -136,6 +172,18 @@ mod tests {
         let registry = ApprovalRegistry::new();
         let key = (session(), "perm-1".to_owned());
         assert_eq!(registry.wait(key, Duration::from_millis(20)), None);
+    }
+
+    #[test]
+    fn replaced_waiter_cannot_remove_or_resolve_its_successor() {
+        let registry = ApprovalRegistry::new();
+        let key = (session(), "perm-test".to_owned());
+        let old = registry.register(key.clone());
+        let new = registry.register(key.clone());
+        assert_eq!(old.wait(Duration::ZERO), None);
+        assert!(registry.resolve(&key, ApprovalDecision::Deny));
+        assert!(!registry.resolve(&key, ApprovalDecision::Allow));
+        assert_eq!(new.wait(Duration::ZERO), Some(ApprovalDecision::Deny));
     }
 
     #[test]

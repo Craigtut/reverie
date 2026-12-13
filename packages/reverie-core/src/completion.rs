@@ -207,7 +207,12 @@ fn run_with_timeout(
     cwd: &Path,
     timeout: Duration,
 ) -> Result<CommandOutput> {
-    let mut child = Command::new(executable)
+    #[cfg(windows)]
+    let (executable, entrypoint) = crate::agents::windows::executable(executable)?;
+    let mut command = Command::new(&executable);
+    #[cfg(windows)]
+    command.args(entrypoint);
+    let mut child = command
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
