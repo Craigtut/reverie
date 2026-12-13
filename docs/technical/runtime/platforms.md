@@ -4,6 +4,16 @@
 
 Windows is one full desktop deliverable. It must create native local work, control another machine and accept a Mac controlling a native Windows session. A Windows viewer alone does not meet the goal. Headless, mobile and accessory distribution are future work. Prove the dependency boundaries now.
 
+## macOS CLI history and resume
+
+On 2026-12-12, three installed CLIs ran in disposable homes with a loopback text fixture. The sandbox blocked external connections and Keychain access. For each CLI, a second process resumed by native ID. Its request contained the first prompt, the fixture reply and the follow-up. Both turns appeared in the original transcript.
+
+- Codex CLI 0.177.3 ran interactively in a PTY with `--cd` and `--ask-for-approval on-request`. The copied executable lacked its background server package, so both launch and `resume` used `--no-daemon`.
+- Claude Code 2.1.346 used print mode with `--session-id`, then `--resume` and the same UUID.
+- Cortex Code 0.9.0 used `exec --permission-mode ask` and `--resume` with a custom local provider. The fixture omitted model discovery. An explicit model worked.
+
+These checks covered the CLIs directly. Repeat through Reverie with installed helpers, interactive approvals and real accounts to qualify desktop continuity across an update.
+
 ## Native Windows development build
 
 The x64 [Windows configuration](../../../apps/desktop/src-tauri/tauri.windows.conf.json) builds one NSIS installer with the desktop, `ghostty-vt.dll`, three agent helpers and the SSH relay. Signed updater artifacts and in-app update checks stay off on Windows.
@@ -28,6 +38,8 @@ The Zig Debug DLL crashed two installed hosts in `simdutf::convert_utf8_to_utf32
 - The [NSIS hooks](../../../apps/desktop/src-tauri/native/installer.nsh) replace the default force-shutdown check for install and uninstall. They probe each installed payload for exclusive write access before changing files. With the original installed desktop acting as the terminal host, silent upgrade and uninstall both returned 2. The same process accepted input after reconnect. Individual locks on the DLL and each of the four helpers also blocked replacement. All installed hashes stayed unchanged. An unlocked upgrade from 0.8.0 to 0.8.1 succeeded.
 - [Private host images](../../../apps/desktop/src-tauri/src/terminal/host/windows_image.rs) keep the executable and DLL outside the installation while a terminal runs. The installer creates `reverie-hosts.lock` and records the host protocol under the per-user uninstall key. Hosts keep the marker open for reading. Uninstall, relocation and a protocol change require an unlocked marker. An in-place compatible update can replace the installed files after the desktop and any installed helper processes exit.
 - A temporary variant of the session host test launched a real ConPTY fixture from the installed 0.8.2 payload using the private image path. After releasing the parent marker handle and disconnecting the viewer, the 0.8.3 installer ran with `/S /NS /UPDATE`. The installed executable changed. Uninstall returned 2 while the host stayed active. The test reattached to the same child PID, delivered input, read its reply and stopped the run with an empty job. A separate held marker with an incompatible test protocol in the trial registry also blocked replacement. After the run, the upgraded app passed the window check again and a normal silent uninstall removed the installation.
+
+The [repeatable installer trial](windows-release.md#native-trial-result) now runs that live upgrade with optimized packages and verifies the hook, terminal reply and rollback.
 
 The [temporary SSH trial](implementation.md#batch-4-windows-and-multi-machine-work) verified that a viewer could reach a disposable owner's pipe through the relay, reconnect after interruption and disconnect. The updated NSIS script places `reverie-peer.exe` under the default per-user application directory. We verified the Mac dev bundle's ad hoc signature and relay location. The subsequent [installed desktop trial](implementation.md#installed-desktop-pairing) verified pairing, terminal input in both directions and reconnect with disposable CLI stand-ins.
 

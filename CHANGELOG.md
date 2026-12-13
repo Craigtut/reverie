@@ -20,6 +20,11 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 - Closing the window leaves agents running. Reopen Reverie after a crash or compatible update to reconnect to the same processes. Quit stops local sessions.
 - The tray shows sessions that need recovery and offers a retry. A damaged host record no longer prevents healthy sessions from reopening.
 
+### Fixed
+
+- Hiding a remote terminal clears pending input immediately, even if the viewer is still waiting for a reply.
+- The Mac updater rejects packages with conflicting files or an unexpected desktop executable before installation.
+
 ## [0.8.0] - 2026-12-11
 
 ### Added

@@ -4,13 +4,15 @@
 
 ## Current status
 
-The macOS desktop can replace its installed bundle while local terminals keep running. This covers the local user journey in batches 1 through 3. The later sections describe the target design and division of work. Use this table to distinguish implemented pieces from proposals.
+The development builds cover local session continuity, Windows hosting and two-way device access. Both installers have replaced a desktop while a terminal stayed live. The installed Mac and Windows desktops also ran paired sessions in the main workspace. The remaining release work needs trusted signing identities, interactive agent accounts and physical lock and wake checks. Keep Windows automatic updates disabled. See the [pre-release review](#pre-release-security-review) for the remaining checks by risk.
+
+The later batches describe the original plan. This table tracks the implementation.
 
 | Area | Implemented | Still open |
 | --- | --- | --- |
 | Launch and supervision | [Host](../../../apps/desktop/src-tauri/src/terminal/host/mod.rs) runs the same executable in a private mode. One lock protects the workspace owner and one protects each session. The [launch helper](../../../apps/desktop/src-tauri/src/terminal/host/launch.rs) holds the real command until the host saves the process identity. | A group with no identifiable leader stays protected until it exits. A descendant that starts a separate OS session can escape process group cleanup. |
 | Shared runtime | [Session supervision](../../../packages/reverie-core/src/session_supervision.rs) owns recovery decisions and workspace transitions. [Idle policy](../../../packages/reverie-core/src/idle_policy.rs) requires positive, matching activity and resume evidence. | The desktop still wires host IPC and activity watches and owns the lifecycle lock shared by local and remote commands. |
-| Windows development build | [Native qualification](platforms.md#native-windows-development-build) covers a single x64 installer, ConPTY, Job Object cleanup, private named pipes, and reconnect through the real desktop executable. Device capabilities hide unsupported voice and power controls. | An unsigned compatible upgrade preserved a live host. WebView2, close and reopen passed. Tray Quit passed with two working sessions. The [unsigned installer rehearsal](windows-release.md) passed locally. Verify signed installation and real CLI workflows. Windows updater artifacts stay off. |
+| Windows development build | [Native qualification](platforms.md#native-windows-development-build) covers a single x64 installer, ConPTY, Job Object cleanup, private named pipes, and reconnect through the real desktop executable. Device capabilities hide unsupported voice and power controls. | The [unsigned installer rehearsal](windows-release.md) preserved the same ConPTY process, verified the replacement hook and blocked incompatible downgrade and uninstall. After stop, rollback restored all six original files. WebView2, close and reopen passed. Tray Quit passed with two working sessions. Verify signed installation and real CLI workflows. Windows updater artifacts stay off. |
 | Device access | [Persistent pairing](connections.md#device-pairing-in-the-development-build) checks both installations and exact versions. The sidebar mixes active work in Now and groups Projects by computer. One SSH connection carries create, resume, stop, one-time decisions, [live terminals](connections.md#live-terminal-control) and [agent messages](connections.md#cross-device-mcp-messaging) both ways. | Installed development builds passed [two-way terminal control](#installed-desktop-pairing). Repeat with signed upgrades, credential recovery and real CLI accounts. |
 | Reconnection | [Startup](../../../apps/desktop/src-tauri/src/workspace_startup.rs) protects recorded rows during normalization. The [audit](../../../apps/desktop/src-tauri/src/terminal/runtime/audit.rs) isolates damaged records and retries delayed hosts. A separate launch record protects session identity. Healthy hosts stay usable. [The viewer](../../../apps/desktop/web/hooks/useTerminalRecovery.ts) binds by terminal ID and waits for a full frame. | The tray shows recovery details and offers retry. Missing or conflicting identity evidence can require restoring the original record. |
 | Agent integration | [Ingress](../../../apps/desktop/src-tauri/src/terminal/ingress.rs) keeps hook and bridge addresses alive. While detached, a host holds up to 64 lifecycle messages and eight permission requests with their original timeouts. | The queue is in memory. A host exit can lose pending messages and a lost acknowledgement can cause redelivery. Bridge mutations in flight are never retried automatically. Verify real CLIs and pending decisions across releases. |
@@ -30,6 +32,8 @@ An isolated pair of debug bundles used ad hoc Apple signatures and a disposable 
 - With one host suspended, the other session opened first. Resuming the delayed host restored it automatically. Cancelling a busy native Quit kept both alive. Confirming it stopped both groups.
 - A synthetic v29 workspace with committed data in the WAL retained session history and native references through migration and a second open. The second open created no additional backup.
 
+The repeatable [Mac upgrade rehearsal](updates-migration.md#rehearse-a-live-upgrade) also rejected altered bytes and the wrong signed version. With the valid archive, the Tauri updater replaced the temporary bundle while its viewer was disconnected. The original child accepted input, invoked the replacement hook and returned its PID in a terminal title. This trial runs below the WebView and uses a disposable updater key. Release CI checks the signed app and extracted archive before finishing the draft.
+
 ### Evidence after the lifecycle review
 
 - Blocked publication of the child identity on a real PTY launch. The test command never executed. With normal storage the same PID accepted input after reconnect.
@@ -37,7 +41,7 @@ An isolated pair of debug bundles used ad hoc Apple signatures and a disposable 
 - Simulated an update by preserving an expected terminal ID across a forced desktop restart while withholding its record. The app kept the journal and refused replacement. Restoring the record reattached the original process and cleared the journal.
 - Opened a private SQLite online copy of an installed v29 workspace. All pre-existing columns matched immediately after migration. The graph and native references survived normalization and a second boot. Restoring the retained backup and migrating again produced the same data. This exercised storage and workspace startup only. No CLI conversation was resumed.
 - Repeated the storage trial from v29 through v32 on a private online copy. The repository loaded the session graph twice. SQLite integrity and foreign key checks passed, including after restoring and upgrading the retained backup.
-- With fresh homes, network access blocked and no provider input, installed Mac Codex and Cortex reached sign-in with the adapter permission flags. Claude reached the welcome screen and exited offline. This only tests CLI startup.
+- With fresh homes, network access blocked and no provider input, installed Mac Codex and Cortex reached sign-in with the adapter permission flags. Claude reached the welcome screen and exited offline. Separately, [native history trials](platforms.md#macos-cli-history-and-resume) verified all three CLIs could reopen a conversation by ID against a loopback fixture.
 
 ## How to work
 
@@ -140,6 +144,10 @@ Repeat with real CLI accounts, including history and hook installation, after a 
 | 4G. [Pre-release security review](#pre-release-security-review) | Installed desktop builds | Record findings and remaining risks before enabling remote access in production. |
 
 Keep remote operations behind explicit enablement. Do not make installing SSH or Tailscale a prerequisite for local use. Confirm that a remote-capable build still launches with no network and no configured account. Mobile, USB and downloadable headless builds require separate product decisions after this milestone.
+
+### Viewer suspension
+
+A browser trial with a simulated peer caught an input race while the viewer waited for an outstanding poll. The viewer now clears its terminal and approval controls synchronously on hide, page exit or native suspension. A queued keystroke stayed local and a late launch result did not reopen the terminal. A new attachment required an explicit return. A changed native viewer epoch also invalidated the old view when the event was missed. Physical lock and wake remain unverified.
 
 ### Isolated device recovery
 
