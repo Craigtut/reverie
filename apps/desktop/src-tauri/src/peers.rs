@@ -25,7 +25,12 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use uuid::Uuid;
 
 #[derive(Default)]
-pub(crate) struct Peers(Mutex<Connections>);
+pub(crate) struct Peers {
+    state: Mutex<Connections>,
+    // OS key access can wait for a person. Serialize setup without blocking
+    // device snapshots, local work or Quit on a credential prompt.
+    setup: Mutex<()>,
+}
 #[derive(Default)]
 struct Connections {
     network: Option<Network>,
@@ -61,22 +66,13 @@ fn local_name() -> String {
 }
 
 impl Connections {
-    fn open(&mut self, app: &AppHandle, initiated: bool) -> Result<(), String> {
-        if self.network.is_some() || self.closed {
-            return Ok(());
-        }
-        self.failure = None;
-        if self.start(app, initiated).is_err() {
-            self.failure = Some(OpenFailure::Unavailable);
-            return Err(UNAVAILABLE.into());
-        }
-        Ok(())
-    }
-
-    fn start(&mut self, app: &AppHandle, initiated: bool) -> anyhow::Result<()> {
-        let owner = app.state::<Owner>();
-        let file = DeviceFile::new(&owner.root);
-        let (id, private_key, saved) = match file.inspect(initiated, vault::load)? {
+    fn start(
+        &mut self,
+        app: &AppHandle,
+        file: DeviceFile,
+        installation: Installation,
+    ) -> anyhow::Result<()> {
+        let (id, private_key, saved) = match installation {
             Installation::Idle => return Ok(()),
             Installation::MissingKey(missing) => {
                 self.failure = Some(OpenFailure::MissingKey(missing));
@@ -126,33 +122,74 @@ const UNAVAILABLE: &str =
     "Could not open saved devices. Check access to the system credential store and try again.";
 
 impl Peers {
-    fn main(&self, window: &WebviewWindow) -> Result<MutexGuard<'_, Connections>, String> {
+    fn check_window(window: &WebviewWindow) -> Result<(), String> {
         if window.label() != "main" {
             return Err("Use the main window.".into());
         }
-        self.0
+        Ok(())
+    }
+    fn lock(&self) -> Result<MutexGuard<'_, Connections>, String> {
+        self.state
             .lock()
             .map_err(|_| "Device access unavailable.".into())
     }
+    fn main(&self, window: &WebviewWindow) -> Result<MutexGuard<'_, Connections>, String> {
+        Self::check_window(window)?;
+        self.lock()
+    }
+    fn begin_setup(&self) -> Result<MutexGuard<'_, ()>, String> {
+        self.setup
+            .try_lock()
+            .map_err(|_| "Already checking device credentials.".into())
+    }
+    fn open(&self, app: &AppHandle, initiated: bool) -> Result<(), String> {
+        let _setup = self.begin_setup()?;
+        {
+            let state = self.lock()?;
+            if state.network.is_some() || state.closed {
+                return Ok(());
+            }
+        }
+        let file = DeviceFile::new(&app.state::<Owner>().root);
+        let installation = file.inspect(initiated, vault::load);
+        let mut state = self.lock()?;
+        if state.closed {
+            return Ok(());
+        }
+        state.failure = None;
+        installation
+            .and_then(|data| state.start(app, file, data))
+            .map_err(|_| {
+                state.failure = Some(OpenFailure::Unavailable);
+                UNAVAILABLE.to_owned()
+            })
+    }
     pub fn restore(app: AppHandle) {
         std::thread::spawn(move || {
-            let peers = app.state::<Self>();
-            if let Ok(mut state) = peers.0.lock() {
-                let _ = state.open(&app, false);
-            }
+            let _ = app.state::<Self>().open(&app, false);
         });
     }
     pub fn close(&self) {
-        if let Ok(mut state) = self.0.lock() {
+        if let Ok(mut state) = self.lock() {
             state.closed = true;
             state.network = None;
         }
     }
     fn pair(&self, window: &WebviewWindow, route: Option<Route>) -> Result<(), String> {
-        let mut state = self.main(window)?;
-        state.open(window.app_handle(), true)?;
-        state.network()?.pair(route).map_err(str::to_owned)
+        Self::check_window(window)?;
+        self.open(window.app_handle(), true)?;
+        self.lock()?.network()?.pair(route).map_err(str::to_owned)
     }
+}
+
+#[test]
+fn credential_wait_does_not_block_device_state_or_quit() {
+    let peers = Peers::default();
+    let _prompt = peers.begin_setup().unwrap();
+    assert!(peers.begin_setup().is_err());
+    assert!(peers.state.try_lock().is_ok());
+    peers.close();
+    assert!(peers.lock().unwrap().closed);
 }
 
 #[derive(serde::Serialize)]
@@ -192,7 +229,8 @@ pub(crate) fn peer_state(
 
 #[tauri::command(async)]
 pub(crate) fn peer_reload(window: WebviewWindow, peers: State<'_, Peers>) -> Result<(), String> {
-    peers.main(&window)?.open(window.app_handle(), false)
+    Peers::check_window(&window)?;
+    peers.open(window.app_handle(), false)
 }
 
 #[tauri::command(async)]
@@ -201,23 +239,30 @@ pub(crate) fn peer_reset_pairings(
     peers: State<'_, Peers>,
     token: Uuid,
 ) -> Result<(), String> {
-    let mut state = peers.main(&window)?;
-    if state.closed || state.network.is_some() {
-        return Err(UNAVAILABLE.into());
-    }
-    let Some(OpenFailure::MissingKey(missing)) = &state.failure else {
-        return Err(UNAVAILABLE.into());
+    Peers::check_window(&window)?;
+    let _setup = peers.begin_setup()?;
+    let missing = {
+        let mut state = peers.lock()?;
+        if state.closed || state.network.is_some() {
+            return Err(UNAVAILABLE.into());
+        }
+        match state.failure.take() {
+            Some(OpenFailure::MissingKey(missing)) => missing,
+            other => {
+                state.failure = other;
+                return Err(UNAVAILABLE.into());
+            }
+        }
     };
     let owner = window.state::<Owner>();
     if DeviceFile::new(&owner.root)
-        .reset(missing, token, vault::load)
+        .reset(&missing, token, vault::load)
         .is_err()
     {
         // Invalidate the confirmation. A fresh check may restore access.
-        state.failure = Some(OpenFailure::Unavailable);
+        peers.lock()?.failure = Some(OpenFailure::Unavailable);
         return Err(UNAVAILABLE.into());
     }
-    state.failure = None;
     Ok(())
 }
 
