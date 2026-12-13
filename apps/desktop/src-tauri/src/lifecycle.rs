@@ -3,49 +3,35 @@
 use crate::state::{Shutdown, ShutdownState};
 use crate::terminal::{host::Owner, runtime::TerminalSessionRuntime};
 use crate::{tray, updates};
-use std::{sync::Mutex, thread, time::Duration};
+use std::thread;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-#[derive(Default)]
-struct Attempt {
-    id: u64,
-    response: Option<Response>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Response {
-    Waiting,
-    Web,
-    Native,
-}
-
-#[derive(Default)]
-pub(crate) struct QuitRequests(Mutex<Attempt>);
-
-impl QuitRequests {
-    fn transition(&self, id: u64, from: Response, to: Option<Response>) -> bool {
-        let mut attempt = self.0.lock().unwrap();
-        if attempt.id != id || attempt.response != Some(from) {
-            return false;
-        }
-        attempt.response = to;
-        true
-    }
-}
+mod quit_requests;
+pub(crate) use quit_requests::QuitRequests;
 
 pub(crate) fn request_quit(app: &AppHandle) {
     if app.state::<ShutdownState>().get() != Shutdown::Open {
         return;
     }
-    let requests = app.state::<QuitRequests>();
-    let id = {
-        let mut attempt = requests.0.lock().unwrap();
-        if matches!(attempt.response, Some(Response::Waiting | Response::Native)) {
-            return;
+    let fallback = app.clone();
+    let Some(id) = app.state::<QuitRequests>().begin_with_timeout(move |id| {
+        let requests = fallback.state::<QuitRequests>();
+        if requests.fallback(
+            id,
+            || tray::counts(&fallback).has_sessions(),
+            confirm_native,
+        ) {
+            if let Err(message) = quit(&fallback) {
+                requests.failed(id);
+                rfd::MessageDialog::new()
+                    .set_title("Reverie couldn't quit")
+                    .set_description(message)
+                    .set_level(rfd::MessageLevel::Error)
+                    .show();
+            }
         }
-        attempt.id += 1;
-        attempt.response = Some(Response::Waiting);
-        attempt.id
+    }) else {
+        return;
     };
     tray::restore(app);
     let app = app.clone();
@@ -56,55 +42,41 @@ pub(crate) fn request_quit(app: &AppHandle) {
             "app_quit_requested",
             serde_json::json!({"requestId":id,"busy":busy}),
         );
-        thread::sleep(Duration::from_millis(1500));
-        let requests = app.state::<QuitRequests>();
-        if !requests.transition(id, Response::Waiting, Some(Response::Native)) {
-            return;
-        }
-        if tray::counts(&app).has_sessions() {
-            let choice = rfd::MessageDialog::new()
-                .set_title("Quit Reverie?")
-                .set_description("Quitting stops all local agents, including any unfinished work.")
-                .set_level(rfd::MessageLevel::Warning)
-                .set_buttons(rfd::MessageButtons::OkCancelCustom(
-                    "Quit and stop agents".into(),
-                    "Keep Reverie open".into(),
-                ))
-                .show();
-            if !matches!(choice,rfd::MessageDialogResult::Custom(ref label) if label=="Quit and stop agents")
-            {
-                requests.transition(id, Response::Native, None);
-                return;
-            }
-        }
-        if requests.transition(id, Response::Native, None) {
-            if let Err(message) = quit(&app) {
-                rfd::MessageDialog::new()
-                    .set_title("Reverie couldn't quit")
-                    .set_description(message)
-                    .set_level(rfd::MessageLevel::Error)
-                    .show();
-            }
-        }
     });
+}
+
+fn confirm_native() -> bool {
+    const QUIT: &str = "Quit and stop agents";
+    let choice = rfd::MessageDialog::new()
+        .set_title("Quit Reverie?")
+        .set_description("Quitting stops all local agents, including any unfinished work.")
+        .set_level(rfd::MessageLevel::Warning)
+        .set_buttons(rfd::MessageButtons::OkCancelCustom(
+            QUIT.into(),
+            "Keep Reverie open".into(),
+        ))
+        .show();
+    matches!(choice, rfd::MessageDialogResult::Custom(label) if label == QUIT)
 }
 
 #[tauri::command]
 pub(crate) fn acknowledge_quit(requests: State<'_, QuitRequests>, request_id: u64) -> bool {
-    requests.transition(request_id, Response::Waiting, Some(Response::Web))
+    requests.acknowledge(request_id)
 }
 
 #[tauri::command]
 pub(crate) async fn confirm_quit(app: AppHandle, request_id: u64) -> Result<(), String> {
-    if !app
-        .state::<QuitRequests>()
-        .transition(request_id, Response::Web, None)
-    {
+    if !app.state::<QuitRequests>().confirm_web(request_id) {
         return Err("This quit request has expired.".into());
     }
-    tauri::async_runtime::spawn_blocking(move || quit(&app))
+    let handle = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || quit(&handle))
         .await
-        .map_err(|e| e.to_string())?
+        .unwrap_or_else(|e| Err(e.to_string()));
+    if result.is_err() {
+        app.state::<QuitRequests>().failed(request_id);
+    }
+    result
 }
 
 fn quit(app: &AppHandle) -> Result<(), String> {
