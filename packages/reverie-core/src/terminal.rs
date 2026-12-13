@@ -122,7 +122,17 @@ pub struct TerminalPosition {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalHyperlink {
+    pub start_col: u16,
+    pub end_col: u16,
+    pub href: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TerminalRow {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hyperlinks: Vec<TerminalHyperlink>,
     pub index: u16,
     pub dirty: bool,
     pub cells: Vec<TerminalCell>,
@@ -209,6 +219,7 @@ mod tests {
     #[test]
     fn terminal_rows_preserve_renderable_cell_text() {
         let row = TerminalRow {
+            hyperlinks: vec![],
             index: 0,
             dirty: true,
             cells: vec![

@@ -104,6 +104,10 @@ class FrameReader {
     this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   }
 
+  remaining() {
+    return this.bytes.length - this.pos;
+  }
+
   u8(): number {
     const value = this.view.getUint8(this.pos);
     this.pos += 1;
@@ -190,6 +194,7 @@ export function decodeTerminalFrame(
     rows[i] = decodeRow(reader);
   }
 
+  decodeHyperlinks(reader, rows);
   const frame: TerminalFrame = {
     dirty,
     cols,
@@ -337,6 +342,7 @@ export function decodeRowBand(input: ArrayBuffer | ArrayBufferView | number[]): 
     rows[i] = { index: i, dirty: true, cells };
   }
 
+  decodeHyperlinks(reader, rows);
   return { generation, startId, rows };
 }
 
@@ -351,4 +357,20 @@ function base64ToBytes(base64: string): Uint8Array {
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
   return bytes;
+}
+
+// Older hosts and unlinked rows have no trailer. Ordinals refer to the rows
+// in this message, even for a partial frame with noncontiguous row indexes.
+function decodeHyperlinks(reader: FrameReader, rows: TerminalRow[]) {
+  while (reader.remaining() > 0) {
+    const row = rows[reader.u32()];
+    const startCol = reader.u16();
+    const endCol = reader.u16();
+    const length = reader.u16();
+    if (!row || endCol <= startCol || length > reader.remaining()) {
+      throw new Error('Invalid terminal hyperlink');
+    }
+    row.hyperlinks ??= [];
+    row.hyperlinks.push({ startCol, endCol, href: reader.utf8(length) });
+  }
 }

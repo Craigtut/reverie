@@ -40,6 +40,7 @@ const fixtureStorageKey = makeFixtureStorageKey();
 const recordedTerminalInputs: Array<{ terminalId: string; input: string }> = [];
 const frontendActivityEvents: Array<{ terminalId: string; active: boolean }> = [];
 const recordedRenderMetrics: RenderMetrics[] = [];
+const openedDocuments: string[] = [];
 let fixtureShell: WorkspaceShellSnapshot = loadFixtureShellSnapshot();
 // CLIs the user has switched off in the harness. Drives the same enabled/
 // disabled behavior as the real workspace pref so the settings toggle and the
@@ -200,6 +201,14 @@ export async function invokeBrowserFixture<T>(
       // The harness mirrors the real command so dragging the rail live-applies in
       // the browser loop; persistence across reload is verified in the real app.
       return setFixtureSidebarWidth(args) as T;
+    case 'resolve_terminal_document': {
+      // The browser fixture models one document and never touches the filesystem.
+      const target = readDirectArg<{ text: string }>(args, 'target');
+      return (target?.text === 'file:///fixture/guide.md' ? ['/fixture/guide.md'] : []) as T;
+    }
+    case 'open_terminal_document':
+      openedDocuments.push(readDirectArg<string>(args, 'path'));
+      return undefined as T;
     case 'open_url': {
       // In the browser harness there is no system opener; open a new tab so a
       // human can see the link resolve. The desktop build routes this to the
@@ -799,6 +808,7 @@ if (typeof window !== 'undefined') {
     frontendActivityEvents() {
       return frontendActivityEvents.slice();
     },
+    openedDocuments: () => openedDocuments.slice(),
     recordedInputs() {
       return recordedTerminalInputs.slice();
     },

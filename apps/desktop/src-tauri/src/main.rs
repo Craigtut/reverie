@@ -34,6 +34,7 @@ mod shutdown_marker;
 mod speech_commands;
 mod state;
 mod terminal;
+mod terminal_documents;
 mod tray;
 mod updates;
 mod webview_health;
@@ -539,6 +540,7 @@ fn main() {
             Ok(())
         })
         .manage(TerminalSessionRuntime::default())
+        .manage(terminal_documents::DocumentLinks::default())
         .manage(peers::Peers::default())
         .manage(WorkspaceBoot::default())
         .manage(ShutdownState::default())
@@ -638,6 +640,8 @@ fn main() {
             commands::webview_heartbeat,
             commands::power_status,
             commands::open_url,
+            terminal_documents::resolve_terminal_document,
+            terminal_documents::open_terminal_document,
             commands::open_input_monitoring_settings,
             commands::request_dispatch_input_monitoring,
             commands::system_home_dir,

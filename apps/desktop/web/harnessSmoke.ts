@@ -431,6 +431,7 @@ interface FixtureHook {
   emitRawTerminalFrame(terminalId: string, frame: TerminalFrame, seq?: number): void;
   finishTerminal(terminalId: string, childSuccess?: boolean): void;
   frontendActivityEvents(): Array<{ terminalId: string; active: boolean }>;
+  openedDocuments(): string[];
   recordedInputs(): Array<{ terminalId: string; input: string }>;
   recordedRenderMetrics(): RenderMetrics[];
 }
@@ -745,7 +746,7 @@ async function runTerminalInteractionScenario() {
   await flushDom();
 
   await expectCanvasPainted(canvas, 'terminal canvas paints the injected frame');
-  const pointer = (type: string, col: number, rowPx = 9, button = 0) => {
+  const pointer = (type: string, col: number, rowPx = 9, button = 0, shiftKey = false) => {
     const rect = canvas.getBoundingClientRect();
     canvas.dispatchEvent(
       new PointerEvent(type, {
@@ -753,6 +754,7 @@ async function runTerminalInteractionScenario() {
         cancelable: true,
         pointerId: 1,
         button,
+        shiftKey,
         clientX: rect.left + col * 9 + 1,
         clientY: rect.top + rowPx,
       }),
@@ -846,6 +848,28 @@ async function runTerminalInteractionScenario() {
   await expectTestId('menu-item-select-all', 'empty-grid menu offers Select all');
   expectAbsentTestId('menu-item-copy', 'empty-grid menu has no Copy');
   await closeMenu();
+
+  const linked = terminalFrameFromLines(['Read guide'], { alternateScreen: true });
+  linked.modes = { alternateScreen: true, mouseTracking: true };
+  linked.rows[0].hyperlinks = [{ startCol: 0, endCol: 10, href: 'file:///fixture/guide.md' }];
+  fixture.emitRawTerminalFrame(terminalId, linked);
+  await flushDom();
+  pointer('pointermove', 4, 9, 0, true);
+  await waitForTextIncludes(
+    'terminal-document-preview',
+    '/fixture/guide.md',
+    'Shift-hover previews the OSC 8 file',
+  );
+  const before = fixture.recordedInputs().length;
+  pointer('pointerdown', 4, 9, 0, true);
+  pointer('pointerup', 4, 9, 0, true);
+  await waitFor(
+    () => fixture.openedDocuments().at(-1) === '/fixture/guide.md',
+    'Shift-click opens the file',
+  );
+  if (fixture.recordedInputs().length !== before)
+    throw new Error('Document click leaked into the PTY');
+  assertions.push('Shift-click opens a labeled file outside the mouse-tracking TUI');
 }
 
 async function expectPrimaryDirtyPaintPreservesStablePixels(

@@ -1,6 +1,7 @@
 import type { TerminalRow } from '../../terminalTypes';
 import {
   terminalRowTextLayout,
+  terminalRowTextSlice,
   terminalTextRangeToCellSpan,
   type TerminalRowTextLayout,
 } from '../cellGeometry';
@@ -86,6 +87,17 @@ export function terminalLinks(
   end: number,
 ): BufferLinkSpan[] {
   const spans: BufferLinkSpan[] = [];
+  // An explicit OSC 8 destination owns its cells, even when the label
+  // resembles a different URL. Local files use the Shift gesture only.
+  for (let id = start; id < end; id++) {
+    const row = rows.get(id);
+    if (!row?.hyperlinks) continue;
+    for (const link of row.hyperlinks) {
+      if (!isOpenableUrl(link.href)) continue;
+      const text = terminalRowTextSlice(row, link.startCol, link.endCol - 1, cols);
+      spans.push({ row: id, ...link, text, explicit: true });
+    }
+  }
   const layouts = new Map<number, TerminalRowTextLayout>();
   function layout(id: number) {
     const row = rows.get(id);
@@ -128,6 +140,12 @@ export function terminalLinks(
         const to = Math.min(part.layout.text.length, link.end - part.offset);
         if (to <= from) continue;
         const span = terminalTextRangeToCellSpan(part.layout, from, to);
+        if (
+          rows
+            .get(part.row)
+            ?.hyperlinks?.some(h => h.startCol < span.endCol && span.startCol < h.endCol)
+        )
+          continue;
         spans.push({ row: part.row, ...span, href: link.href, text: label });
       }
     }

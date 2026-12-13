@@ -407,6 +407,7 @@ impl<'alloc, 'cb> GhosttyTerminalState<'alloc, 'cb> {
                 }
                 let band_index = absolute - start_row;
                 rows.push(TerminalRow {
+                    hyperlinks: row.hyperlinks,
                     index: band_index as u16,
                     dirty: true,
                     cells: row.cells,
@@ -523,8 +524,11 @@ fn changed_rows(
 }
 
 fn row_cells_changed(previous: &TerminalRow, current: &TerminalRow) -> bool {
-    previous.cells != current.cells
+    previous.cells != current.cells || previous.hyperlinks != current.hyperlinks
 }
+
+#[path = "ghostty_links.rs"]
+mod ghostty_links;
 
 fn extract_frame<'alloc, 'cb>(
     render_state: &mut RenderState<'alloc>,
@@ -556,7 +560,9 @@ fn extract_frame<'alloc, 'cb>(
     let mut rows = Vec::new();
     let mut row_index = 0_u16;
 
+    let mut links = ghostty_links::Collector::default();
     while let Some(row) = row_iteration.next() {
+        let linked = row.raw_row()?.has_hyperlink()?;
         let dirty = row.dirty()?;
         let mut cell_iteration = cell_iter.update(row)?;
         let mut cells = Vec::new();
@@ -572,6 +578,9 @@ fn extract_frame<'alloc, 'cb>(
                     continue;
                 }
             };
+            if linked && raw.has_hyperlink()? {
+                links.push(terminal, row_index, col, width);
+            }
             let has_text = raw.has_text()?;
             if !has_text && !raw.has_styling()? {
                 col = col.saturating_add(1);
@@ -601,6 +610,7 @@ fn extract_frame<'alloc, 'cb>(
         }
 
         rows.push(TerminalRow {
+            hyperlinks: links.finish_row(),
             index: row_index,
             dirty,
             cells,
@@ -1562,6 +1572,7 @@ mod tests {
             scrollback: TerminalScrollback::default(),
             rows: (0..rows)
                 .map(|index| TerminalRow {
+                    hyperlinks: vec![],
                     index,
                     dirty: true,
                     cells: Vec::new(),

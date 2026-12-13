@@ -73,7 +73,12 @@ import {
 } from '../store';
 import { TERMINAL_THEME } from '../themes/terminalTheme';
 import { CRT_GLASS_PRESET } from '../terminalCrt';
-import { openExternalUrl } from '../services/openApi';
+import {
+  openExternalUrl,
+  resolveTerminalDocument,
+  openTerminalDocument,
+} from '../services/openApi';
+import { createDocumentGestures } from '../terminal/interaction/documentGestures';
 import {
   createTerminalController,
   terminalFrameMatchesSurface,
@@ -603,10 +608,24 @@ export function useTerminalSession(params: {
   // contextmenu callback is dispatched through a ref so it always sees the latest
   // services without recreating the (long-lived) interaction controller.
   const contextMenuHandlerRef = useRef<(context: ContextMenuContext) => void>(() => {});
+  const [contextMenu, setContextMenu] = useState<MenuModel | null>(null);
+  const [documentPreview, setDocumentPreview] = useState<string | null>(null);
   const interactionRef = useRef<TerminalInteraction | null>(null);
   if (interactionRef.current === null) {
     interactionRef.current = createTerminalInteraction({
       port: controller,
+      documents: createDocumentGestures({
+        controller,
+        session: () => {
+          const id = useNavigationStore.getState().selectedSessionId;
+          return useShellStore.getState().shell.sessions.find(s => s.id === id) ?? null;
+        },
+        resolve: hit => resolveTerminalDocument(hit.sessionId, hit.target),
+        open: openTerminalDocument,
+        notice: message => useOverlayStore.getState().pushToast({ message }),
+        preview: setDocumentPreview,
+        menu: setContextMenu,
+      }),
       onContextMenu: context => contextMenuHandlerRef.current(context),
       onActivateLink: href => {
         void openExternalUrl(href).catch(error =>
@@ -619,7 +638,6 @@ export function useTerminalSession(params: {
     });
   }
   const interaction = interactionRef.current;
-  const [contextMenu, setContextMenu] = useState<MenuModel | null>(null);
 
   const surfaceMode = useNavigationStore(s => s.surfaceMode);
   const creationMode = useNavigationStore(s => s.creationMode);
@@ -711,6 +729,8 @@ export function useTerminalSession(params: {
   // coordinates. Keyed on the session id only, so a resize repaint never clears.
   // biome-ignore lint/correctness/useExhaustiveDependencies: session id is the trigger.
   useEffect(() => {
+    interaction.resetDocuments();
+    setContextMenu(null);
     controller.resetInteraction();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- session id is the trigger
   }, [selectedSessionId]);
@@ -2322,6 +2342,7 @@ export function useTerminalSession(params: {
     activateSession,
     autostartSession,
     contextMenu,
+    documentPreview,
     closeContextMenu: () => setContextMenu(null),
     forwardWheel,
     scrollbar: {

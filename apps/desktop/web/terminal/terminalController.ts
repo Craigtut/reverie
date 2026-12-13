@@ -2399,6 +2399,12 @@ export function createTerminalController(options: TerminalControllerOptions) {
         col: 0,
       };
     },
+    getDocumentSessionId: () => activeSessionId,
+    getDocumentRow(index: number): TerminalRow | undefined {
+      return activeBuffer
+        ? activeBuffer.rowsById.get(index)
+        : lastComposite?.rows.find(row => row.index === index);
+    },
     getComposite(): TerminalFrame | null {
       if (activeBuffer) {
         return frameFromBufferAbsoluteWindow(

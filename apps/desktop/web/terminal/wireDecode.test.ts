@@ -237,3 +237,14 @@ describe('decodeRowBand (golden cross-check with Rust encoder)', () => {
     expect(() => decodeRowBand(bad.buffer)).toThrow(/unexpected message kind/);
   });
 });
+
+it('decodes optional link spans on both messages and rejects partial URIs', () => {
+  const href = 'file:///a.md';
+  const trailer = [0, 0, 0, 0, 0, 0, 1, 0, href.length, 0, ...new TextEncoder().encode(href)];
+  const links = [{ startCol: 0, endCol: 1, href }];
+  expect(decodeTerminalFrame([...GOLDEN_BYTES, ...trailer]).frame.rows[0].hyperlinks).toEqual(
+    links,
+  );
+  expect(decodeRowBand([...GOLDEN_BAND_BYTES, ...trailer]).rows[0].hyperlinks).toEqual(links);
+  expect(() => decodeRowBand([...GOLDEN_BAND_BYTES, ...trailer.slice(0, -1)])).toThrow();
+});

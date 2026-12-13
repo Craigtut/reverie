@@ -35,6 +35,7 @@ type TerminalSurfaceHandle = Pick<
   | 'handleTerminalPaste'
   | 'followLiveTerminalOutput'
   | 'contextMenu'
+  | 'documentPreview'
   | 'closeContextMenu'
   | 'scrollbar'
 >;
@@ -212,6 +213,13 @@ export function TerminalSurface({
             agentKind={session.agentKind}
           />
         </SessionPermissionBanner>
+      ) : null}
+      {terminal.documentPreview ? (
+        <div className={documentPreviewClass} data-testid="terminal-document-preview">
+          <Typography variant="smallBody" tone="default">
+            {terminal.documentPreview}
+          </Typography>
+        </div>
       ) : null}
       <TerminalContextMenu model={terminal.contextMenu} onClose={terminal.closeContextMenu} />
     </TerminalPanel>
@@ -621,4 +629,18 @@ const jumpToLatestButtonClass = css({
     outline: '2px solid var(--line-strong)',
     outlineOffset: '3px',
   },
+});
+
+const documentPreviewClass = css({
+  position: 'absolute',
+  bottom: '8px',
+  left: '8px',
+  maxWidth: 'calc(100% - 16px)',
+  overflowWrap: 'anywhere',
+  padding: '5px 10px',
+  border: '1px solid var(--line-strong)',
+  borderRadius: '8px',
+  background: 'var(--surface-1)',
+  pointerEvents: 'none',
+  zIndex: 8,
 });

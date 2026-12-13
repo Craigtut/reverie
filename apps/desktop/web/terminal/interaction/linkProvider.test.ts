@@ -87,3 +87,14 @@ describe('terminalLinks', () => {
     ]);
   });
 });
+
+it('uses OSC 8 web targets and never guesses a URL inside an explicit file link', () => {
+  const cells = Array.from('Link https://example.com', (text, col) => ({ text, col }));
+  const hyperlinks = [
+    { startCol: 0, endCol: 4, href: 'https://example.org' },
+    { startCol: 5, endCol: 24, href: 'file:///a.md' },
+  ];
+  expect(terminalLinks(new Map([[3, { index: 3, cells, hyperlinks }]]), 30, 3, 4)).toEqual([
+    { row: 3, ...hyperlinks[0], text: 'Link', explicit: true },
+  ]);
+});

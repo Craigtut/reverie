@@ -181,6 +181,7 @@ export function frameForSurface(frame: TerminalFrame, surface: TerminalSurface):
     return {
       index,
       dirty: source?.dirty ?? true,
+      hyperlinks: source?.hyperlinks,
       cells:
         source?.cells
           .filter(cell => cell.col < surface.cols)

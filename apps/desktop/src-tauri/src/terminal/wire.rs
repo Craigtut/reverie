@@ -29,6 +29,9 @@ use reverie_core::terminal::{
 const KIND_FRAME: u8 = 1;
 const KIND_ROW_BAND: u8 = 2;
 
+#[path = "wire_links.rs"]
+mod wire_links;
+
 /// The decoded result of [`decode_frame`]: the frame plus the generation marker
 /// it was stamped with. Used by tests to assert the full round-trip.
 ///
@@ -199,6 +202,7 @@ pub fn encode_frame(frame: &TerminalFrame, generation: u32) -> Vec<u8> {
         encode_row(&mut out, row);
     }
 
+    wire_links::encode(&mut out, &frame.rows);
     out
 }
 
@@ -377,6 +381,7 @@ pub fn encode_row_band(rows: &[TerminalRow], generation: u32, start_id: u64) -> 
             encode_cell(&mut out, cell);
         }
     }
+    wire_links::encode(&mut out, rows);
     out
 }
 
@@ -503,6 +508,7 @@ pub fn decode_frame(bytes: &[u8]) -> Result<DecodedFrameMessage, WireDecodeError
         rows.push(decode_row(&mut reader)?);
     }
 
+    wire_links::decode(&mut reader, &mut rows)?;
     Ok(DecodedFrameMessage {
         generation,
         frame: TerminalFrame {
@@ -540,12 +546,14 @@ pub fn decode_row_band(bytes: &[u8]) -> Result<DecodedRowBand, WireDecodeError> 
             cells.push(decode_cell(&mut reader)?);
         }
         rows.push(TerminalRow {
+            hyperlinks: vec![],
             index: index as u16,
             dirty: true,
             cells,
         });
     }
 
+    wire_links::decode(&mut reader, &mut rows)?;
     Ok(DecodedRowBand {
         generation,
         start_id,
@@ -632,6 +640,7 @@ fn decode_row(reader: &mut Reader<'_>) -> Result<TerminalRow, WireDecodeError> {
         cells.push(decode_cell(reader)?);
     }
     Ok(TerminalRow {
+        hyperlinks: vec![],
         index,
         dirty,
         cells,
@@ -693,6 +702,14 @@ mod tests {
         TerminalColor { r, g, b }
     }
 
+    fn test_link() -> reverie_core::terminal::TerminalHyperlink {
+        reverie_core::terminal::TerminalHyperlink {
+            start_col: 0,
+            end_col: 1,
+            href: "file:///a.md".into(),
+        }
+    }
+
     /// A frame that exercises every encoded shape: wide cells, multi-codepoint
     /// graphemes, every style bit, each underline kind, optional fg/bg present
     /// and absent, a cursor with a position, and every mode flag set.
@@ -731,6 +748,7 @@ mod tests {
 
         let mut rows = vec![
             TerminalRow {
+                hyperlinks: vec![],
                 index: 0,
                 dirty: true,
                 cells: vec![
@@ -795,6 +813,7 @@ mod tests {
                 ],
             },
             TerminalRow {
+                hyperlinks: vec![],
                 index: 1,
                 dirty: false,
                 cells: underline_cells,
@@ -802,6 +821,7 @@ mod tests {
         ];
         // An empty (cleared) row with no cells, to cover the zero-cell path.
         rows.push(TerminalRow {
+            hyperlinks: vec![],
             index: 2,
             dirty: true,
             cells: Vec::new(),
@@ -844,7 +864,8 @@ mod tests {
 
     #[test]
     fn round_trips_an_exhaustive_frame() {
-        let frame = exhaustive_frame();
+        let mut frame = exhaustive_frame();
+        frame.rows[0].hyperlinks.push(test_link());
         let generation = 0xDEAD_BEEF;
         let bytes = encode_frame(&frame, generation);
         let decoded = decode_frame(&bytes).expect("decode should succeed");
@@ -920,6 +941,7 @@ mod tests {
                 oldest_id: 0,
             },
             rows: vec![TerminalRow {
+                hyperlinks: vec![],
                 index: 0,
                 dirty: true,
                 cells: vec![
@@ -1038,6 +1060,7 @@ mod tests {
     fn band_rows() -> Vec<TerminalRow> {
         vec![
             TerminalRow {
+                hyperlinks: vec![],
                 // The band drops per-row index/dirty on the wire; the decoder
                 // reconstructs index = offset within the band, dirty = true.
                 index: 0,
@@ -1082,6 +1105,7 @@ mod tests {
                 ],
             },
             TerminalRow {
+                hyperlinks: vec![],
                 index: 1,
                 dirty: true,
                 cells: Vec::new(),
@@ -1091,7 +1115,8 @@ mod tests {
 
     #[test]
     fn round_trips_a_row_band() {
-        let rows = band_rows();
+        let mut rows = band_rows();
+        rows[0].hyperlinks.push(test_link());
         let generation = 0xABCD_1234;
         let start_id: u64 = 4_096;
         let bytes = encode_row_band(&rows, generation, start_id);
@@ -1128,6 +1153,7 @@ mod tests {
     fn golden_band_rows() -> Vec<TerminalRow> {
         vec![
             TerminalRow {
+                hyperlinks: vec![],
                 index: 0,
                 dirty: true,
                 cells: vec![TerminalCell {
@@ -1150,6 +1176,7 @@ mod tests {
                 }],
             },
             TerminalRow {
+                hyperlinks: vec![],
                 index: 1,
                 dirty: true,
                 cells: Vec::new(),

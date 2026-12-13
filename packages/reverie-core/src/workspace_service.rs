@@ -147,6 +147,11 @@ impl WorkspaceService {
         Ok(())
     }
 
+    /// Read one local session without probing unrelated project folders.
+    pub fn session(&self, id: SessionId) -> Result<Option<Session>> {
+        Ok(self.repo.get_session(id)?)
+    }
+
     pub fn snapshot(&self) -> Result<WorkspaceSnapshot> {
         // Never publish a half-reordered graph or partially moved folder.
         let mut snapshot = {

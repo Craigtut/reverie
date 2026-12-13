@@ -34,6 +34,9 @@ use crate::activity_source::{ActivitySourceKind, Fidelity};
 use crate::reentry_context::{ReentryBudget, ReentryContext, ReentryEntry};
 use crate::session_log::{LogReadMode, SessionLogFold, SessionLogSource};
 
+mod links;
+pub use links::CodexDocumentLinks;
+
 const ACTIVITY_VERSION: u32 = 1;
 
 /// How many leading lines to scan for the `session_meta` record. It is always

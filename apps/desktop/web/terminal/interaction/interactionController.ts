@@ -1,5 +1,7 @@
 import type { TerminalFrame, TerminalModes } from '../../terminalTypes';
 import type { TerminalSurface } from '../../terminalScrollback';
+import { sameDocument, type DocumentGestures } from './documentGestures';
+import type { DocumentHit } from './documentTarget';
 import { applyCrtWarp, pointToCell } from './geometry';
 import {
   encodeSgrMouseEvent,
@@ -51,6 +53,7 @@ export interface ContextMenuContext {
 
 export interface TerminalInteractionOptions {
   port: TerminalInteractionPort;
+  documents?: DocumentGestures;
   onContextMenu?: (context: ContextMenuContext) => void;
   // Activate a link (plain click on a URL). The host opens it externally.
   onActivateLink?: (href: string) => void;
@@ -82,7 +85,7 @@ function unionRange(a: SelectionRange, b: SelectionRange): SelectionRange {
 }
 
 export function createTerminalInteraction(options: TerminalInteractionOptions) {
-  const { port, onContextMenu, onActivateLink, sendMouseInput } = options;
+  const { port, documents, onContextMenu, onActivateLink, sendMouseInput } = options;
 
   let attachedCanvas: HTMLCanvasElement | null = null;
   let dragging = false;
@@ -91,6 +94,8 @@ export function createTerminalInteraction(options: TerminalInteractionOptions) {
   let anchorCell: BufferCell | null = null;
   let anchorRange: SelectionRange | null = null; // for word/line modes
   let downLink: BufferLinkSpan | null = null; // link under the press, for click-to-open
+  let downDocument: DocumentHit | null = null;
+  let lastPointer: PointerEvent | null = null;
   let activePointerId: number | null = null;
   let lastDownTime = 0;
   let lastDownCell: BufferCell | null = null;
@@ -278,7 +283,11 @@ export function createTerminalInteraction(options: TerminalInteractionOptions) {
   function onPointerDown(event: PointerEvent) {
     // A visible link is a viewer action, even when the CLI reports mouse events.
     const cell = event.button === 0 ? cellAtEvent(event) : null;
-    const link = cell && onActivateLink ? port.linkAt(cell) : null;
+    const web = cell && onActivateLink ? port.linkAt(cell) : null;
+    // Keep normal mouse reports for TUI-owned labels. A bare URL keeps
+    // Reverie's existing one-click behavior.
+    const link = web?.explicit && web.text !== web.href && mouseTrackingEnabled(event) ? null : web;
+    downDocument = cell && !web && event.shiftKey ? (documents?.hit(cell) ?? null) : null;
     if (!link && beginMouseTracking(event)) return;
     if (event.button !== 0) return; // primary button only; right-click -> contextmenu
     port.focusCanvas();
@@ -328,23 +337,43 @@ export function createTerminalInteraction(options: TerminalInteractionOptions) {
 
   // Hover handling for links: outside a drag, track the link under the pointer
   // and swap the cursor to a pointer over it.
-  function updateHover(event: PointerEvent) {
+  function updateHover(event: PointerEvent, shift = event.shiftKey) {
     const cell = cellAtEvent(event);
     const link = cell ? port.linkAt(cell) : null;
-    port.setHoverLink(link);
+    const doc = shift && cell && !link ? (documents?.hit(cell) ?? null) : null;
+    documents?.hover(doc);
+    port.setHoverLink(link ?? doc);
     const canvas = port.getCanvas();
-    if (canvas) canvas.style.cursor = link ? 'pointer' : '';
+    if (canvas) {
+      canvas.style.cursor = link || doc ? 'pointer' : '';
+      canvas.title = link?.explicit ? link.href : '';
+    }
+  }
+
+  function shiftChanged(event: KeyboardEvent) {
+    if (lastPointer && event.key === 'Shift' && !dragging && trackingButton === null)
+      updateHover(lastPointer, event.shiftKey);
   }
 
   function clearHover() {
+    lastPointer = null;
+    documents?.hover(null);
     port.setHoverLink(null);
     const canvas = port.getCanvas();
-    if (canvas) canvas.style.cursor = '';
+    if (canvas) {
+      canvas.style.cursor = '';
+      canvas.title = '';
+    }
   }
 
   function onPointerMove(event: PointerEvent) {
+    lastPointer = event;
     if (moveMouseTracking(event)) return;
     if (dragging) {
+      if (downDocument && !sameCell(anchorCell, cellAtEvent(event))) {
+        downDocument = null;
+        documents?.hover(null);
+      }
       pendingEvent = event;
       return;
     }
@@ -353,7 +382,7 @@ export function createTerminalInteraction(options: TerminalInteractionOptions) {
 
   function endDrag(event: PointerEvent) {
     if (endMouseTracking(event)) return;
-    if (!dragging) return;
+    if (!dragging || event.pointerId !== activePointerId) return;
     dragging = false;
     stopDragLoop();
     // Settle the selection on the pointer's final position.
@@ -368,9 +397,18 @@ export function createTerminalInteraction(options: TerminalInteractionOptions) {
       const cell = cellAtEvent(event);
       if (downLink && cell && port.linkAt(cell)?.href === downLink.href)
         onActivateLink?.(downLink.href);
-      else port.setSelection(null);
+      else if (
+        downDocument &&
+        cell &&
+        documents &&
+        sameDocument(downDocument, documents.hit(cell))
+      ) {
+        void documents.activate(downDocument, event);
+      } else port.setSelection(null);
     }
     downLink = null;
+    downDocument = null;
+    if (!event.shiftKey || moved || event.type === 'pointercancel') clearHover();
   }
 
   function onContextMenuEvent(event: MouseEvent) {
@@ -388,6 +426,10 @@ export function createTerminalInteraction(options: TerminalInteractionOptions) {
     if (!canvas || canvas === attachedCanvas) return;
     detach();
     attachedCanvas = canvas;
+    canvas.ownerDocument?.addEventListener('keydown', shiftChanged, true);
+    canvas.ownerDocument?.addEventListener('keyup', shiftChanged, true);
+    canvas.ownerDocument?.defaultView?.addEventListener('blur', clearHover);
+    canvas.addEventListener('wheel', clearHover);
     canvas.addEventListener('pointerdown', onPointerDown);
     canvas.addEventListener('pointermove', onPointerMove);
     canvas.addEventListener('pointerup', endDrag);
@@ -403,6 +445,15 @@ export function createTerminalInteraction(options: TerminalInteractionOptions) {
     lastTrackingCell = null;
     const canvas = attachedCanvas;
     if (!canvas) return;
+    documents?.reset();
+    dragging = false;
+    downLink = null;
+    downDocument = null;
+    pendingEvent = null;
+    canvas.ownerDocument?.removeEventListener('keydown', shiftChanged, true);
+    canvas.ownerDocument?.removeEventListener('keyup', shiftChanged, true);
+    canvas.ownerDocument?.defaultView?.removeEventListener('blur', clearHover);
+    canvas.removeEventListener('wheel', clearHover);
     canvas.removeEventListener('pointerdown', onPointerDown);
     canvas.removeEventListener('pointermove', onPointerMove);
     canvas.removeEventListener('pointerup', endDrag);
@@ -416,6 +467,11 @@ export function createTerminalInteraction(options: TerminalInteractionOptions) {
   return {
     attach,
     detach,
+    resetDocuments() {
+      documents?.reset();
+      downDocument = null;
+      clearHover();
+    },
     // Imperative helpers the hook wires to keyboard/menu actions.
     selectAll() {
       port.selectAll();

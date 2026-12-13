@@ -47,3 +47,11 @@ It does not own or persist history, does not parse or reflow, and does not reach
 ## Motion
 
 No animation inside the paint loop. Terminal content animation is whatever the CLI draws through VT (the core handles it, the renderer just paints the result). Shell-level motion (panels, transitions) is separate from the terminal paint loop. This is a guardrail: the paint loop stays a dumb, fast cell painter.
+
+## Opening documents from a terminal
+
+Shift-hover previews a local document and Shift-click opens it in the default app. Ordinary clicks on document labels reach a mouse-tracking TUI. Shift-drag still selects. Web links use the existing HTTP(S) opener. Explicit OSC 8 targets own their cells even if the label looks like a different URL.
+
+The local input island reads the pointed row on demand. It uses an OSC 8 target first. For underlined Codex labels without a URI, it asks Rust for exact Markdown label matches from assistant messages in that session's verified rollout. Rust caches only link pairs for the last queried file and incrementally reads appended records. Repeated labels with distinct files open a chooser. Unavailable or partially rendered labels can fail to resolve. Visible paths work independently of agent metadata, relative to the session working directory. Line and column suffixes identify the file but do not position the editor.
+
+The native opener rechecks the canonical path and accepts supported regular, non-executable files only. Peer input has no local document resolver. No terminal transcript or file index is persisted.

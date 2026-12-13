@@ -24,7 +24,14 @@ export interface TerminalCell {
   style?: TerminalCellStyle;
 }
 
+export interface TerminalHyperlink {
+  startCol: number;
+  endCol: number;
+  href: string;
+}
+
 export interface TerminalRow {
+  hyperlinks?: TerminalHyperlink[];
   index: number;
   dirty?: boolean;
   cells: TerminalCell[];

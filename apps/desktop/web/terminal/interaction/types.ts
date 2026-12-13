@@ -54,6 +54,7 @@ export interface LinkTarget {
 // A detected link in buffer coordinates: one row, [startCol, endCol). The
 // terminal controller stores these so hover/underline/click can resolve quickly.
 export interface BufferLinkSpan {
+  explicit?: boolean;
   text?: string;
   row: number;
   startCol: number;

@@ -44,6 +44,7 @@ libghostty-vt = { version = "=0.2.0", default-features = false, features = ["lin
 # the wrapper so the resolved feature set is unchanged.
 libghostty-vt-sys = { version = "=0.2.0", default-features = false, features = ["link-dynamic"] }
 portable-pty = "0.9"
+percent-encoding = "2"
 reverie-core = { path = "../../../packages/reverie-core" }
 reverie-persistence = { path = "../../../packages/reverie-persistence" }
 reverie-speech = { path = "../../../packages/reverie-speech" }

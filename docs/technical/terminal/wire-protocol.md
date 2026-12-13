@@ -65,6 +65,12 @@ Color  = u8 r, u8 g, u8 b
 
 Generation rules: the frontend tracks the latest generation it has seen. A `Full` frame adopts its generation and rebuilds the mirror; a frame whose generation is older than the latest is dropped; a resize bumps the backend generation and is immediately followed by a `Full` frame. Control and lifecycle messages (`terminal_stream_started`, `terminal_exit`, `terminal_failed`, title, bell) stay low-rate JSON events for now; only the frame stream is binary. The decoder is shared between the Tauri Channel path and the harness bridge's transport, so both exercise the same wire format.
 
+### Optional OSC 8 links
+
+Frames and history replies can end with a sequence of hyperlink spans after all rows. Each span is a little-endian `u32 row_ordinal, u16 start_col, u16 end_col, u16 uri_length` followed by the UTF-8 URI bytes. Columns use a half-open interval. The ordinal indexes the rows in this message, including sparse diffs. A changed URI alone makes the row dirty. A replacement row with no links clears its previous links.
+
+The message boundary ends the sequence. Unlinked frames stay byte-for-byte identical. Older viewers stop after the cells, and older hosts send no trailer. Ghostty supplies the URI from the pinned viewport, with a 16 KiB limit per destination and roughly 1 MiB of link metadata per message.
+
 ## Transport
 
 Use Tauri 2's binary-capable, ordered transports:

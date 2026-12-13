@@ -210,3 +210,56 @@ describe('createTerminalInteraction mouse tracking', () => {
     expect(onContextMenu).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('document gestures in a mouse-tracking TUI', () => {
+  function setup() {
+    const { canvas, dispatch } = createCanvasHarness();
+    const { port } = createPort(canvas, { mouseTracking: true });
+    const sendMouseInput = vi.fn();
+    const doc = {
+      row: 2,
+      startCol: 0,
+      endCol: 8,
+      href: 'guide.md',
+      sessionId: 's',
+      target: { kind: 'path' as const, text: 'guide.md' },
+    };
+    const documents = {
+      hit: vi.fn(() => doc),
+      activate: vi.fn(async () => {}),
+      hover: vi.fn(),
+      reset: vi.fn(),
+    };
+    createTerminalInteraction({ port, sendMouseInput, documents }).attach();
+    return { canvas, dispatch, port, sendMouseInput, documents, doc };
+  }
+  it('reserves a normal click for the CLI and a Shift-click for the document', () => {
+    const { canvas, dispatch, documents, sendMouseInput } = setup();
+    dispatch('pointerdown', pointerEvent());
+    dispatch('pointerup', pointerEvent());
+    expect(sendMouseInput).toHaveBeenCalledTimes(2);
+    expect(documents.activate).not.toHaveBeenCalled();
+    const shift = pointerEvent({ shiftKey: true });
+    dispatch('pointermove', shift);
+    expect(canvas.style.cursor).toBe('pointer');
+    dispatch('pointerdown', shift);
+    dispatch('pointerup', shift);
+    expect(sendMouseInput).toHaveBeenCalledTimes(2);
+    expect(documents.activate).toHaveBeenCalledTimes(1);
+  });
+  it('keeps Shift-drag local and never opens the file', () => {
+    const { dispatch, port, documents, sendMouseInput } = setup();
+    dispatch('pointerdown', pointerEvent({ shiftKey: true }));
+    dispatch('pointerup', pointerEvent({ shiftKey: true, clientX: 165 }));
+    expect(port.getSelection()).toEqual({ start: { row: 2, col: 2 }, end: { row: 2, col: 6 } });
+    expect(documents.activate).not.toHaveBeenCalled();
+    expect(sendMouseInput).not.toHaveBeenCalled();
+  });
+  it('ignores a changed destination between press and release', () => {
+    const { dispatch, documents, doc } = setup();
+    dispatch('pointerdown', pointerEvent({ shiftKey: true }));
+    documents.hit.mockReturnValue({ ...doc, href: 'other.md' });
+    dispatch('pointerup', pointerEvent({ shiftKey: true }));
+    expect(documents.activate).not.toHaveBeenCalled();
+  });
+});

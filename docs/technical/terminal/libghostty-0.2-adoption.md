@@ -139,7 +139,7 @@ These are shell-quality improvements, not product model changes.
 
 Recommended path:
 
-- Extend the wire model with optional hyperlink spans once copy and selection are stable.
+- Implemented optional OSC 8 hyperlink spans on frames and history replies. See [the wire format](wire-protocol.md#optional-osc-8-links) and [document gestures](frontend.md#opening-documents-from-a-terminal).
 - Use semantic prompt/content only for terminal interactions such as selecting command output or click-to-move-cursor support. Do not let this push Reverie toward IDE behavior.
 
 ## Deferred adoption
