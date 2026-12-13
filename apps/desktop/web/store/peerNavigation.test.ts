@@ -416,7 +416,7 @@ describe('remote session controls', () => {
     expect(row).toContain('Needs permission');
     const live = render(peer, 's');
     expect(live).toMatch(/session-tabs.*Read.*notes.md.*Deny.*Approve.*live-terminal/);
-    expect(live).not.toMatch(/<dialog|Open terminal|Detach|data-drop-zone/);
+    expect(live).not.toMatch(/<dialog|Open terminal|Detach|data-drop-zone|>Office<|>Stop</);
     expect(render(peer, 'finished')).toContain('Resuming Previous');
     expect(render(peer, 'finished')).not.toContain('Resume session');
     expect(render(peer, 'finished')).not.toMatch(/Approve|notes.md/);

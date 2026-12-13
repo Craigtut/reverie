@@ -4,7 +4,7 @@ import { css } from '../../styled-system/css';
 import type { PeerDevice } from '../../hooks/usePeerState';
 import { Typography } from '../primitives/Typography';
 import { isInPlayState } from '../../domain';
-import { archiveRemote, changeRemote } from '../../store/peerSessionEdits';
+import { archiveRemote, changeRemote, stopRemote } from '../../store/peerSessionEdits';
 import { SessionRow } from './SessionRow';
 import { buildSessionMenuItems } from './sessionMenu';
 import { NavContextMenu, type NavMenuModel } from './NavContextMenu';
@@ -289,6 +289,7 @@ export function RemoteRow({
                 onToggleFollowUp: () =>
                   changeRemote(deviceId, session, { kind: 'followUp', marked: !followingUp }),
                 onSetAside: aside,
+                onStop: session.terminalId ? () => stopRemote(deviceId, session) : undefined,
                 onArchive: archive,
               },
             ),

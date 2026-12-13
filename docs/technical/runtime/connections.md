@@ -70,7 +70,7 @@ The [outbox](../../../packages/reverie-peer/src/viewer/outbox.rs) holds one pend
 
 ## Live terminal control
 
-A device changes where a session runs. Keep the interaction in the main workspace. [Navigation](../../../apps/desktop/web/store/peerNavigation.ts) scopes a selection to the device, topic and session. [The session stage](../../../apps/desktop/web/components/session/PeerWorkspaceStage.tsx) shares the local tab strip, tab shortcuts, launch card, permission banner and terminal panel. The device name stays in the header. Only follow a launch receipt if the user is still looking at the selection that requested it.
+A device changes where a session runs. Keep the interaction in the main workspace. [Navigation](../../../apps/desktop/web/store/peerNavigation.ts) scopes a selection to the device, topic and session. [The session stage](../../../apps/desktop/web/components/session/PeerWorkspaceStage.tsx) shares the local tab strip, tab shortcuts, launch card, permission banner and terminal panel. The sidebar identifies the device. Right-click a running session in the sidebar and choose Stop agent to stop it without archiving it. Only follow a launch receipt if the user is still looking at the selection that requested it.
 
 The [remote terminal](../../../apps/desktop/web/components/session/RemoteTerminal.tsx) owns the live attachment. It uses the local canvas controller, selection and binary decoder. Text paste goes through the host's paste encoder. File drops and local clipboard image paths stay off this link. A visible owner window takes priority when it shows the same session. Switch the owner to another session or hide that window before trying again. Returning to the session locally takes control back.
 

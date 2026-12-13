@@ -4,6 +4,7 @@ import {
   BookmarkSimple,
   CheckCircle,
   PencilSimple,
+  Stop,
 } from '@phosphor-icons/react';
 
 import { hasCustomTitle } from '../../domain';
@@ -23,6 +24,7 @@ export interface SessionMenuHandlers {
   // Mark the session "done for now" (out of the Now set until its next turn).
   // Shown only while the session is in play.
   onSetAside: () => void;
+  onStop?: () => void;
   onArchive: () => void;
 }
 
@@ -82,12 +84,22 @@ export function buildSessionMenuItems(
       onSelect: handlers.onSetAside,
     });
   }
+  if (handlers.onStop) {
+    items.push({
+      id: 'stop',
+      label: 'Stop agent',
+      icon: <Stop size={15} />,
+      danger: true,
+      dividerBefore: true,
+      onSelect: handlers.onStop,
+    });
+  }
   items.push({
     id: 'archive',
     label: 'Archive session',
     icon: <Archive size={15} />,
     danger: true,
-    dividerBefore: true,
+    dividerBefore: !handlers.onStop,
     onSelect: handlers.onArchive,
   });
   return items;

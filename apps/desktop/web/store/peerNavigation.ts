@@ -15,6 +15,7 @@ import {
 import type { PeerControl, PeerDevice, PeerWorkspace } from './peerDevices';
 
 export type RemoteSession = PeerWorkspace['sessions'][number] & {
+  terminalId?: string;
   unavailableReason?: string;
   viewerSeenMs?: number;
   approval?: PeerControl['approvals'][number];
@@ -88,6 +89,7 @@ export function deviceTree(device: PeerDevice, seen?: ReadonlyMap<string, number
     const approval = approvals.get(session.id);
     topics.get(session.topicId)?.sessions.push({
       ...session,
+      terminalId: running ? runs.get(session.id) : undefined,
       unavailableReason: sessionReasons.get(session.id),
       viewerSeenMs: seen?.get(viewKey(device.id, session.id)),
       approval: running && approval?.terminalId === runs.get(session.id) ? approval : undefined,

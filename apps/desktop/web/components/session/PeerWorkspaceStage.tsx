@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { Desktop } from '@phosphor-icons/react';
 import { css } from '../../styled-system/css';
 import { listen } from '../../services/runtime';
 import {
@@ -341,15 +340,6 @@ export function PeerStage({
         canCreate={!pending}
         onCreateSession={() => open({ deviceId: device.id, topicId: topic.id, backTo: selection })}
       >
-        <Typography
-          className={deviceClass}
-          variant="caption"
-          tone="muted"
-          title={`${device.name} · ${topic.label}`}
-        >
-          <Desktop size={14} />
-          <bdi>{device.name}</bdi>
-        </Typography>
         {session && (
           <SessionLaunchPolicy
             key={session.id}
@@ -360,15 +350,6 @@ export function PeerStage({
             onApply={policy =>
               changeRemote(device.id, session, { kind: 'setLaunchPolicy', policy })
             }
-          />
-        )}
-        {terminal && (
-          <StopRun
-            key={JSON.stringify([viewerEpoch, terminal.runKey])}
-            run={terminal.run}
-            title={session?.title ?? ''}
-            pending={pending}
-            send={send}
           />
         )}
       </SessionTabStrip>
@@ -476,41 +457,6 @@ function RemoteApproval({
   );
 }
 
-function StopRun({
-  run,
-  title,
-  pending,
-  send,
-}: Commands & { run: PeerControl['runs'][number]; title: string }) {
-  const [confirm, setConfirm] = useState(false);
-  return (
-    <div className={stopActions}>
-      {confirm && (
-        <button type="button" className={quietAction} onClick={() => setConfirm(false)}>
-          <Typography variant="caption" tone="inherit">
-            Cancel
-          </Typography>
-        </button>
-      )}
-      <button
-        type="button"
-        className={quietAction}
-        disabled={pending}
-        aria-label={`${confirm ? 'Confirm stop' : 'Stop'} ${title}`}
-        onClick={() => {
-          if (confirm)
-            void send({ kind: 'stop', sessionId: run.sessionId, terminalId: run.terminalId });
-          setConfirm(!confirm);
-        }}
-      >
-        <Typography variant="caption" tone={confirm ? 'bad' : 'inherit'}>
-          {confirm ? 'Confirm stop' : 'Stop'}
-        </Typography>
-      </button>
-    </div>
-  );
-}
-
 const outcomes = {
   pending: 'Waiting for the remote device…',
   started: 'Remote session started.',
@@ -543,7 +489,6 @@ const statusClass = css({
   borderRadius: '10px',
   padding: '9px 14px',
 });
-const stopActions = css({ display: 'flex', gap: '4px' });
 const quietAction = css({
   padding: '6px 9px',
   cursor: 'pointer',
@@ -551,12 +496,4 @@ const quietAction = css({
   background: 'var(--surface-1)',
   border: '1px solid var(--line)',
   _hover: { background: 'var(--surface-2)' },
-});
-const deviceClass = css({
-  display: 'flex',
-  alignItems: 'center',
-  gap: '6px',
-  maxWidth: 'min(20vw, 190px)',
-  '& bdi': { overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' },
-  '& svg': { flexShrink: 0 },
 });

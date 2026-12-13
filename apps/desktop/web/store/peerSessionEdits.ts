@@ -22,7 +22,7 @@ export function archiveRemote(deviceId: string, session: RemoteSession) {
     return;
   }
   const submit = () =>
-    void editSession(
+    void sendSessionAction(
       device,
       session,
       { kind: 'archive', terminalId: run?.terminalId ?? null },
@@ -38,12 +38,27 @@ export function archiveRemote(deviceId: string, session: RemoteSession) {
   });
 }
 
+export function stopRemote(deviceId: string, session: RemoteSession) {
+  const viewerEpoch = peerDevices.getState().state?.viewerEpoch;
+  const device = currentDevice(deviceId);
+  const { terminalId } = session;
+  if (!device || !terminalId) return;
+  useOverlayStore.getState().requestConfirm({
+    title: `Stop “${session.title}” on ${device.name}?`,
+    body: 'The agent will stop. The session will stay in Projects.',
+    confirmLabel: 'Stop agent',
+    danger: true,
+    onConfirm: () =>
+      void sendSessionAction(device, session, { kind: 'stop', terminalId }, viewerEpoch),
+  });
+}
+
 export function changeRemote(
   deviceId: string,
   session: RemoteSession,
   change: Exclude<SessionEdit, { kind: 'archive' }>,
 ) {
-  void editSession(
+  void sendSessionAction(
     currentDevice(deviceId),
     session,
     change,
@@ -51,10 +66,10 @@ export function changeRemote(
   );
 }
 
-async function editSession(
+async function sendSessionAction(
   device: PeerDevice | undefined,
   session: RemoteSession,
-  change: SessionEdit,
+  change: SessionEdit | { kind: 'stop'; terminalId: string },
   viewerEpoch: number | undefined,
 ) {
   const workspace = device?.workspace;
@@ -80,7 +95,10 @@ async function editSession(
         owner: workspace.machineId,
         connection,
         operationId,
-        action: { kind: 'edit', sessionId: session.id, topicId: session.topicId, change },
+        action:
+          change.kind === 'stop'
+            ? { ...change, sessionId: session.id }
+            : { kind: 'edit', sessionId: session.id, topicId: session.topicId, change },
       },
     },
   });
@@ -96,7 +114,12 @@ async function editSession(
   function check() {
     const receipt = device && currentDevice(device.id)?.operation;
     if (receipt?.operationId !== operationId || receipt.status === 'pending') return;
-    finish(receipt.status === 'edited' && receipt.sessionId === session.id);
+    finish(
+      receipt.sessionId === session.id &&
+        (change.kind === 'stop'
+          ? receipt.status === 'stopped' && receipt.terminalId === change.terminalId
+          : receipt.status === 'edited'),
+    );
   }
   function finish(ok: boolean) {
     clearTimeout(timer);
