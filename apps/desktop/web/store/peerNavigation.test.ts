@@ -308,6 +308,17 @@ describe('remote session controls', () => {
     return markup;
   }
 
+  it('requires a deliberate return when the remote session mounts after the page was hidden', () => {
+    vi.stubGlobal('document', { hidden: true });
+    try {
+      const hidden = render(device('Office'), 's');
+      expect(hidden).toContain('Return to session');
+      expect(hidden).not.toMatch(/live-terminal|Approve|notes.md/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('opens the shared terminal stage and shows permission actions in place', () => {
     const peer = device('Office');
     const session = deviceTree(peer).projects[0].topics[0].sessions[0];

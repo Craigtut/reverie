@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { Desktop } from '@phosphor-icons/react';
 import { css } from '../../styled-system/css';
 import { listen } from '../../services/runtime';
@@ -65,8 +66,10 @@ export function PeerStage({
   const session = topic?.sessions.find(s => s.id === selection.sessionId);
   const terminal = remoteTerminalTarget(tree, session);
   const viewerEpoch = peers.state?.viewerEpoch;
-  const [intent, setIntent] = useState<string | null>(
-    () => selection.terminalId ?? terminal?.run.terminalId ?? null,
+  const [intent, setIntent] = useState<string | null>(() =>
+    typeof document !== 'undefined' && document.hidden
+      ? null
+      : (selection.terminalId ?? terminal?.run.terminalId ?? null),
   );
   const [failure, setFailure] = useState<{ message: string; connection?: string }>();
   const [sent, setSent] = useState<{
@@ -94,9 +97,13 @@ export function PeerStage({
   const [activeEpoch, setActiveEpoch] = useState(viewerEpoch);
   useLayoutEffect(() => {
     const release = () => {
-      setIntent(null);
-      setSent(undefined);
-      setFailure(undefined);
+      // Unmount the canvas and close the input queue before a pending poll
+      // can settle or the browser can freeze this page.
+      flushSync(() => {
+        setIntent(null);
+        setSent(undefined);
+        setFailure(undefined);
+      });
     };
     const visibility = () => {
       if (document.hidden) release();
