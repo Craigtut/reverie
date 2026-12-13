@@ -1,0 +1,28 @@
+name: Windows installer rehearsal
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nsis:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.15.2
+      - run: npm ci
+      - name: Exercise unsigned x64 install, replacement and uninstall
+        shell: pwsh
+        run: ./scripts/windows-installer.ps1 -Unsigned
