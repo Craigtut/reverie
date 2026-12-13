@@ -14,7 +14,7 @@ use crate::{
     },
 };
 use reverie_core::{
-    peer::{Devices, Identity, LaunchGrant, Network},
+    peer::{Devices, Identity, Inbox, LaunchGrant, Network},
     workspace_service::AgentLaunch,
 };
 use reverie_peer::{Command, Run};
@@ -35,6 +35,7 @@ pub(crate) struct Peers {
 struct Connections {
     viewer_epoch: u32,
     network: Option<Network>,
+    inbox: Option<Inbox>,
     failure: Option<OpenFailure>,
     closed: bool,
 }
@@ -73,6 +74,9 @@ impl Connections {
         file: DeviceFile,
         installation: Installation,
     ) -> anyhow::Result<()> {
+        if self.inbox.is_none() && !matches!(installation, Installation::MissingKey(_)) {
+            self.inbox = Some(Inbox::bind(crate::commands::is_dev_channel(app))?);
+        }
         let (id, private_key, saved) = match installation {
             Installation::Idle => return Ok(()),
             Installation::MissingKey(missing) => {
@@ -103,6 +107,9 @@ impl Connections {
         let controller =
             control::OwnerControl::new(LaunchGrant::new(&private_key), repo.clone(), host);
         self.network = Some(Network::start(
+            self.inbox
+                .take()
+                .ok_or_else(|| anyhow::anyhow!("Missing device inbox"))?,
             identity,
             repo,
             Arc::new(controller),
@@ -186,22 +193,40 @@ impl Peers {
         installation
             .and_then(|data| state.start(app, file, data))
             .map_err(|_| {
+                state.inbox = None;
                 state.failure = Some(OpenFailure::Unavailable);
                 UNAVAILABLE.to_owned()
             })
     }
     pub fn restore(app: AppHandle) {
         std::thread::spawn(move || {
-            let _ = app.state::<Self>().open(&app, false);
+            let peers = app.state::<Self>();
+            let _ = peers.open(&app, false);
+            // Defer credential access on an empty installation. Hand off the
+            // same endpoint and first stream when either side starts pairing.
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                let ready = {
+                    let Ok(mut state) = peers.lock() else { return };
+                    if state.closed || state.network.is_some() {
+                        return;
+                    }
+                    state.failure.is_none() && state.inbox.as_mut().is_some_and(Inbox::ready)
+                };
+                if ready {
+                    let _ = peers.open(&app, true);
+                }
+            }
         });
     }
     pub fn close(&self) {
         if let Ok(mut state) = self.lock() {
             state.closed = true;
             state.network = None;
+            state.inbox = None;
         }
     }
-    fn pair(&self, window: &WebviewWindow, destination: Option<String>) -> Result<(), String> {
+    fn pair(&self, window: &WebviewWindow, destination: String) -> Result<(), String> {
         Self::check_window(window)?;
         self.open(window.app_handle(), true)?;
         self.lock()?
@@ -295,12 +320,8 @@ pub(crate) fn peer_reset_pairings(
         peers.lock()?.failure = Some(OpenFailure::Unavailable);
         return Err(UNAVAILABLE.into());
     }
-    Ok(())
-}
-
-#[tauri::command(async)]
-pub(crate) fn peer_invite(window: WebviewWindow, peers: State<'_, Peers>) -> Result<(), String> {
-    peers.pair(&window, None)
+    drop(_setup);
+    peers.open(window.app_handle(), false)
 }
 
 #[tauri::command(async)]
@@ -309,7 +330,7 @@ pub(crate) fn peer_connect(
     peers: State<'_, Peers>,
     destination: String,
 ) -> Result<(), String> {
-    peers.pair(&window, Some(destination.trim().into()))
+    peers.pair(&window, destination.trim().into())
 }
 
 #[tauri::command]

@@ -14,7 +14,8 @@ use std::{
     thread,
 };
 
-const UNREACHABLE: &str = "Open Add a device in Reverie on the other computer, then check the SSH destination and try again.";
+const UNREACHABLE: &str =
+    "Check the SSH address and make sure Reverie is running on the other computer.";
 const OFFLINE: &str = "Offline. Check SSH access and that Reverie is running on both devices.";
 
 fn ssh_message(error: &io::Error) -> Option<&'static str> {
@@ -40,8 +41,30 @@ fn locator(dev: bool) -> Uuid {
     })
 }
 
-pub(super) fn start(hub: Arc<Hub>) -> io::Result<()> {
-    let endpoint = Endpoint::bind_owner(locator(hub.identity.dev))?;
+/// Hold the first relay connection while the desktop loads its device key.
+/// Only a local, same-user socket or pipe is open before first use.
+pub struct Inbox {
+    endpoint: Endpoint,
+    first: Option<LocalStream>,
+}
+
+impl Inbox {
+    pub fn bind(dev: bool) -> io::Result<Self> {
+        Ok(Self {
+            endpoint: Endpoint::bind_owner(locator(dev))?,
+            first: None,
+        })
+    }
+
+    pub fn ready(&mut self) -> bool {
+        if self.first.is_none() {
+            self.first = self.endpoint.accept().ok();
+        }
+        self.first.is_some()
+    }
+}
+
+pub(super) fn start(hub: Arc<Hub>, mut inbox: Inbox) -> io::Result<()> {
     thread::Builder::new()
         .name("device-manager".into())
         .spawn(move || {
@@ -78,7 +101,10 @@ pub(super) fn start(hub: Arc<Hub>) -> io::Result<()> {
                     thread::spawn(move || h.dial(route, dial));
                 }
                 if incoming.load(Ordering::Relaxed) < 32
-                    && let Some(stream) = hub.poll_listener(&endpoint)
+                    && let Some(stream) = inbox
+                        .first
+                        .take()
+                        .or_else(|| hub.poll_listener(&inbox.endpoint))
                 {
                     let h = hub.clone();
                     let count = incoming.clone();
@@ -231,7 +257,14 @@ impl Hub {
         let id = hello.id;
         let grant = hello.grant;
         if hello.new {
-            let token = self.claim().ok_or(io::ErrorKind::PermissionDenied)?;
+            if !self.compatible(&hello) {
+                let mut refusal = self.hello(Uuid::nil(), true);
+                refusal.id = Uuid::nil();
+                refusal.name.clear();
+                channel.send(&refusal)?;
+                return Ok(());
+            }
+            let token = self.claim(&hello, channel.remote_key)?;
             if channel.send(&self.hello(grant, true)).is_err() {
                 self.fail(token, OFFLINE);
                 return Ok(());

@@ -117,26 +117,24 @@ fn until(mut ready: impl FnMut() -> bool) {
 }
 
 #[test]
-fn dialog_chooses_one_direction_and_never_replaces_an_incoming_claim() {
+fn incoming_request_cannot_replace_another_pairing() {
     let a = computer("A");
-    assert!(a.pair(Some("pc".into())).is_err());
-    a.pair(None).unwrap();
-    assert!(a.pair(Some("-invalid".into())).is_err());
-    assert!(a.0.claim().is_some());
-    assert!(a.pair(Some("pc".into())).is_err());
+    let b = computer("B");
+    let hello = b.0.hello(Uuid::new_v4(), true);
+    assert!(a.pair("-invalid".into()).is_err());
+    assert!(a.0.claim(&hello, [1; 32]).is_ok());
+    assert!(a.0.claim(&hello, [2; 32]).is_err());
+    assert!(a.pair("pc".into()).is_err());
     a.cancel();
-    a.pair(None).unwrap();
-    a.pair(Some("pc".into())).unwrap();
-    assert!(a.0.claim().is_none());
-    assert!(a.pair(Some("second".into())).is_err());
+    assert!(a.0.claim(&hello, [1; 32]).is_err());
+    a.pair("pc".into()).unwrap();
+    assert!(a.pair("second".into()).is_err());
 }
 
 fn paired() -> (Network, Network, thread::JoinHandle<io::Result<()>>) {
     let a = computer("A");
     let b = computer("B");
-    a.pair(None).unwrap();
-    a.pair(Some("fixture".into())).unwrap();
-    b.pair(None).unwrap();
+    a.pair("fixture".into()).unwrap();
     let token = a.0.state.lock().unwrap().pending.as_ref().unwrap().token;
     let link_task = link(&a, &b, Dial::Pair(token));
     let code = |n: &Network| match n.state().pairing {
@@ -144,6 +142,10 @@ fn paired() -> (Network, Network, thread::JoinHandle<io::Result<()>>) {
         _ => None,
     };
     until(|| code(&a).is_some() && code(&b).is_some());
+    assert!(matches!(
+        b.state().pairing,
+        Some(pairing::Setup::Confirm { incoming: true, .. })
+    ));
     let digits = code(&a).unwrap();
     assert_eq!(Some(digits.clone()), code(&b));
     assert!(a.approve("incorrect").is_err());

@@ -9,6 +9,7 @@ mod terminal;
 pub use terminal::{Terminal, TerminalError, TerminalResponse};
 mod worker;
 pub use launch::LaunchGrant;
+pub use worker::Inbox;
 
 use crate::{WorkspaceRepository, WorkspaceSnapshot};
 use pairing::Pending;
@@ -142,6 +143,7 @@ impl Peer {
 struct State {
     peers: BTreeMap<Uuid, Peer>,
     pending: Option<Pending>,
+    next_request: Option<Instant>,
     stopped: bool,
     error: Option<&'static str>,
 }
@@ -158,9 +160,13 @@ impl State {
     }
     fn expire(&mut self) {
         if let Some(pending) = self.pending.as_mut().filter(|p| p.expired()) {
-            pending.setup = pairing::Setup::Failed {
-                error: "The pairing window expired. Open Add a device on both computers to try again.",
-            };
+            if pending.route.is_none() {
+                self.pending = None;
+            } else {
+                pending.setup = pairing::Setup::Failed {
+                    error: "This request expired. Send a new request to try again.",
+                };
+            }
         }
     }
 }
@@ -176,6 +182,7 @@ pub struct Network(Arc<Hub>);
 
 impl Network {
     pub fn start(
+        inbox: Inbox,
         identity: Identity,
         repo: Arc<dyn WorkspaceRepository>,
         controller: Arc<dyn Controller>,
@@ -206,7 +213,7 @@ impl Network {
             roster,
             state: Mutex::new(state),
         });
-        worker::start(hub.clone())?;
+        worker::start(hub.clone(), inbox)?;
         Ok(Self(hub))
     }
     pub fn state(&self) -> Devices {
@@ -223,30 +230,27 @@ impl Network {
                     view: p.outbox.view.clone(),
                 })
                 .collect(),
-            pairing: state.pending.as_ref().map(|p| p.setup.clone()),
+            pairing: state
+                .pending
+                .as_ref()
+                .filter(|p| p.route.is_some() || !matches!(p.setup, pairing::Setup::Connecting))
+                .map(|p| p.setup.clone()),
             error: state.error,
         }
     }
-    pub fn pair(&self, destination: Option<String>) -> Result<(), &'static str> {
+    pub fn pair(&self, destination: String) -> Result<(), &'static str> {
+        if !ssh::validate(&destination) {
+            return Err("Use a trusted SSH alias, host or user@host.");
+        }
         let mut state = self.0.state.lock().unwrap();
         state.expire();
-        if let Some(destination) = destination {
-            if !ssh::validate(&destination) {
-                return Err("Use a trusted SSH alias, host or user@host.");
-            }
-            // Switch the open dialog to dialing atomically. An incoming
-            // request that already claimed this invitation wins the race.
-            let pending = state.pending.as_mut().ok_or("Pairing expired.")?;
-            return pending.connect(destination);
-        }
-        if state
-            .pending
-            .as_ref()
-            .is_some_and(|p| !matches!(p.setup, pairing::Setup::Failed { .. }))
-        {
+        if state.stopped || state.pending.is_some() {
             return Err("Finish the current pairing first.");
         }
-        state.pending = Some(Pending::new());
+        state.pending = Some(Pending::new(Some(Route {
+            destination,
+            windows: false,
+        })));
         Ok(())
     }
     pub fn approve(&self, code: &str) -> Result<(), &'static str> {

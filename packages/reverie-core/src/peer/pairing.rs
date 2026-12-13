@@ -13,11 +13,20 @@ pub(super) const VERIFY_ERROR: &str =
 #[derive(Clone, Serialize)]
 #[serde(tag = "phase", rename_all = "camelCase")]
 pub(super) enum Setup {
-    Waiting,
     Connecting,
-    Confirm { name: String, code: String },
-    Approved { name: String, code: String },
-    Failed { error: &'static str },
+    Confirm {
+        name: String,
+        code: String,
+        incoming: bool,
+    },
+    Approved {
+        name: String,
+        code: String,
+        incoming: bool,
+    },
+    Failed {
+        error: &'static str,
+    },
 }
 
 pub(super) struct Pending {
@@ -28,25 +37,14 @@ pub(super) struct Pending {
     claimed: bool,
 }
 impl Pending {
-    pub fn new() -> Self {
+    pub fn new(route: Option<Route>) -> Self {
         Self {
             token: Uuid::new_v4(),
-            route: None,
-            setup: Setup::Waiting,
+            route,
+            setup: Setup::Connecting,
             deadline: reverie_peer::Deadline::after(Duration::from_secs(300)),
             claimed: false,
         }
-    }
-    pub fn connect(&mut self, destination: String) -> Result<(), &'static str> {
-        if self.claimed || !matches!(self.setup, Setup::Waiting) {
-            return Err("Pairing already in progress.");
-        }
-        self.route = Some(Route {
-            destination,
-            windows: false,
-        });
-        self.setup = Setup::Connecting;
-        Ok(())
     }
     pub fn expired(&self) -> bool {
         self.deadline.expired()
@@ -63,6 +61,7 @@ impl Pending {
         let Setup::Confirm {
             name,
             code: expected,
+            incoming,
         } = &self.setup
         else {
             return Err("No pairing in progress.");
@@ -73,6 +72,7 @@ impl Pending {
         self.setup = Setup::Approved {
             name: name.clone(),
             code: code.to_owned(),
+            incoming: *incoming,
         };
         Ok(())
     }
@@ -102,21 +102,57 @@ impl Hub {
     pub fn fail(&self, token: Uuid, error: &'static str) {
         let mut state = self.state.lock().unwrap();
         if let Some(p) = state.pending.as_mut().filter(|p| p.token == token) {
-            p.setup = Setup::Failed { error };
+            if p.route.is_none() {
+                state.pending = None;
+            } else {
+                p.setup = Setup::Failed { error };
+            }
         }
     }
     pub fn compatible(&self, hello: &Hello) -> bool {
         hello.protocol == VERSION && hello.version == self.identity.version
     }
-    pub fn claim(&self) -> Option<Uuid> {
+    fn validate_request(&self, hello: &Hello) -> io::Result<()> {
+        if !self.compatible(hello) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let name = hello.name.trim();
+        if !hello.new
+            || hello.grant.is_nil()
+            || hello.id.is_nil()
+            || hello.id == self.identity.id
+            || name.is_empty()
+            || name.len() > 128
+            || name.chars().any(|c| {
+                c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            })
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(())
+    }
+
+    pub fn claim(&self, hello: &Hello, key: [u8; 32]) -> io::Result<Uuid> {
+        self.validate_request(hello)?;
         let mut state = self.state.lock().unwrap();
         state.expire();
-        let pending = state.pending.as_mut()?;
-        if pending.claimed || !matches!(pending.setup, Setup::Waiting) {
-            return None;
+        if state.stopped
+            || state.pending.is_some()
+            || state
+                .next_request
+                .is_some_and(|until| Instant::now() < until)
+            || state
+                .peers
+                .values()
+                .any(|p| p.record.id == hello.id || p.record.key == key)
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
         }
-        pending.claimed = true;
-        Some(pending.token)
+        let pending = Pending::new(None);
+        let token = pending.token;
+        state.pending = Some(pending);
+        state.next_request = Some(Instant::now() + Duration::from_secs(10));
+        Ok(token)
     }
 
     pub fn enroll<P: Pipe>(
@@ -149,20 +185,8 @@ impl Hub {
         hello: Hello,
         dialer: bool,
     ) -> io::Result<Uuid> {
-        if !self.compatible(&hello) {
-            return Err(io::ErrorKind::Unsupported.into());
-        }
+        self.validate_request(&hello)?;
         let name = hello.name.trim();
-        if !hello.new
-            || hello.grant.is_nil()
-            || hello.id.is_nil()
-            || hello.id == self.identity.id
-            || name.is_empty()
-            || name.len() > 128
-            || name.chars().any(char::is_control)
-        {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
         let duplicate = |state: &State| {
             state
                 .peers
@@ -182,6 +206,7 @@ impl Hub {
             p.setup = Setup::Confirm {
                 name: name.to_owned(),
                 code: channel.comparison.clone(),
+                incoming: !dialer,
             };
             p.route.clone()
         };
