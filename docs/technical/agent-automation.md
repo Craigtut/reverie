@@ -44,6 +44,12 @@ X-Reverie-Agent-Token: <token>
 - The frontend helper is loaded only in Vite dev mode and only when the URL has `agentAutomation=1`.
 - `npm run build`, `npm run bundle`, and production app launches do not start the bridge.
 
+## Disposable Mac pairing trials
+
+For a [paired desktop trial](runtime/implementation.md#installed-desktop-pairing) across restarts or bundle replacements, build both Mac versions with debug assertions, the `agent-automation` feature and the exact Tauri identifier `com.muselab.reverie.peer-trial.dev`. Launch each with both `REVERIE_AGENT_AUTOMATION=1` and `REVERIE_DISPOSABLE_PEER_IDENTITY=1`. Keep the same app data directory across launches. The trial identifier never uses Keychain. Missing gates or setting the disposable flag on any other Mac identifier blocks device setup.
+
+Use only disposable projects and peers. The test key is plaintext in a mode 0600 file named `<machine-id>.trial-key` under the trial's private `session-hosts` directory. To simulate key loss, quit the trial and move that file aside privately. Reopen and check the [recovery flow](runtime/connections.md#recover-saved-devices). Remove the pairing on both computers before disposing of the trial data and any saved key. This rehearsal does not verify Keychain access after a signed upgrade.
+
 ## Endpoints
 
 `GET /health`

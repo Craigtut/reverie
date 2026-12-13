@@ -42,11 +42,7 @@ impl DeviceFile {
         }
     }
 
-    pub fn inspect(
-        &self,
-        initiated: bool,
-        load: impl FnOnce(Uuid) -> Result<Option<[u8; 32]>>,
-    ) -> Result<Installation> {
+    pub fn inspect(&self, initiated: bool, store: impl vault::Store) -> Result<Installation> {
         let saved: Vec<Saved> = match session_files::read(&self.root.join("devices.v2")) {
             Ok(reader) => {
                 ensure!(
@@ -62,11 +58,11 @@ impl DeviceFile {
             return Ok(Installation::Idle);
         }
         let id = machine_id(&self.root, saved.is_empty())?;
-        let private_key = match load(id)? {
+        let private_key = match store.load(&self.root, id)? {
             Some(key) => key,
             None if saved.is_empty() => {
                 let key = reverie_peer::wire::generate_key()?;
-                vault::save(id, &key)?;
+                store.save(&self.root, id, &key)?;
                 key
             }
             None => {
@@ -84,14 +80,9 @@ impl DeviceFile {
         })
     }
 
-    pub fn reset(
-        &self,
-        missing: &MissingKey,
-        token: Uuid,
-        load: impl FnOnce(Uuid) -> Result<Option<[u8; 32]>>,
-    ) -> Result<()> {
+    pub fn reset(&self, missing: &MissingKey, token: Uuid, store: impl vault::Store) -> Result<()> {
         ensure!(missing.token == token, "Expired confirmation");
-        let Installation::MissingKey(current) = self.inspect(false, load)? else {
+        let Installation::MissingKey(current) = self.inspect(false, store)? else {
             anyhow::bail!("Device key or roster changed");
         };
         ensure!(
@@ -132,6 +123,16 @@ fn machine_id(root: &Path, create: bool) -> io::Result<Uuid> {
 mod tests {
     use super::*;
     use std::fs;
+
+    impl<F: Fn(Uuid) -> Result<Option<[u8; 32]>>> vault::Store for F {
+        fn load(&self, _: &Path, id: Uuid) -> Result<Option<[u8; 32]>> {
+            self(id)
+        }
+
+        fn insert(&self, _: &Path, _: Uuid, _: &[u8; 32]) -> Result<()> {
+            panic!("unexpected key creation")
+        }
+    }
 
     fn roster() -> Vec<u8> {
         serde_json::to_vec(&serde_json::json!([{

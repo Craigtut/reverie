@@ -151,7 +151,7 @@ impl Peers {
             }
         }
         let file = DeviceFile::new(&app.state::<Owner>().root);
-        let installation = file.inspect(initiated, vault::load);
+        let installation = file.inspect(initiated, vault::select(&app.config().identifier));
         let mut state = self.lock()?;
         if state.closed {
             return Ok(());
@@ -256,7 +256,7 @@ pub(crate) fn peer_reset_pairings(
     };
     let owner = window.state::<Owner>();
     if DeviceFile::new(&owner.root)
-        .reset(&missing, token, vault::load)
+        .reset(&missing, token, vault::select(&window.config().identifier))
         .is_err()
     {
         // Invalidate the confirmation. A fresh check may restore access.

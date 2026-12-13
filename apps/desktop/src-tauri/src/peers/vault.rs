@@ -1,20 +1,85 @@
 //! Local Noise identity only. The installation ID selects a key independently
 //! of workspace data. A missing key and an inaccessible vault are distinct.
 use anyhow::{Result, ensure};
+use std::path::Path;
 use uuid::Uuid;
 
-pub(super) fn load(id: Uuid) -> Result<Option<[u8; 32]>> {
-    platform::load(id)
+pub(super) trait Store {
+    fn load(&self, root: &Path, id: Uuid) -> Result<Option<[u8; 32]>>;
+    fn insert(&self, root: &Path, id: Uuid, key: &[u8; 32]) -> Result<()>;
+
+    fn save(&self, root: &Path, id: Uuid, key: &[u8; 32]) -> Result<()> {
+        if let Some(existing) = self.load(root, id)? {
+            ensure!(&existing == key, "Device identity already exists");
+            return Ok(());
+        }
+        // Creation must also be exclusive across concurrent desktop processes.
+        self.insert(root, id, key)
+    }
 }
 
-pub(super) fn save(id: Uuid, key: &[u8; 32]) -> Result<()> {
-    if let Some(existing) = load(id)? {
-        ensure!(&existing == key, "Device identity already exists");
-        return Ok(());
-    }
-    // Creation must also be exclusive across concurrent desktop processes.
-    platform::insert(id, key)
+enum Backend {
+    System,
+    #[cfg(target_os = "macos")]
+    Blocked,
+    #[cfg(all(target_os = "macos", debug_assertions, feature = "agent-automation"))]
+    Trial,
 }
+
+pub(super) fn select(identifier: &str) -> impl Store {
+    #[cfg(target_os = "macos")]
+    {
+        mac_backend(
+            identifier,
+            std::env::var_os("REVERIE_DISPOSABLE_PEER_IDENTITY").as_deref(),
+            std::env::var_os("REVERIE_AGENT_AUTOMATION").as_deref() == Some("1".as_ref()),
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = identifier;
+        Backend::System
+    }
+}
+
+#[cfg(target_os = "macos")]
+const TRIAL_ID: &str = "com.muselab.reverie.peer-trial.dev";
+
+#[cfg(target_os = "macos")]
+fn mac_backend(identifier: &str, flag: Option<&std::ffi::OsStr>, automation: bool) -> Backend {
+    // Reserve this identifier even on builds that omit the automation feature.
+    match (identifier, flag, automation) {
+        #[cfg(all(debug_assertions, feature = "agent-automation"))]
+        (TRIAL_ID, Some(value), true) if value == "1" => Backend::Trial,
+        (TRIAL_ID, _, _) | (_, Some(_), _) => Backend::Blocked,
+        _ => Backend::System,
+    }
+}
+
+impl Store for Backend {
+    fn load(&self, _root: &Path, id: Uuid) -> Result<Option<[u8; 32]>> {
+        match self {
+            Self::System => platform::load(id),
+            #[cfg(target_os = "macos")]
+            Self::Blocked => anyhow::bail!("Invalid device trial configuration"),
+            #[cfg(all(target_os = "macos", debug_assertions, feature = "agent-automation"))]
+            Self::Trial => trial::load(_root, id),
+        }
+    }
+
+    fn insert(&self, _root: &Path, id: Uuid, key: &[u8; 32]) -> Result<()> {
+        match self {
+            Self::System => platform::insert(id, key),
+            #[cfg(target_os = "macos")]
+            Self::Blocked => anyhow::bail!("Invalid device trial configuration"),
+            #[cfg(all(target_os = "macos", debug_assertions, feature = "agent-automation"))]
+            Self::Trial => trial::insert(_root, id, key),
+        }
+    }
+}
+
+#[cfg(all(target_os = "macos", debug_assertions, feature = "agent-automation"))]
+mod trial;
 
 #[cfg(any(target_os = "macos", windows, test))]
 fn decode(bytes: &[u8]) -> Result<[u8; 32]> {
@@ -193,4 +258,37 @@ fn rejects_truncated_or_extended_keys() {
     assert!(decode(&[42; 31]).is_err());
     assert!(decode(&[42; 33]).is_err());
     assert!(decode(&[42; 32]).unwrap() == [42; 32]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn trial_misconfiguration_blocks_both_backends() {
+    let enabled = Some("1".as_ref());
+    for identifier in ["com.muselab.reverie", "com.muselab.reverie.dev"] {
+        assert!(matches!(
+            mac_backend(identifier, None, true),
+            Backend::System
+        ));
+        assert!(matches!(
+            mac_backend(identifier, enabled, true),
+            Backend::Blocked
+        ));
+    }
+    assert!(matches!(
+        mac_backend(TRIAL_ID, None, true),
+        Backend::Blocked
+    ));
+    assert!(matches!(
+        mac_backend(TRIAL_ID, enabled, false),
+        Backend::Blocked
+    ));
+    assert!(matches!(
+        mac_backend(TRIAL_ID, Some("0".as_ref()), true),
+        Backend::Blocked
+    ));
+    #[cfg(not(all(debug_assertions, feature = "agent-automation")))]
+    assert!(matches!(
+        mac_backend(TRIAL_ID, enabled, true),
+        Backend::Blocked
+    ));
 }
