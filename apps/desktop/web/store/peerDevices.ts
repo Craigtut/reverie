@@ -70,6 +70,8 @@ export interface PeerDevice {
 
 export interface PeerState {
   localName: string;
+  loadFailed?: boolean;
+  resetToken?: string;
   devices: PeerDevice[];
   pairing?: {
     phase: 'waiting' | 'connecting' | 'confirm' | 'approved' | 'failed';
@@ -81,7 +83,8 @@ export interface PeerState {
 }
 
 type PeerRequest =
-  | { command: 'peer_invite' | 'peer_cancel'; args?: never }
+  | { command: 'peer_invite' | 'peer_cancel' | 'peer_reload'; args?: never }
+  | { command: 'peer_reset_pairings'; args: { token: string } }
   | { command: 'peer_approve'; args: { code: string } }
   | { command: 'peer_remove' | 'peer_retry'; args: { id: string } }
   | {
@@ -93,6 +96,8 @@ type PeerRequest =
   | { command: 'peer_connect'; args: { destination: string; windows: boolean } };
 
 const failures = {
+  peer_reload: 'Could not reload saved devices. Check access to the system credential store.',
+  peer_reset_pairings: 'Could not confirm the reset. Check saved devices again.',
   peer_invite: 'Could not open pairing. Try again.',
   peer_cancel: 'Could not cancel pairing. Try again.',
   peer_approve: 'Could not confirm pairing. Check the current code on both computers.',
@@ -149,6 +154,8 @@ async function read() {
       !previous.pairing &&
       !state.pairing &&
       previous.localName === state.localName &&
+      previous.loadFailed === state.loadFailed &&
+      previous.resetToken === state.resetToken &&
       previous.error === state.error;
     if (subscribers && !idle) peerDevices.setState({ state, unavailable: false });
   } catch {

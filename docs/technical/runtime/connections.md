@@ -17,6 +17,10 @@ Add a device once. Both installations remember the relationship across sleep, re
 3. On the destination, choose **Pair this computer**. This opens a five-minute window for one request. On the initiating computer, enter the SSH destination and platform under **Add a device**. Neither machine advertises or browses services. No Bonjour, mDNS, subnet scan, Tailscale API or public Reverie port is involved.
 4. Compare the six digits on the two screens and confirm on both. Cancel if either name or code is unexpected. Anyone controlling a paired computer can see workspace names and statuses, read and control eligible live terminals, and run agents that can change files on the other. This applies to future projects too. Pair only computers you trust at that level.
 
+### Recover saved devices
+
+If the device list fails to load, restore access to the OS credential store and choose **Try again**. When the roster and machine ID are intact but the OS reports the private key is missing, Settings also offers **Reset pairings**. Restore the key if possible. For permanent loss, confirm removal of all local pairings, remove the stale entry on each other computer and pair again. The reset checks the roster, machine ID and missing key a second time before clearing the local list. It leaves workspaces, running agents and SSH configuration alone. An unreadable vault or corrupt file only offers retry.
+
 ### Trust and capabilities
 
 Pairing is a single two-way trust decision. There are no view-only, project-scope or custom permission modes. Keep three checks independent in code.

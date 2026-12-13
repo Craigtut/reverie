@@ -22,6 +22,17 @@ export function DevicesPanel() {
       </Typography>
     );
   }
+  if (state.loadFailed) {
+    return (
+      <DeviceRecovery
+        key={state.resetToken}
+        token={state.resetToken}
+        message={error || state.error}
+        busy={busy}
+        run={run}
+      />
+    );
+  }
   return (
     <>
       {(error || state.error) && (
@@ -76,6 +87,83 @@ export function DevicesPanel() {
         ))}
       </section>
     </>
+  );
+}
+
+function DeviceRecovery({
+  token,
+  message,
+  busy,
+  run,
+}: Actions & { token?: string; message?: string | null }) {
+  const [confirm, setConfirm] = useState(false);
+  return (
+    <section className={group} aria-labelledby="devices-recovery">
+      <Typography as="h2" id="devices-recovery" variant="smallBodyAlt">
+        Saved devices unavailable
+      </Typography>
+      <Typography role="alert" variant="smallBody" tone="warn">
+        {message}
+      </Typography>
+      {token && (
+        <Typography variant="caption" tone="muted">
+          {confirm
+            ? 'Remove all pairings from this computer? Your projects, running agents and SSH settings stay unchanged. Remove this computer from each other device before pairing again.'
+            : 'If you can restore the key, do that first and try again. Reset pairings only if the key is permanently lost.'}
+        </Typography>
+      )}
+      <div className={row}>
+        {confirm && token ? (
+          <>
+            <button
+              type="button"
+              className={secondaryComposerButtonClass}
+              disabled={busy}
+              onClick={() => setConfirm(false)}
+            >
+              <Typography variant="caption" tone="inherit">
+                Cancel
+              </Typography>
+            </button>
+            <button
+              type="button"
+              className={dangerComposerButtonClass}
+              disabled={busy}
+              onClick={() => void run({ command: 'peer_reset_pairings', args: { token } })}
+            >
+              <Typography variant="caption" tone="inherit">
+                Remove all pairings
+              </Typography>
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              className={secondaryComposerButtonClass}
+              disabled={busy}
+              onClick={() => void run({ command: 'peer_reload' })}
+            >
+              <Typography variant="caption" tone="inherit">
+                Try again
+              </Typography>
+            </button>
+            {token && (
+              <button
+                type="button"
+                className={secondaryComposerButtonClass}
+                disabled={busy}
+                onClick={() => setConfirm(true)}
+              >
+                <Typography variant="caption" tone="inherit">
+                  Reset pairings…
+                </Typography>
+              </button>
+            )}
+          </>
+        )}
+      </div>
+    </section>
   );
 }
 

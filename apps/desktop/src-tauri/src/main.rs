@@ -536,6 +536,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             device::device_capabilities,
             peers::peer_state,
+            peers::peer_reload,
+            peers::peer_reset_pairings,
             peers::peer_invite,
             peers::peer_approve,
             peers::peer_command,

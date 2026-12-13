@@ -40,6 +40,16 @@ describe('Devices panel', () => {
     expect(markup).toContain('type="submit" disabled');
   });
 
+  it('requires confirmed key loss before offering a separate reset step', () => {
+    const locked = render({ loadFailed: true, error: 'Credential store unavailable' });
+    expect(locked).toContain('Try again');
+    expect(locked).not.toMatch(/Reset pairings|Add a device|No devices paired/);
+    const lost = render({ loadFailed: true, error: 'Key missing', resetToken: 'current' });
+    expect(lost).toMatch(/Key missing.*Try again.*Reset pairings/);
+    expect(lost).not.toMatch(/Remove all pairings|Pair this computer/);
+    expect(render({ error: 'Listener unavailable' })).toContain('Pair this computer');
+  });
+
   it('only offers approval for the current six-digit comparison', () => {
     for (const code of [undefined, '12345', '1234567', '12345a']) {
       expect(render({ pairing: { phase: 'confirm', code } })).not.toContain('Codes match');
@@ -116,6 +126,21 @@ describe('shared peer snapshots', () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(ipc).toHaveBeenCalledTimes(2);
     expect(peerDevices.getState().state).toBeNull();
+  });
+
+  it('refreshes a missing-key confirmation after retry and clears it after reset', async () => {
+    const lost = { ...empty, loadFailed: true, error: 'Key missing' };
+    ipc.mockResolvedValueOnce({ ...lost, resetToken: 'old' });
+    const stop = watchPeerDevices();
+    await vi.advanceTimersByTimeAsync(0);
+    const { run } = peerDevices.getState();
+    ipc.mockResolvedValueOnce(undefined).mockResolvedValueOnce({ ...lost, resetToken: 'new' });
+    await run({ command: 'peer_reload' });
+    expect(peerDevices.getState().state?.resetToken).toBe('new');
+    await run({ command: 'peer_reset_pairings', args: { token: 'new' } });
+    expect(ipc).toHaveBeenCalledWith('peer_reset_pairings', { token: 'new' });
+    expect(peerDevices.getState().state).toEqual(empty);
+    stop?.();
   });
 
   it('serializes changes and discards snapshots from before a removal', async () => {

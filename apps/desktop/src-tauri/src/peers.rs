@@ -2,11 +2,11 @@
 //! The main WebView may manage peers but never receives identity keys.
 mod approvals;
 mod control;
+mod storage;
 pub(crate) mod terminal;
 mod vault;
 
 use crate::{
-    session_files,
     state::{Shutdown, ShutdownState},
     terminal::{
         host::Owner,
@@ -14,16 +14,13 @@ use crate::{
     },
 };
 use reverie_core::{
-    peer::{Devices, Identity, LaunchGrant, Network, Roster, Route, Saved},
+    peer::{Devices, Identity, LaunchGrant, Network, Route},
     workspace_service::AgentLaunch,
 };
 use reverie_peer::{Command, Run};
 use reverie_persistence::SqliteWorkspaceRepository;
-use std::{
-    io,
-    path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard},
-};
+use std::sync::{Arc, Mutex, MutexGuard};
+use storage::{DeviceFile, Installation, MissingKey};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use uuid::Uuid;
 
@@ -32,15 +29,13 @@ pub(crate) struct Peers(Mutex<Connections>);
 #[derive(Default)]
 struct Connections {
     network: Option<Network>,
-    error: Option<&'static str>,
+    failure: Option<OpenFailure>,
     closed: bool,
 }
 
-struct DeviceFile(PathBuf);
-impl Roster for DeviceFile {
-    fn save(&self, devices: &[Saved]) -> io::Result<()> {
-        session_files::replace(&self.0, &serde_json::to_vec(devices)?)
-    }
+enum OpenFailure {
+    Unavailable,
+    MissingKey(MissingKey),
 }
 
 fn local_name() -> String {
@@ -66,42 +61,32 @@ fn local_name() -> String {
 }
 
 impl Connections {
-    fn open(&mut self, app: &AppHandle, initiated: bool) -> anyhow::Result<()> {
+    fn open(&mut self, app: &AppHandle, initiated: bool) -> Result<(), String> {
         if self.network.is_some() || self.closed {
             return Ok(());
         }
+        self.failure = None;
+        if self.start(app, initiated).is_err() {
+            self.failure = Some(OpenFailure::Unavailable);
+            return Err(UNAVAILABLE.into());
+        }
+        Ok(())
+    }
+
+    fn start(&mut self, app: &AppHandle, initiated: bool) -> anyhow::Result<()> {
         let owner = app.state::<Owner>();
-        // Keep the roster out of workspace backups and host ticket inventory.
-        let file = DeviceFile(owner.root.join("devices.v2"));
-        let saved: Vec<Saved> = match session_files::read(&file.0) {
-            Ok(reader) => {
-                anyhow::ensure!(
-                    reader.metadata()?.len() < 1024 * 1024,
-                    "Invalid device list"
-                );
-                serde_json::from_reader(reader)?
+        let file = DeviceFile::new(&owner.root);
+        let (id, private_key, saved) = match file.inspect(initiated, vault::load)? {
+            Installation::Idle => return Ok(()),
+            Installation::MissingKey(missing) => {
+                self.failure = Some(OpenFailure::MissingKey(missing));
+                return Ok(());
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => vec![],
-            Err(e) => return Err(e.into()),
-        };
-        if !initiated && saved.is_empty() {
-            return Ok(());
-        }
-        if !saved.is_empty() {
-            anyhow::ensure!(
-                owner.root.join("machine.id").is_file(),
-                "Missing local identity"
-            );
-        }
-        let id = machine_id(&owner)?;
-        let private_key = match vault::load(id)? {
-            Some(key) => key,
-            None if saved.is_empty() => {
-                let key = reverie_peer::wire::generate_key()?;
-                vault::save(id, &key)?;
-                key
-            }
-            None => anyhow::bail!("Missing device key"),
+            Installation::Ready {
+                id,
+                private_key,
+                saved,
+            } => (id, private_key, saved),
         };
         let identity = Identity {
             id,
@@ -129,7 +114,6 @@ impl Connections {
             app.try_state::<Arc<reverie_core::ConnectionService>>()
                 .map(|s| s.inner().clone()),
         )?);
-        self.error = None;
         Ok(())
     }
     fn network(&self) -> Result<&Network, String> {
@@ -138,7 +122,8 @@ impl Connections {
             .ok_or_else(|| "Device service unavailable.".into())
     }
 }
-const UNAVAILABLE: &str = "Could not open saved devices. Check access to the system credential store and restart Reverie.";
+const UNAVAILABLE: &str =
+    "Could not open saved devices. Check access to the system credential store and try again.";
 
 impl Peers {
     fn main(&self, window: &WebviewWindow) -> Result<MutexGuard<'_, Connections>, String> {
@@ -152,10 +137,8 @@ impl Peers {
     pub fn restore(app: AppHandle) {
         std::thread::spawn(move || {
             let peers = app.state::<Self>();
-            if let Ok(mut state) = peers.0.lock()
-                && state.open(&app, false).is_err()
-            {
-                state.error = Some(UNAVAILABLE)
+            if let Ok(mut state) = peers.0.lock() {
+                let _ = state.open(&app, false);
             }
         });
     }
@@ -167,50 +150,75 @@ impl Peers {
     }
     fn pair(&self, window: &WebviewWindow, route: Option<Route>) -> Result<(), String> {
         let mut state = self.main(window)?;
-        if state.open(window.app_handle(), true).is_err() {
-            state.error = Some(UNAVAILABLE);
-            return Err(UNAVAILABLE.into());
-        }
+        state.open(window.app_handle(), true)?;
         state.network()?.pair(route).map_err(str::to_owned)
     }
 }
 
-fn machine_id(owner: &Owner) -> io::Result<Uuid> {
-    let path = owner.root.join("machine.id");
-    match session_files::read(&path) {
-        Ok(mut file) => {
-            use std::io::Read;
-            let mut bytes = [0; 16];
-            if file.metadata()?.len() != 16 {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            file.read_exact(&mut bytes)?;
-            let id = Uuid::from_bytes(bytes);
-            if id.is_nil() {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            Ok(id)
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            let id = Uuid::new_v4();
-            session_files::replace(&path, id.as_bytes())?;
-            Ok(id)
-        }
-        Err(e) => Err(e),
-    }
+#[derive(serde::Serialize)]
+pub(crate) struct PeerSnapshot {
+    #[serde(flatten)]
+    devices: Devices,
+    #[serde(rename = "loadFailed")]
+    load_failed: bool,
+    #[serde(rename = "resetToken", skip_serializing_if = "Option::is_none")]
+    reset_token: Option<Uuid>,
 }
 
 #[tauri::command(async)]
 pub(crate) fn peer_state(
     window: WebviewWindow,
     peers: State<'_, Peers>,
-) -> Result<Devices, String> {
+) -> Result<PeerSnapshot, String> {
     let state = peers.main(&window)?;
-    Ok(state
-        .network
-        .as_ref()
-        .map(Network::state)
-        .unwrap_or_else(|| Devices::empty(local_name(), state.error)))
+    let (error, reset_token) = match &state.failure {
+        Some(OpenFailure::MissingKey(missing)) => (
+            Some("Reverie can’t find this computer’s device key."),
+            Some(missing.token),
+        ),
+        Some(OpenFailure::Unavailable) => (Some(UNAVAILABLE), None),
+        None => (None, None),
+    };
+    Ok(PeerSnapshot {
+        devices: state
+            .network
+            .as_ref()
+            .map(Network::state)
+            .unwrap_or_else(|| Devices::empty(local_name(), error)),
+        load_failed: state.failure.is_some(),
+        reset_token,
+    })
+}
+
+#[tauri::command(async)]
+pub(crate) fn peer_reload(window: WebviewWindow, peers: State<'_, Peers>) -> Result<(), String> {
+    peers.main(&window)?.open(window.app_handle(), false)
+}
+
+#[tauri::command(async)]
+pub(crate) fn peer_reset_pairings(
+    window: WebviewWindow,
+    peers: State<'_, Peers>,
+    token: Uuid,
+) -> Result<(), String> {
+    let mut state = peers.main(&window)?;
+    if state.closed || state.network.is_some() {
+        return Err(UNAVAILABLE.into());
+    }
+    let Some(OpenFailure::MissingKey(missing)) = &state.failure else {
+        return Err(UNAVAILABLE.into());
+    };
+    let owner = window.state::<Owner>();
+    if DeviceFile::new(&owner.root)
+        .reset(missing, token, vault::load)
+        .is_err()
+    {
+        // Invalidate the confirmation. A fresh check may restore access.
+        state.failure = Some(OpenFailure::Unavailable);
+        return Err(UNAVAILABLE.into());
+    }
+    state.failure = None;
+    Ok(())
 }
 
 #[tauri::command(async)]
