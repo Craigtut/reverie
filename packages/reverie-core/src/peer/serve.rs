@@ -239,6 +239,8 @@ fn validate(view: &Workspace, owner: Uuid, connection: Uuid) -> io::Result<()> {
             + view.sessions.len()
             + control.targets.len()
             + control.runs.len()
+            + control.resumes.len()
+            + control.approvals.len()
             > MAX_ROWS
     {
         return Err(io::ErrorKind::InvalidData.into());

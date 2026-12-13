@@ -39,6 +39,8 @@ impl Controller for Fixture {
             connection,
             targets: vec![],
             runs: vec![],
+            resumes: vec![],
+            approvals: vec![],
         }
     }
     fn handle(&self, _: Permit<'_>, _: Uuid, _: Option<Action>) -> Receipt {

@@ -10,6 +10,25 @@ pub struct Control {
     pub connection: Uuid,
     pub targets: Vec<Target>,
     pub runs: Vec<Run>,
+    pub resumes: Vec<Resume>,
+    pub approvals: Vec<Approval>,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Resume {
+    pub session_id: Uuid,
+    pub revision: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Approval {
+    pub session_id: Uuid,
+    pub terminal_id: Uuid,
+    pub request_id: String,
+    pub tool_name: String,
+    pub display_summary: String,
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -51,6 +70,16 @@ pub enum Action {
         policy_revision: String,
         prompt: String,
     },
+    Resume {
+        session_id: Uuid,
+        revision: String,
+    },
+    Decide {
+        session_id: Uuid,
+        terminal_id: Uuid,
+        request_id: String,
+        allow: bool,
+    },
     Stop {
         session_id: Uuid,
         terminal_id: Uuid,
@@ -73,6 +102,7 @@ pub enum Status {
     Pending,
     Started,
     StartFailed,
+    Answered,
     Stopped,
     StopFailed,
     Rejected,

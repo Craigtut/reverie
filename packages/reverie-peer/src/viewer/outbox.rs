@@ -74,6 +74,23 @@ impl Outbox {
                             && t.policy_revision == *policy_revision
                     })
             }
+            Action::Resume {
+                session_id,
+                revision,
+            } => control
+                .resumes
+                .iter()
+                .any(|r| r.session_id == *session_id && r.revision == *revision),
+            Action::Decide {
+                session_id,
+                terminal_id,
+                request_id,
+                ..
+            } => control.approvals.iter().any(|a| {
+                a.session_id == *session_id
+                    && a.terminal_id == *terminal_id
+                    && a.request_id == *request_id
+            }),
             Action::Stop {
                 session_id,
                 terminal_id,
@@ -178,6 +195,8 @@ mod tests {
         let topic_id = Uuid::new_v4();
         let control = Control {
             connection,
+            resumes: vec![],
+            approvals: vec![],
             runs: vec![Run {
                 session_id: Uuid::new_v4(),
                 terminal_id: Uuid::new_v4(),

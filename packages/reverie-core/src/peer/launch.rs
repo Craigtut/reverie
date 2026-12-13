@@ -28,7 +28,7 @@ impl LaunchGrant {
 
     // Hash a fixed-size digest with an owner-only installation secret so a
     // database copy cannot be used to check guesses about a prompt or path.
-    fn fingerprint(&self, data: &[u8]) -> Vec<u8> {
+    pub(super) fn fingerprint(&self, data: &[u8]) -> Vec<u8> {
         Sha256::new()
             .chain_update(self.secret)
             .chain_update(Sha256::digest(data))

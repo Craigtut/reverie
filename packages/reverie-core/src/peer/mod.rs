@@ -3,6 +3,7 @@
 mod launch;
 mod pairing;
 mod projection;
+mod resume;
 mod serve;
 mod terminal;
 pub use terminal::{Terminal, TerminalError, TerminalResponse};
