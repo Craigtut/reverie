@@ -2,7 +2,8 @@
 # Build two disposable, locally signed app versions. Nothing is published.
 set -euo pipefail
 umask 077
-cd "$(dirname "$0")/.."
+# Tauri rejects a test executable reached through a symlink such as /tmp.
+cd -P "$(dirname "$0")/.."
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || {
   echo "Use an Apple Silicon Mac." >&2
   exit 1
