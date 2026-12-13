@@ -159,17 +159,12 @@ function field(gx: number, gy: number, input: FieldInput, out: SizeBright) {
       out.b = clamp(mix(0.26, even, settle) + bloom * 0.5, 0, 1);
       return;
     }
-    case 'yourturn': {
-      // Seen, at rest, and still in play: a still ring with a hollow center.
-      // Reads as "open, waiting on you", between finished's full lattice and
-      // idle's dim center. Static, so it costs nothing once painted.
-      const ring = smoothstep(0.42, 0.85, r) * smoothstep(1.45, 0.95, r);
-      out.s = 0.14 + 0.62 * ring;
-      out.b = 0.12 + 0.7 * ring;
-      return;
-    }
+    case 'yourturn':
     case 'idle': {
       // Alive, resting, waiting on you: a still, center-weighted presence.
+      // "Your turn" uses this calm mark too. Truly dormant rows show their age
+      // instead of a cell, so in the rail this dot now only ever means "in
+      // play, waiting on you".
       const glow = smoothstep(1, 0, r);
       out.s = 0.16 + 0.56 * glow;
       out.b = 0.2 + 0.52 * glow;

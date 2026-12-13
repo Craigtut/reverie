@@ -411,7 +411,7 @@ export function refreshStateFieldColors() {
     // Neutral, same family as idle (--text-2); the brighter lattice, not a
     // distinct hue, is what marks it present. Monochrome guardrail.
     finished: read('--text-2', colors.finished),
-    // Same neutral as finished: the ring shape, not a hue, carries "your turn".
+    // Same neutral as idle: "your turn" draws the calm idle dot.
     yourturn: read('--text-2', colors.yourturn),
   };
   repaintAllCells();
