@@ -1,11 +1,12 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { css } from '../../styled-system/css';
-import { usePeerState } from '../../hooks/usePeerState';
+import { useDeviceTrees, usePeerState } from '../../hooks/usePeerState';
 import { Typography } from '../primitives/Typography';
 import { OverlayScrollbar } from '../primitives/OverlayScrollbar';
 import { DeviceGroup, RemoteProjects } from './DeviceProjects';
 import { NowSection, type LocalNow } from './NowSection';
-import { deviceTree, mixedNow } from '../../store/peerNavigation';
+import { retainPeerViews } from '../../store/peerViews';
+import { mixedNow } from '../../store/peerNavigation';
 import { useNavigationStore } from '../../store/navigationStore';
 
 const tabs = ['Now', 'Projects'] as const;
@@ -14,10 +15,20 @@ type Tab = (typeof tabs)[number];
 // Both lists navigate the same stage. Only the local tree accepts workspace drops.
 export function SidebarViews({ children, ...local }: LocalNow & { children: ReactNode }) {
   const peers = usePeerState();
-  const trees = peers.state?.devices.map(deviceTree) ?? [];
+  const trees = useDeviceTrees();
+  const roster =
+    peers.state && !peers.state.loadFailed
+      ? JSON.stringify(peers.state.devices.map(device => device.id).sort())
+      : null;
+  useEffect(() => {
+    if (roster) retainPeerViews(JSON.parse(roster));
+  }, [roster]);
   const localName = peers.state?.localName || 'This computer';
   const mixed = trees.length
     ? mixedNow(local.runs, local.generalLabel, localName, local.lastTurn, trees)
+    : null;
+  const mixedEarlier = trees.length
+    ? mixedNow(local.earlierRuns, local.generalLabel, localName, local.lastTurn, trees, 'earlier')
     : null;
   const count = mixed?.length ?? local.runs.reduce((n, run) => n + run.sessions.length, 0);
   // Wait for the first device snapshot before fixing the default. An
@@ -90,7 +101,7 @@ export function SidebarViews({ children, ...local }: LocalNow & { children: Reac
               <NowSection
                 {...local}
                 mixed={mixed}
-                localName={localName}
+                mixedEarlier={mixedEarlier}
                 open={open}
                 showProjects={() => select('Projects')}
               />

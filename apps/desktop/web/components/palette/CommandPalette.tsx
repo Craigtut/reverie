@@ -4,8 +4,10 @@ import { CircleDashed, MagnifyingGlass } from '@phosphor-icons/react';
 
 import { css } from '../../styled-system/css';
 import { agentTabLabel, buildPaletteEntries, filterPalette } from '../../domain';
-import type { ShellSession } from '../../domain';
-import { useActivityStore, usePaletteStore, useShellStore } from '../../store';
+import type { ShellSession, PaletteEntry } from '../../domain';
+import { usePeerState, useDeviceTrees } from '../../hooks/usePeerState';
+import { deviceEntries } from './deviceEntries';
+import { useNavigationStore, useActivityStore, usePaletteStore, useShellStore } from '../../store';
 import { AgentGlyph } from '../glyphs';
 import { Kbd } from '../primitives/Kbd';
 import { Typography } from '../primitives/Typography';
@@ -28,35 +30,48 @@ export function CommandPalette({
   const cortexActivity = useActivityStore(s => s.cortexActivity);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const entries = useMemo(
-    () => buildPaletteEntries(shell, cortexActivity),
-    [shell, cortexActivity],
-  );
+  const peers = usePeerState();
+  const trees = useDeviceTrees();
+  const localName = peers.state?.localName ?? 'This computer';
+  const local = useMemo(() => buildPaletteEntries(shell, cortexActivity), [shell, cortexActivity]);
+  const entries = useMemo(() => deviceEntries(local, localName, trees), [local, localName, trees]);
   const filtered = useMemo(() => filterPalette(entries, query), [entries, query]);
-  const [highlight, setHighlight] = useState(0);
+  // Keep keyboard selection attached to the same device as projections refresh.
+  const [selected, setSelected] = useState<string | null>(null);
+  const highlight = selected ? filtered.findIndex(entry => entryKey(entry) === selected) : 0;
+  const list = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    list.current?.children[highlight]?.scrollIntoView({ block: 'nearest' });
+  }, [highlight]);
 
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
 
-  useEffect(() => {
-    setHighlight(0);
-  }, [query]);
+  function move(index: number) {
+    const entry = filtered[index];
+    if (entry) setSelected(entryKey(entry));
+  }
 
   function pick(index: number) {
     const entry = filtered[index];
     if (!entry) return;
-    if (entry.kind === 'focus') onPickFocus(entry.projectId, entry.id);
+    if (entry.kind === 'remote') {
+      onClose();
+      const { deviceId, topicId, sessionId } = entry;
+      useNavigationStore.getState().openRemote({ deviceId, topicId, sessionId });
+    } else if (entry.kind === 'focus') onPickFocus(entry.projectId, entry.id);
     else onPickSession(entry.session);
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.nativeEvent.isComposing) return;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
-      setHighlight(current => Math.min(current + 1, Math.max(filtered.length - 1, 0)));
+      move(Math.min(highlight + 1, filtered.length - 1));
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
-      setHighlight(current => Math.max(current - 1, 0));
+      move(Math.max(highlight - 1, 0));
     } else if (event.key === 'Enter') {
       event.preventDefault();
       pick(highlight);
@@ -85,12 +100,15 @@ export function CommandPalette({
             placeholder="Jump to a topic or session…"
             aria-label="Command palette query"
             data-testid="command-palette-input"
-            onChange={event => setQuery(event.currentTarget.value)}
+            onChange={event => {
+              setSelected(null);
+              setQuery(event.currentTarget.value);
+            }}
             onKeyDown={handleKeyDown}
           />
           <Kbd keys={['⌘', 'K']} />
         </div>
-        <ul className={paletteListClass} data-testid="command-palette-results">
+        <ul ref={list} className={paletteListClass} data-testid="command-palette-results">
           {filtered.length === 0 ? (
             <Typography
               as="li"
@@ -102,57 +120,65 @@ export function CommandPalette({
               No matches
             </Typography>
           ) : (
-            filtered.map((entry, index) => (
-              <li
-                key={entry.kind === 'focus' ? `focus-${entry.id}` : `session-${entry.session.id}`}
-                className={paletteItemClass}
-                data-active={index === highlight}
-                data-kind={entry.kind}
-                data-testid="command-palette-item"
-                onMouseEnter={() => setHighlight(index)}
-                onMouseDown={() => pick(index)}
-              >
-                {entry.kind === 'focus' ? (
-                  <>
-                    <CircleDashed size={13} />
-                    <span className={paletteItemLabelClass}>
-                      <Typography as="strong" variant="smallBody" tone="inherit" truncate>
-                        {entry.title}
-                      </Typography>
-                      <Typography as="small" variant="caption" tone="faint" truncate>
-                        {entry.projectName ? `${entry.projectName} · ` : ''}Focus ·{' '}
-                        {entry.sessionCount} session{entry.sessionCount === 1 ? '' : 's'}
-                      </Typography>
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <AgentGlyph kind={entry.session.agentKind} />
-                    <span className={paletteItemLabelClass}>
-                      <Typography as="strong" variant="smallBody" tone="inherit" truncate>
-                        {agentTabLabel(entry.session)}
-                      </Typography>
-                      <Typography as="small" variant="caption" tone="faint" truncate>
-                        {entry.breadcrumb} · {entry.session.cwd}
-                      </Typography>
-                    </span>
-                    {entry.activity ? (
-                      <Typography
-                        as="span"
-                        variant="tiny"
-                        tone="inherit"
-                        uppercase
-                        className={paletteItemStatusClass}
-                        data-status={entry.activity.status}
-                        style={{ letterSpacing: '0.06em' }}
-                      >
-                        {entry.activity.status.replace(/_/g, ' ')}
-                      </Typography>
-                    ) : null}
-                  </>
-                )}
-              </li>
-            ))
+            filtered.map((entry, index) => {
+              const agent =
+                entry.kind === 'session'
+                  ? entry.session.agentKind
+                  : entry.kind === 'remote'
+                    ? entry.agentKind
+                    : null;
+              const status =
+                entry.kind === 'session'
+                  ? entry.activity?.status
+                  : entry.kind === 'remote'
+                    ? entry.status
+                    : null;
+              const title = entry.kind === 'session' ? agentTabLabel(entry.session) : entry.title;
+              const subtitle =
+                entry.kind === 'focus'
+                  ? [
+                      entry.projectName,
+                      'Topic',
+                      `${entry.sessionCount} session${entry.sessionCount === 1 ? '' : 's'}`,
+                    ]
+                  : entry.kind === 'remote'
+                    ? [entry.breadcrumb]
+                    : [entry.breadcrumb, entry.session.cwd];
+              return (
+                <li
+                  key={entryKey(entry)}
+                  className={paletteItemClass}
+                  data-active={index === highlight}
+                  data-kind={entry.kind}
+                  data-testid="command-palette-item"
+                  onMouseMove={() => move(index)}
+                  onMouseDown={() => pick(index)}
+                >
+                  {agent ? <AgentGlyph kind={agent} /> : <CircleDashed size={13} />}
+                  <span className={paletteItemLabelClass}>
+                    <Typography as="strong" variant="smallBody" tone="inherit" truncate>
+                      {title}
+                    </Typography>
+                    <Typography as="small" variant="caption" tone="faint" truncate>
+                      {[entry.deviceName, ...subtitle].filter(Boolean).join(' · ')}
+                    </Typography>
+                  </span>
+                  {status ? (
+                    <Typography
+                      as="span"
+                      variant="tiny"
+                      tone="inherit"
+                      uppercase
+                      className={paletteItemStatusClass}
+                      data-status={status}
+                      style={{ letterSpacing: '0.06em' }}
+                    >
+                      {status.replace(/_/g, ' ')}
+                    </Typography>
+                  ) : null}
+                </li>
+              );
+            })
           )}
         </ul>
         <div className={paletteFooterClass}>
@@ -179,6 +205,17 @@ export function CommandPalette({
       </motion.div>
     </div>
   );
+}
+
+function entryKey(entry: PaletteEntry) {
+  if (entry.kind === 'remote')
+    return JSON.stringify([
+      entry.deviceId,
+      entry.topicId,
+      entry.agentKind ? 'session' : 'topic',
+      entry.sessionId,
+    ]);
+  return entry.kind === 'focus' ? `focus-${entry.id}` : `session-${entry.session.id}`;
 }
 
 const paletteBackdropClass = css({

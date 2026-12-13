@@ -150,12 +150,14 @@ export function reentryNeedsLine(summary: ReentrySummary): { text: string; isAsk
   return null;
 }
 
+type SessionTiming = Pick<ShellSession, 'stateTimeline' | 'flaggedAt' | 'setAsideAt'>;
+
 // The moment this session last started working, in epoch ms, from whichever
 // signal is freshest: the live activity's current/last turn start (a reply kicks
 // off a new turn, so this is effectively "when you last replied") combined with
 // the persisted workingSince marker (the only source between snapshot refetches).
 // Null when the session has never been observed working.
-function workedSinceMs(session: ShellSession, activity: ActivityState | null): number | null {
+function workedSinceMs(session: SessionTiming, activity: ActivityState | null): number | null {
   return maxMs(parseMs(activity?.turn?.startedAt), parseMs(session.stateTimeline?.workingSince));
 }
 
@@ -165,7 +167,7 @@ function workedSinceMs(session: ShellSession, activity: ActivityState | null): n
 // stored clear), mirroring how `finished` compares restingSince vs lastViewedAt.
 // Unlike `finished`, viewing the session never clears it; that is the whole point
 // of the flag, so this deliberately takes no `isViewed`.
-export function isFollowingUp(session: ShellSession, activity: ActivityState | null): boolean {
+export function isFollowingUp(session: SessionTiming, activity: ActivityState | null): boolean {
   const flaggedMs = parseMs(session.flaggedAt);
   if (flaggedMs == null) return false;
   const workedMs = workedSinceMs(session, activity);
@@ -183,7 +185,10 @@ export const IN_PLAY_WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
 // has not taken a turn yet) when it was created. Looking at a session is not a
 // turn, so lastViewedAt is deliberately ignored. Drives both the in-play window
 // and the age label on dormant rows, so the label and the age-out always agree.
-export function lastTurnAtMs(session: ShellSession, activity: ActivityState | null): number | null {
+export function lastTurnAtMs(
+  session: SessionTiming,
+  activity: ActivityState | null,
+): number | null {
   const tl = session.stateTimeline;
   return maxMs(
     workedSinceMs(session, activity),
@@ -196,7 +201,7 @@ export function lastTurnAtMs(session: ShellSession, activity: ActivityState | nu
 // Whether the user marked this session "done for now" and it has not taken a
 // turn since. A later turn supersedes the marker, the same derived pattern as
 // the follow-up flag.
-export function isSetAside(session: ShellSession, activity: ActivityState | null): boolean {
+export function isSetAside(session: SessionTiming, activity: ActivityState | null): boolean {
   const asideMs = parseMs(session.setAsideAt);
   if (asideMs == null) return false;
   const turnMs = lastTurnAtMs(session, activity);
@@ -206,8 +211,8 @@ export function isSetAside(session: ShellSession, activity: ActivityState | null
 // Whether a seen, at-rest session is still in play: it took a turn within the
 // window and has not been set aside. Only consulted for sessions that are
 // already at rest and seen; live states outrank it in deriveSessionState.
-function isStillInPlay(
-  session: ShellSession,
+export function isStillInPlay(
+  session: SessionTiming,
   activity: ActivityState | null,
   nowMs: number,
 ): boolean {
@@ -380,6 +385,10 @@ export function cellStateFor(
   // pings red (`error`), a blocking ask pings amber (`attention`). A follow-up
   // flag means the same thing as "your turn" (the ball is in your court), so it
   // shares the yourturn ring; the bookmark beside it says it was hand-held.
+  return cellForState(state);
+}
+
+export function cellForState(state: SessionState): CellSessionState {
   if (state === 'errored') return 'error';
   if (state === 'blocked') return 'attention';
   if (state === 'followup') return 'yourturn';

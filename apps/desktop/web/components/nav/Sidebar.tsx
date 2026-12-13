@@ -18,6 +18,7 @@ import {
   activeWorkspaceSessions,
   activityForSession,
   buildNowRuns,
+  EARLIER_WINDOW_MS,
   cellStateFor,
   compactAge,
   deriveSessionState,
@@ -840,10 +841,6 @@ function homeTitle(attention: number, finished: number): string {
   if (finished > 0) parts.push(`${finished} ready`);
   return parts.length > 0 ? `Home (${parts.join(', ')})` : 'Home';
 }
-
-// How far back the Earlier list reaches: a week covers the sessions that aged
-// out of Now (IN_PLAY_WINDOW_MS) plus the ones set aside this week.
-const EARLIER_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 interface SessionInfo {
   activity: ActivityState | null;

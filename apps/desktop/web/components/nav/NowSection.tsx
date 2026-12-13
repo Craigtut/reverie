@@ -28,15 +28,56 @@ export function NowSection({
   mixed,
   open,
   showProjects,
-  localName,
+  mixedEarlier,
 }: LocalNow & {
   mixed: ReturnType<typeof mixedNow> | null;
   open: (selection: RemoteSelection) => void;
   showProjects: () => void;
-  localName: string;
+  mixedEarlier: ReturnType<typeof mixedNow> | null;
 }) {
   const [earlierOpen, setEarlierOpen] = useState(false);
-  const earlierCount = earlierRuns.reduce((sum, run) => sum + run.sessions.length, 0);
+  const earlierCount =
+    mixedEarlier?.length ?? earlierRuns.reduce((sum, run) => sum + run.sessions.length, 0);
+
+  function rows(
+    mixed: ReturnType<typeof mixedNow> | null,
+    runs: NowRun[],
+    render: LocalNow['renderRow'],
+  ) {
+    return mixed
+      ? mixed.map(entry => (
+          <div className={runClass} key={entry.key}>
+            <Typography
+              variant="tiny"
+              tone="faint"
+              className={runLabelClass}
+              title={entry.label}
+              data-testid="now-run-label"
+            >
+              {entry.label}
+            </Typography>
+            {entry.kind === 'local' ? (
+              render(entry.session)
+            ) : (
+              <RemoteRow
+                deviceId={entry.deviceId}
+                session={entry.session}
+                online
+                onOpen={() =>
+                  open({
+                    deviceId: entry.deviceId,
+                    topicId: entry.session.topicId,
+                    sessionId: entry.session.id,
+                  })
+                }
+              />
+            )}
+          </div>
+        ))
+      : runs.map(run => (
+          <Run key={run.key} run={run} generalLabel={generalLabel} render={render} />
+        ));
+  }
 
   return (
     <section className={sectionClass} aria-label="Now" data-testid="now-section">
@@ -52,40 +93,7 @@ export function NowSection({
           </button>
         </div>
       )}
-      {mixed
-        ? mixed.map(entry => (
-            <div className={runClass} key={entry.key}>
-              <Typography
-                variant="tiny"
-                tone="faint"
-                className={runLabelClass}
-                title={entry.label}
-                data-testid="now-run-label"
-              >
-                {entry.label}
-              </Typography>
-              {entry.kind === 'local' ? (
-                renderRow(entry.session)
-              ) : (
-                <RemoteRow
-                  deviceId={entry.deviceId}
-                  session={entry.session}
-                  online
-                  onOpen={() =>
-                    open({
-                      deviceId: entry.deviceId,
-                      topicId: entry.session.topicId,
-                      sessionId: entry.session.id,
-                    })
-                  }
-                />
-              )}
-            </div>
-          ))
-        : runs.map(run => (
-            <Run key={run.key} run={run} generalLabel={generalLabel} render={renderRow} />
-          ))}
-
+      {rows(mixed, runs, renderRow)}
       {earlierCount > 0 ? (
         <>
           <button
@@ -99,22 +107,13 @@ export function NowSection({
               <CaretRight size={9} weight="bold" />
             </span>
             <Typography as="span" variant="caption" tone="inherit" truncate>
-              {mixed ? `Earlier on ${localName}` : 'Earlier'}
+              Earlier
             </Typography>
             <Typography as="span" variant="caption" tone="ghost" className={countClass}>
               {earlierCount}
             </Typography>
           </button>
-          {earlierOpen
-            ? earlierRuns.map(run => (
-                <Run
-                  key={run.key}
-                  run={run}
-                  generalLabel={generalLabel}
-                  render={renderEarlierRow}
-                />
-              ))
-            : null}
+          {earlierOpen ? rows(mixedEarlier, earlierRuns, renderEarlierRow) : null}
         </>
       ) : null}
     </section>
@@ -148,7 +147,12 @@ function Run({
   );
 }
 
-const emptyClass = css({ display: 'grid', justifyItems: 'center', gap: '8px', padding: '24px 0' });
+const emptyClass = css({
+  display: 'grid',
+  justifyItems: 'center',
+  gap: '8px',
+  padding: '24px 0',
+});
 const browseClass = css({
   cursor: 'pointer',
   padding: '4px 9px',

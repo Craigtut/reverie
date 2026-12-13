@@ -1,5 +1,12 @@
 import {
+  cellForState,
+  EARLIER_WINDOW_MS,
+  isFollowingUp,
+  isInPlayState,
+  isStillInPlay,
+  lastTurnAtMs,
   nowRunLabel,
+  type SessionState,
   type AgentKind,
   type CellSessionState,
   type NowRun,
@@ -8,6 +15,7 @@ import {
 import type { PeerControl, PeerDevice, PeerWorkspace } from './peerDevices';
 
 export type RemoteSession = PeerWorkspace['sessions'][number] & {
+  viewerSeenMs?: number;
   approval?: PeerControl['approvals'][number];
   resume?: PeerControl['resumes'][number];
 };
@@ -27,7 +35,7 @@ export type RemoteSelection = {
 
 // A disconnected snapshot can be useful for browsing, but must never contribute
 // live rows or command targets. Keep all lookups scoped to a single device.
-export function deviceTree(device: PeerDevice) {
+export function deviceTree(device: PeerDevice, seen?: ReadonlyMap<string, number>) {
   const workspace = device.workspace;
   const control = device.phase === 'online' ? workspace?.control : null;
   const targets = new Set(control?.targets.map(target => target.topicId));
@@ -45,7 +53,7 @@ export function deviceTree(device: PeerDevice) {
       ...topic,
       label: project ? `${project.name} / ${topic.title}` : topic.title,
       sessions: [],
-      canCreate: Boolean(project && targets.has(topic.id)),
+      canCreate: targets.has(topic.id),
     };
     topics.set(topic.id, entry);
     (project?.topics ?? general).push(entry);
@@ -60,6 +68,7 @@ export function deviceTree(device: PeerDevice) {
     const approval = approvals.get(session.id);
     topics.get(session.topicId)?.sessions.push({
       ...session,
+      viewerSeenMs: seen?.get(viewKey(device.id, session.id)),
       approval: running && approval?.terminalId === runs.get(session.id) ? approval : undefined,
       resume: !running && !runs.has(session.id) ? resumes.get(session.id) : undefined,
     });
@@ -94,6 +103,8 @@ export function mixedNow(
   localName: string,
   lastTurn: (session: ShellSession) => number | null,
   trees: DeviceTree[],
+  list: 'now' | 'earlier' = 'now',
+  now = Date.now(),
 ): NowEntry[] {
   const entries: NowEntry[] = [];
   for (const run of runs) {
@@ -112,13 +123,20 @@ export function mixedNow(
     if (device.phase !== 'online') continue;
     for (const topic of topics.values()) {
       for (const session of topic.sessions) {
-        if (session.status !== 'Running') continue;
+        const state = remoteState(session, now);
+        const time = lastTurnAtMs(timing(session), null) ?? 0;
+        if (
+          list === 'now'
+            ? !isInPlayState(state)
+            : state !== 'idle' || !time || now - time >= EARLIER_WINDOW_MS
+        )
+          continue;
         entries.push({
           kind: 'remote',
           key: JSON.stringify([device.id, session.id]),
           deviceId: device.id,
           label: `${device.name} · ${topic.label}`,
-          time: Date.parse(session.updatedAt ?? '') || 0,
+          time,
           session,
         });
       }
@@ -127,26 +145,54 @@ export function mixedNow(
   return entries.sort((a, b) => b.time - a.time);
 }
 
-// A remote snapshot has no local read marker, so a completed turn
-// indicates that the agent is ready for input, without an unseen badge.
-export function remoteCell(session: RemoteSession): CellSessionState {
+export function viewKey(owner: string, sessionId: string) {
+  return JSON.stringify([owner, sessionId]);
+}
+
+type Session = PeerWorkspace['sessions'][number];
+
+export function remoteCompletion(session: Session) {
+  if (session.activity !== 'done' && session.activity !== 'awaiting_input') return 0;
+  return Date.parse(session.restingSince ?? '') || Date.parse(session.updatedAt ?? '') || 0;
+}
+
+function timing(session: Session) {
+  return {
+    flaggedAt: session.flaggedAt,
+    setAsideAt: session.setAsideAt,
+    stateTimeline: {
+      restingSince: session.restingSince,
+      workingSince: session.workingSince,
+      createdAt: session.restingSince || session.workingSince ? null : session.updatedAt,
+    },
+  };
+}
+
+export function remoteFollowingUp(session: RemoteSession) {
+  return isFollowingUp(timing(session), null);
+}
+
+export function remoteState(session: RemoteSession, now = Date.now()): SessionState {
   if (session.status === 'Not started') return 'fresh';
-  if (session.status === 'Restore failed') return 'error';
-  if (session.status !== 'Running') return 'idle';
-  if (session.approval) return 'attention';
-  switch (session.activity) {
-    case 'error':
-      return 'error';
-    case 'awaiting_response':
-    case 'awaiting_permission':
-      return 'attention';
-    case 'done':
-    case 'idle':
-    case 'awaiting_input':
-      return 'yourturn';
-    default:
-      return 'active';
+  if (session.status === 'Restore failed') return 'errored';
+  if (session.status === 'Running') {
+    if (
+      session.approval ||
+      session.activity === 'awaiting_response' ||
+      session.activity === 'awaiting_permission'
+    )
+      return 'blocked';
+    if (session.activity === 'error') return 'errored';
+    if (!session.activity || session.activity === 'working') return 'active';
   }
+  const seen = Math.max(Date.parse(session.lastViewedAt ?? '') || 0, session.viewerSeenMs ?? 0);
+  if (remoteCompletion(session) > seen) return 'finished';
+  if (remoteFollowingUp(session)) return 'followup';
+  return isStillInPlay(timing(session), null, now) ? 'yourturn' : 'idle';
+}
+
+export function remoteCell(session: RemoteSession): CellSessionState {
+  return cellForState(remoteState(session));
 }
 
 export function peerAgentKind(agent: string): AgentKind {

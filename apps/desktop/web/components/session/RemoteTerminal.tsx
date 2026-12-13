@@ -1,3 +1,4 @@
+import { usePeerViewed } from '../../hooks/usePeerState';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { openPeerTerminal } from '../../services/peerTerminal';
 import { useDevice } from '../../services/device';
@@ -39,6 +40,7 @@ export function RemoteTerminal({ target, agent, onFailure }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const [ready, setReady] = useState(false);
+  usePeerViewed(target, ready);
   const [notice, setNotice] = useState('');
   const { platform } = useDevice();
   // Snapshot the request once. Workspace refreshes must not create another lease.

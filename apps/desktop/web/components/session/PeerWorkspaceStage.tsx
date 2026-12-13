@@ -2,11 +2,15 @@ import { useEffect, useLayoutEffect, useState } from 'react';
 import { Desktop } from '@phosphor-icons/react';
 import { css } from '../../styled-system/css';
 import { listen } from '../../services/runtime';
-import { usePeerState, type PeerAction, type PeerControl } from '../../hooks/usePeerState';
+import {
+  useDeviceTrees,
+  usePeerState,
+  type PeerAction,
+  type PeerControl,
+} from '../../hooks/usePeerState';
 import { useSessionTabShortcuts } from '../../hooks/useSessionTabShortcuts';
 import { useNavigationStore, usePaletteStore } from '../../store';
 import {
-  deviceTree,
   peerAgentKind,
   remoteCell,
   remoteTerminalTarget,
@@ -29,16 +33,16 @@ type Commands = {
 
 export function PeerWorkspaceStage({ selection }: { selection: RemoteSelection }) {
   const peers = usePeerState();
-  const device = peers.state?.devices.find(d => d.id === selection.deviceId);
+  const tree = useDeviceTrees().find(t => t.device.id === selection.deviceId);
   // Offline peers stay in the roster. Only a successful read that no longer
   // contains this device means the selected workspace has been removed.
-  const removed = !!peers.state && !peers.state.loadFailed && !device;
+  const removed = !!peers.state && !peers.state.loadFailed && !tree;
   useEffect(() => {
     const navigation = useNavigationStore.getState();
     if (removed && navigation.remoteSelection === selection) navigation.setSurfaceMode('dashboard');
   }, [removed, selection]);
   if (removed) return null;
-  return <PeerStage selection={selection} peers={peers} tree={device && deviceTree(device)} />;
+  return <PeerStage selection={selection} peers={peers} tree={tree} />;
 }
 
 // The selection belongs to navigation. Only a live offer for that selection

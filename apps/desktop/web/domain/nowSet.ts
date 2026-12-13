@@ -19,6 +19,8 @@ export interface NowRun {
   sessions: ShellSession[];
 }
 
+export const EARLIER_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
 const GENERAL_RUN_KEY = 'general';
 
 function bySortOrder<T extends { sortOrder?: number }>(a: T, b: T): number {

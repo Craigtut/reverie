@@ -3,9 +3,17 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { PeerStage } from '../components/session/PeerWorkspaceStage';
 import { RemoteRow } from '../components/nav/DeviceProjects';
-import type { NowRun, ShellSession } from '../domain';
+import { deviceEntries } from '../components/palette/deviceEntries';
+import { markPeerViewed, peerViews, retainPeerViews, visibleCompletion } from './peerViews';
+import { filterPalette, type NowRun, type ShellSession } from '../domain';
 import type { PeerDevice } from './peerDevices';
-import { deviceTree, mixedNow, remoteTerminalTarget } from './peerNavigation';
+import {
+  deviceTree,
+  mixedNow,
+  remoteCell,
+  remoteState,
+  remoteTerminalTarget,
+} from './peerNavigation';
 
 vi.mock('../crtLoading', () => ({ CrtLoadingCanvas: () => null }));
 vi.mock('../services/runtime', () => ({ listen: vi.fn(), appRuntimeMode: () => 'tauri' }));
@@ -53,7 +61,14 @@ function device(id: string, phase: PeerDevice['phase'] = 'online'): PeerDevice {
       ],
       control: {
         connection: 'epoch',
-        targets: [{ topicId: 't', agent: 'Codex CLI', policyRevision: 'rev' }],
+        targets: [
+          {
+            topicId: 't',
+            agent: 'Codex CLI',
+            policyRevision: 'rev',
+            supportsInitialPrompt: true,
+          },
+        ],
         runs: [{ sessionId: 's', terminalId: 'term' }],
         resumes: [{ sessionId: 'finished', revision: 'previous' }],
         approvals: [
@@ -157,6 +172,118 @@ describe('cross-device sidebar', () => {
     expect(tree.topics.get('t')?.sessions[1].resume).toBeUndefined();
     expect(tree.topics.get('t')?.canCreate).toBe(false);
     expect(mixedNow([], 'General', 'Laptop', () => 0, [tree])).toEqual([]);
+  });
+});
+
+describe('paired navigation', () => {
+  it('indexes each device alongside local matches before applying the result cap', () => {
+    const local = Array.from({ length: 30 }, (_, i) => ({
+      kind: 'focus' as const,
+      id: String(i),
+      title: 'Plan',
+      projectId: null,
+      projectName: null,
+      sessionCount: 0,
+    }));
+    const entries = deviceEntries(local, 'Laptop', [
+      deviceTree(device('Office')),
+      deviceTree(device('Studio', 'offline')),
+    ]);
+    const hits = filterPalette(entries, 'plan');
+    expect(hits).toHaveLength(25);
+    expect(hits[0]).toMatchObject({ kind: 'focus', deviceName: 'Laptop' });
+    expect(hits).toContainEqual(
+      expect.objectContaining({
+        deviceId: 'Office',
+        topicId: 't',
+        sessionId: 's',
+        status: 'awaiting_permission',
+      }),
+    );
+    expect(hits).toContainEqual(
+      expect.objectContaining({
+        deviceId: 'Studio',
+        sessionId: 's',
+        status: 'offline',
+      }),
+    );
+    expect(filterPalette(entries, 'studio').every(e => e.deviceName === 'Studio')).toBe(true);
+    expect(filterPalette(entries, 'Removed')).toEqual([]);
+    expect(filterPalette(entries, 'Garden')[0]).toMatchObject({ topicId: 't', sessionId: 's' });
+  });
+
+  it('opens General only on an advertised creation target', () => {
+    const peer = device('Office');
+    const control = peer.workspace?.control;
+    if (!control) throw Error('Missing control fixture');
+    control.targets.push({ ...control.targets[0], topicId: 'g' });
+    expect(deviceTree(peer).general[0].canCreate).toBe(true);
+    peer.phase = 'offline';
+    expect(deviceTree(peer).general[0].canCreate).toBe(false);
+  });
+
+  it('marks only the visible owner and live run, comparing owner timestamps', () => {
+    const peer = device('Office');
+    const workspace = peer.workspace;
+    if (!workspace?.control) throw Error('Missing control fixture');
+    const session = workspace.sessions[0];
+    session.activity = 'awaiting_input';
+    session.restingSince = '2026-01-01T00:00:00Z';
+    const state = { localName: 'Laptop', devices: [peer] };
+    const target = { owner: 'Office', connection: 'epoch', terminalId: 'term', sessionId: 's' };
+    const read = () => deviceTree(peer, peerViews.getState()).projects[0].topics[0].sessions[0];
+    expect(remoteCell(read())).toBe('attention');
+    workspace.control.approvals = [];
+    expect(remoteCell(read())).toBe('finished');
+    expect(visibleCompletion(state, { ...target, connection: 'stale' })).toBe(0);
+    expect(visibleCompletion(state, { ...target, terminalId: 'old' })).toBe(0);
+    const completed = visibleCompletion(state, target);
+    expect(completed).toBe(Date.parse(session.restingSince));
+    markPeerViewed('Studio', 's', completed);
+    expect(remoteCell(read())).toBe('finished');
+    markPeerViewed('Office', 's', completed);
+    expect(remoteState(read(), completed + 100)).toBe('yourturn');
+    session.activity = 'done';
+    expect(remoteState(read(), completed + 100)).toBe('yourturn');
+    session.restingSince = '2026-01-03T00:00:00Z';
+    expect(remoteCell(read())).toBe('finished');
+    session.lastViewedAt = session.restingSince;
+    expect(remoteCell(read())).not.toBe('finished');
+    peer.phase = 'offline';
+    expect(visibleCompletion(state, target)).toBe(0);
+    retainPeerViews(['Studio']);
+    expect(peerViews.getState().size).toBe(1);
+    retainPeerViews([]);
+    expect(peerViews.getState().size).toBe(0);
+  });
+
+  it('uses the same follow-up, set-aside and aging rules as local work', () => {
+    const peer = device('Office');
+    const session = peer.workspace?.sessions[1];
+    if (!session) throw Error('Missing session fixture');
+    session.restingSince = '2026-01-01T00:00:00Z';
+    session.lastViewedAt = session.restingSince;
+    session.flaggedAt = '2026-01-01T01:00:00Z';
+    const rows = (list: 'now' | 'earlier', day: number) =>
+      mixedNow(
+        [],
+        'General',
+        'Here',
+        () => null,
+        [deviceTree(peer)],
+        list,
+        Date.UTC(2026, 0, day),
+      ).map(row => row.session.id);
+    expect(rows('now', 10)).toContain('finished');
+    session.workingSince = '2026-01-02T00:00:00Z';
+    expect(rows('now', 10)).not.toContain('finished');
+    expect(rows('earlier', 10)).not.toContain('finished');
+    expect(rows('now', 3)).toContain('finished');
+    session.setAsideAt = '2026-01-02T12:00:00Z';
+    expect(rows('now', 3)).not.toContain('finished');
+    expect(rows('earlier', 3)).toContain('finished');
+    session.workingSince = '2026-01-03T00:00:00Z';
+    expect(rows('now', 3)).toContain('finished');
   });
 });
 

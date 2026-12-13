@@ -41,10 +41,26 @@ export function buildPaletteEntries(
 }
 
 export function paletteHaystack(entry: PaletteEntry): string {
-  if (entry.kind === 'focus') {
-    return [entry.title, entry.projectName ?? ''].filter(Boolean).join(' ').toLowerCase();
+  if (entry.kind === 'remote') {
+    return [entry.title, entry.breadcrumb, entry.agentKind, entry.deviceName]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
   }
-  return [entry.session.title, entry.breadcrumb, entry.session.cwd, entry.session.agentKind]
+  if (entry.kind === 'focus') {
+    return [entry.title, entry.projectName, entry.deviceName]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+  }
+  return [
+    entry.session.title,
+    entry.breadcrumb,
+    entry.session.cwd,
+    entry.session.agentKind,
+    entry.session.customTitle,
+    entry.deviceName,
+  ]
     .filter(Boolean)
     .join(' ')
     .toLowerCase();

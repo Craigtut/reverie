@@ -569,7 +569,17 @@ export interface AgentInstallGuide {
   docsLabel: string;
 }
 
-export type PaletteEntry =
+export type PaletteEntry = { deviceName?: string } & (
+  | {
+      kind: 'remote';
+      deviceId: string;
+      topicId: string;
+      sessionId?: string;
+      agentKind?: AgentKind;
+      title: string;
+      breadcrumb: string;
+      status?: string;
+    }
   | {
       kind: 'focus';
       id: string;
@@ -578,7 +588,13 @@ export type PaletteEntry =
       projectName: string | null;
       sessionCount: number;
     }
-  | { kind: 'session'; session: ShellSession; breadcrumb: string; activity: ActivityState | null };
+  | {
+      kind: 'session';
+      session: ShellSession;
+      breadcrumb: string;
+      activity: ActivityState | null;
+    }
+);
 
 export type DashboardStatus = 'attention' | 'live' | 'recent';
 
