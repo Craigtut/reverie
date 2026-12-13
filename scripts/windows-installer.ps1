@@ -68,9 +68,17 @@ function Build-Trial([string] $Version) {
     }
     $config = Join-Path $desktop "target/$id-$Version.json"
     $overlay | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $config -Encoding ascii
-    $options = @('build', '--ci', '--bundles', 'nsis', '--config', $config)
+    # Only the rehearsal feature can enter the isolated updater fixture.
+    $env:REVERIE_WINDOWS_TRIAL = @{
+        product = $product
+        installer = $installer
+        publicKey = $publicKey
+        version = $Version
+    } | ConvertTo-Json -Compress
+    $options = @('build', '--ci', '--features', 'update-rehearsal', '--bundles', 'nsis', '--config', $config)
     if ($Unsigned) { $options += '--no-sign' }
-    & node $zig node $cli @options | Out-Host
+    try { & node $zig node $cli @options | Out-Host }
+    finally { $env:REVERIE_WINDOWS_TRIAL = $null }
     if ($LASTEXITCODE -ne 0) { throw "Tauri build failed for $Version" }
     $files = @(Get-ChildItem 'target/release/bundle/nsis' -File -Filter "*$id*_$Version*setup.exe")
     if ($files.Count -ne 1) { throw "Expected one new NSIS installer for $Version" }
@@ -132,6 +140,31 @@ function Assert-Payloads([hashtable] $Before, [string] $Version) {
     }
 }
 
+function Invoke-Update([bool] $Relaunch) {
+    $reopened = Join-Path $install 'reopened'
+    $failed = Join-Path $install 'failed'
+    $quit = Join-Path $install 'quit'
+    if (!$Relaunch) { New-Item -ItemType File -Path $quit | Out-Null }
+    # Start-Process -Wait also waits for the installer and relaunched desktop.
+    $owner = Start-Process -FilePath (Join-Path $install 'reverie-desktop.exe') -Wait -PassThru
+    if (Test-Path $failed) { throw (Get-Content -Raw -LiteralPath $failed) }
+    if ($owner.ExitCode -ne 0) { throw "Updater failed with exit code $($owner.ExitCode)." }
+    $deadline = [DateTime]::UtcNow.AddSeconds(45)
+    while ((Get-ItemProperty -LiteralPath $registry).DisplayVersion -ne '0.0.2' -or
+            ($Relaunch -and !(Test-Path $reopened))) {
+        if ([DateTime]::UtcNow -ge $deadline) { throw 'Windows update or restart timed out.' }
+        Start-Sleep -Milliseconds 200
+    }
+    if ($Relaunch) {
+        if ([IO.File]::ReadAllText($reopened) -ne '0.0.2') { throw 'Wrong desktop restarted.' }
+        Remove-Item -LiteralPath $reopened
+    } else {
+        if (Test-Path $reopened) { throw 'Explicit Quit relaunched the desktop.' }
+        Remove-Item -LiteralPath $quit
+    }
+    Write-Host "Signed Windows update passed (relaunch = $Relaunch)."
+}
+
 function Invoke-LiveUpgrade([string] $TestBinary) {
     $trial = New-Item -ItemType Directory -Path (Join-Path $desktop "target/session-$id")
     [IO.File]::WriteAllText((Join-Path $trial 'install.txt'), $install)
@@ -147,7 +180,11 @@ function Invoke-LiveUpgrade([string] $TestBinary) {
             }
             Start-Sleep -Milliseconds 100
         }
-        Invoke-Setup $next '/S /NS /UPDATE' 0
+        # NSIS RunAsUser needs an interactive Windows session. Service
+        # runners can exercise download and replacement without a desktop.
+        $interactive = [Diagnostics.Process]::GetCurrentProcess().SessionId -ne 0
+        if (!$interactive) { Write-Warning 'Session 0 cannot verify desktop relaunch.' }
+        Invoke-Update $interactive
         $updated = Read-Installation '0.0.2'
         if ($updated['reverie-desktop.exe'] -eq $before['reverie-desktop.exe']) {
             throw 'The desktop executable did not change.'
@@ -189,8 +226,22 @@ Write-Host "Rehearsing $product"
 Push-Location $desktop
 try {
     New-Item -ItemType Directory -Path target -Force | Out-Null
-    $first = Build-Trial '0.0.1'
-    $next = Build-Trial '0.0.2'
+    $updates = New-Item -ItemType Directory -Path (Join-Path $desktop "target/update-$id")
+    $key = Join-Path $updates.FullName 'key'
+    $installer = Join-Path $updates.FullName 'Reverie_0.0.2_x64_host1-setup.exe'
+    $password = [guid]::NewGuid().ToString('N')
+    try {
+        & node $cli signer generate --ci -p $password -w $key | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Could not create a temporary signing key.' }
+        $publicKey = [IO.File]::ReadAllText("$key.pub").Trim()
+        $first = Build-Trial '0.0.1'
+        $next = Build-Trial '0.0.2'
+        Copy-Item -LiteralPath $next -Destination $installer
+        & node $cli signer sign -f $key -p $password --app-version 0.0.2 $installer | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Could not sign the trial installer.' }
+    } finally {
+        if (Test-Path $key) { Remove-Item -LiteralPath $key }
+    }
     $testBinary = Build-SessionTest
     Invoke-Setup $first '/S /NS' 0
     $before = Read-Installation '0.0.1'
@@ -207,6 +258,8 @@ try {
     # The same original package must be able to restore the complete payload.
     Invoke-Setup $first '/S /NS /UPDATE' 0
     Assert-Payloads $before '0.0.1'
+    Invoke-Update $false
+    Read-Installation '0.0.2' | Out-Null
     Invoke-Setup $uninstall '/S' 0
     if ((Test-Path -LiteralPath $registry) -or (Test-Path -LiteralPath $install)) {
         throw 'Trial installation remains after uninstall.'
@@ -219,5 +272,6 @@ try {
         }
         Remove-Item -LiteralPath $locationKey
     }
+    Remove-Item -LiteralPath $updates.FullName -Recurse -Force
     Write-Host "Passed $product installer rehearsal."
 } finally { Pop-Location }

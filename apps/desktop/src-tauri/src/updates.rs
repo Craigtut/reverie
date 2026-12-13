@@ -3,6 +3,9 @@
 #[cfg(not(windows))]
 mod bundle;
 mod journal;
+#[cfg(all(windows, feature = "update-rehearsal"))]
+#[path = "../tests/session_host/windows.rs"]
+pub(crate) mod trial;
 #[cfg(windows)]
 mod windows;
 pub(crate) use journal::{commit_exit, expected_runs};

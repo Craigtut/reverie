@@ -163,6 +163,11 @@ fn main() {
         }
         return;
     }
+    #[cfg(all(windows, feature = "update-rehearsal"))]
+    if let Some(trial) = option_env!("REVERIE_WINDOWS_TRIAL") {
+        updates::trial::run(trial).expect("Windows update rehearsal failed");
+        return;
+    }
     // Must run before anything spawns a thread: a GUI launch (Finder/Dock) only
     // carries launchd's minimal PATH, so without this neither agent detection
     // nor the node-shebang CLIs can find their binaries. Rehydrates the process
