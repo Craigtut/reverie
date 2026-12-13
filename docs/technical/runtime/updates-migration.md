@@ -39,6 +39,12 @@ The [Rust updater](../../../apps/desktop/src-tauri/src/updates.rs) holds the sig
 
 Installed Windows builds run hosts from a [private copy of the executable and Ghostty DLL](../../../apps/desktop/src-tauri/src/terminal/host/windows_image.rs) per desktop lifetime. An open marker protects the installation during handoff and while any host runs. A later launch reclaims unused copies only after checking for locks. The [NSIS installer](platforms.md#installed-desktop-and-updates) allows an in-place upgrade with a matching host protocol. It defers if installed files are busy, including helpers. Uninstall, relocation and protocol changes wait for all hosts to exit. Windows in-app updates remain disabled.
 
+### Rehearse a live upgrade
+
+On Apple Silicon, run [scripts/macos-update.sh](../../../scripts/macos-update.sh) from a clean checkout with the desktop dependencies installed. It builds two debug apps with ad hoc signatures and signs the archive with a temporary updater key. The real updater rejects altered bytes and a mismatched version before replacing a private copy. The test reconnects to the original PID, sends input and checks the terminal reply and installed Codex hook. It skips the feed, WebView, Apple account and production installation. Verify Developer ID, notarization and Keychain continuity separately.
+
+On Windows use the [installer rehearsal](windows-release.md). Both platforms use the same [session exercise](../../../apps/desktop/src-tauri/tests/session_host.rs).
+
 ### Target transaction across platforms
 
 1. Verify release signature and platform. Determine the target's supported host range and required helper/format compatibility from authenticated release metadata or inspected verified contents. Existing version strings alone do not establish this. If compatibility is unknown, allow download and defer installation with running hosts.

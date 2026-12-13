@@ -8,6 +8,7 @@ default-run = "reverie-desktop"
 autobins = false
 
 [features]
+update-rehearsal = ["tauri/test"]
 default = []
 agent-automation = ["objc2-app-kit/NSBitmapImageRep", "objc2-app-kit/NSImage", "objc2-app-kit/NSImageRep", "dep:objc2-web-kit"]
 

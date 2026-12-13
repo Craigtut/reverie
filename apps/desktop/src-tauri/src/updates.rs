@@ -318,3 +318,25 @@ pub(crate) async fn install_update_and_relaunch(app: AppHandle) -> Result<(), St
         .await
         .map_err(|e| e.to_string())?
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn advertised_contract_matches_host() {
+        let contract = format!(
+            "!define REVERIE_HOST_PROTOCOL {}",
+            crate::terminal::host::VERSION
+        );
+        assert!(
+            include_str!("../native/installer.nsh")
+                .lines()
+                .any(|line| line == contract)
+        );
+        let info = plist::Value::from_reader(std::io::Cursor::new(include_bytes!("../Info.plist")))
+            .unwrap();
+        assert_eq!(
+            info.as_dictionary().unwrap()["ReverieSessionHostProtocol"].as_unsigned_integer(),
+            Some(crate::terminal::host::VERSION as u64)
+        );
+    }
+}
