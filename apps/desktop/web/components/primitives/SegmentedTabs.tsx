@@ -17,6 +17,9 @@ export interface SegmentedTabItem<T extends string> {
   id: T;
   label: string;
   icon?: ReactNode;
+  // Trailing content after the label, such as a count. It takes the label's lit
+  // color like the icon does.
+  badge?: ReactNode;
 }
 
 // The measured box of a tab button within the track. Drives where the lit pill
@@ -54,6 +57,7 @@ export function SegmentedTabs<T extends string>({
   onChange,
   ariaLabel,
   idBase,
+  stretch = false,
   className,
 }: {
   tabs: SegmentedTabItem<T>[];
@@ -62,6 +66,8 @@ export function SegmentedTabs<T extends string>({
   ariaLabel: string;
   // When set, wires aria so each tab points at `${idBase}-panel-${id}`.
   idBase?: string;
+  // Fill the container, every tab an equal share (a two-way view switch).
+  stretch?: boolean;
   className?: string;
 }) {
   const reduced = useReducedMotion() ?? false;
@@ -162,7 +168,12 @@ export function SegmentedTabs<T extends string>({
   const pillCenter = useTransform([x, width], ([xv, wv]: number[]) => xv + wv / 2);
 
   return (
-    <div ref={trackRef} className={cx(groupClass, className)} role="tablist" aria-label={ariaLabel}>
+    <div
+      ref={trackRef}
+      className={cx(groupClass, stretch && stretchClass, className)}
+      role="tablist"
+      aria-label={ariaLabel}
+    >
       <motion.span
         aria-hidden
         className={pillClass}
@@ -202,7 +213,25 @@ export function SegmentedTabs<T extends string>({
             data-active={active}
             data-testid={`segmented-tab-${tab.id}`}
             className={tabClass}
+            tabIndex={active ? 0 : -1}
             onClick={() => onChange(tab.id)}
+            onKeyDown={event => {
+              const index = tabs.findIndex(item => item.id === tab.id);
+              const target =
+                event.key === 'ArrowRight'
+                  ? tabs[(index + 1) % tabs.length]
+                  : event.key === 'ArrowLeft'
+                    ? tabs[(index - 1 + tabs.length) % tabs.length]
+                    : event.key === 'Home'
+                      ? tabs[0]
+                      : event.key === 'End'
+                        ? tabs[tabs.length - 1]
+                        : null;
+              if (!target) return;
+              event.preventDefault();
+              onChange(target.id);
+              tabEls.current.get(target.id)?.focus();
+            }}
           >
             <TabLabel
               pillCenter={pillCenter}
@@ -214,6 +243,7 @@ export function SegmentedTabs<T extends string>({
               <Typography as="span" variant="caption" tone="inherit">
                 {tab.label}
               </Typography>
+              {tab.badge}
             </TabLabel>
           </button>
         );
@@ -274,6 +304,13 @@ const groupClass = css({
   // so the motion layer can interpolate alpha. Light mode leans brighter/cooler.
   '--seg-glow': '255 244 228',
   '[data-theme="light"] &': { '--seg-glow': '255 252 245' },
+});
+
+// A full-width track with equal tabs.
+const stretchClass = css({
+  display: 'flex',
+  width: '100%',
+  '& > button': { flex: 1, justifyContent: 'center' },
 });
 
 // The gliding pill. It sits behind the labels (zIndex 0) and never takes

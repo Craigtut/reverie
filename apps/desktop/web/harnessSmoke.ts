@@ -158,7 +158,7 @@ async function runLaunchSettingsScenario() {
     'onboarding saves the sandbox separately',
   );
 
-  await clickTestId('empty-settings-button');
+  await clickTestId('open-settings-button');
   await expectTestId('settings-surface', 'opens settings for the fullscreen check');
   requireSelector<HTMLElement>('#settings-tab-agents').click();
   const fullscreen = 'agent-cli-subsetting-cortex_code-fullscreen';
@@ -317,9 +317,9 @@ async function runEmptyOnboardingScenario() {
     'closing a top tab hides it from active tabs',
   );
   assertions.push('closing a top tab hides it from active tabs');
-  requireSelector<HTMLButtonElement>('#sidebar-Projects').click();
+  requireSelector<HTMLButtonElement>('#sidebar-tab-projects').click();
   await waitFor(
-    () => !requireSelector<HTMLElement>('#panel-Projects').hidden,
+    () => !requireSelector<HTMLElement>('#sidebar-panel-projects').hidden,
     'the Projects tab shows the project tree',
   );
   await clickTestId('nav-focus-open');

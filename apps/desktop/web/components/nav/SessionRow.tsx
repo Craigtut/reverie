@@ -18,6 +18,7 @@ import {
   rowTrailingCapClass,
   rowTrailingClass,
 } from './navStyles';
+import { RowAccent } from './navMotion';
 
 // A single session nested under a focus (or directly under General), or one of
 // the sidebar's Now rows. The row body opens the session; the live StateCell
@@ -80,9 +81,9 @@ export function SessionRow({
       onContextMenu={readOnly ? undefined : onContextMenu}
       onDoubleClick={readOnly || renaming ? undefined : onStartRename}
     >
-      {active ? <span className={rowAccentClass} aria-hidden="true" /> : null}
+      {active ? <RowAccent className={rowAccentClass} /> : null}
       {renaming ? (
-        <div className={cx(rowPrimaryClass, sessionPrimaryClass)}>
+        <div className={cx(rowPrimaryClass, sessionPrimaryClass)} data-rank="session">
           <AgentGlyph kind={session.agentKind} state={cellState} />
           {/* The ghost label reserves the row's resting height (one or two lines)
               so starting a rename never collapses an on-stage, two-line row; the
@@ -106,6 +107,7 @@ export function SessionRow({
       ) : (
         <button
           className={cx(rowPrimaryClass, sessionPrimaryClass)}
+          data-rank="session"
           type="button"
           onClick={onOpen}
           title={statusTitle}
@@ -183,10 +185,11 @@ export function SessionRow({
   );
 }
 
-// Sessions have no caret, so nudge the primary in to roughly align its glyph
-// under the parent focus label.
+// Sessions have no caret, but keep its 20px column empty (in place of the
+// primary's 4px pad), so the agent glyph sits centered under the topic's dot
+// (see rowCaretButtonClass in navStyles).
 const sessionPrimaryClass = css({
-  paddingLeft: '6px',
+  paddingLeft: '20px',
 });
 
 // The follow-up bookmark in the trailing slot: a quiet monochrome marker that

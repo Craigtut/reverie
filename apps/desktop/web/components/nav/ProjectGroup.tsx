@@ -20,13 +20,14 @@ import {
   rowTrailingCapClass,
   rowTrailingClass,
 } from './navStyles';
+import { NavReveal, RowAccent } from './navMotion';
 
 // A collapsible top-level group in the left nav (a project, or the General
 // group). The caret always toggles the accordion. The row body's job depends on
 // whether the group is openable: a project (with `onOpen`) opens its dashboard
 // and reveals its topics, mirroring how a topic row opens its own dashboard,
 // while the General group (no `onOpen`) simply toggles since it has no overview
-// of its own. The trailing session count crossfades to an add (plus) action on
+// of its own. The trailing session count (shown while collapsed) crossfades to an add (plus) action on
 // hover, which creates a child: a new topic under a project, a new session under
 // General. Children render under a hairline guide rail when expanded. The leading
 // folder icon doubles as the project's rollup mark: a steady amber while a
@@ -38,7 +39,6 @@ export function ProjectGroup({
   icon,
   title,
   count,
-  age = null,
   attention = 0,
   finished = 0,
   live = false,
@@ -59,14 +59,13 @@ export function ProjectGroup({
   addTitle,
   addTestId = 'add-project-topic-button',
   testId,
+  topic = false,
   children,
 }: {
   icon?: ReactNode;
   title: string;
+  // Sessions inside. Shown only while collapsed, as a hint of what is hidden.
   count: number;
-  // How long since the freshest turn inside ("2h"), shown in place of the count
-  // so a collapsed project still says whether anything in it is alive.
-  age?: string | null;
   attention?: number;
   finished?: number;
   // True when any session inside the project is actively working. Drives the
@@ -97,6 +96,9 @@ export function ProjectGroup({
   addTitle?: string;
   addTestId?: string;
   testId?: string;
+  // Drawn as a topic (a paired device's topics reuse this row): the row's softer
+  // tone and a topic's spacing instead of a project's anchor styling.
+  topic?: boolean;
   children: ReactNode;
 }) {
   // Openable groups (projects) split the row: the caret toggles, the body opens.
@@ -104,21 +106,28 @@ export function ProjectGroup({
   const opens = Boolean(onOpen);
   const canRename = renaming && Boolean(onCommitRename && onCancelRename);
   return (
-    <div className={projectGroupClass}>
+    <div
+      className={projectGroupClass}
+      data-expanded={expanded ? 'true' : 'false'}
+      data-topic={topic ? 'true' : undefined}
+    >
       {/* biome-ignore lint/a11y/noStaticElementInteractions: right-click opens the nav context menu; the row's real targets are its inner buttons */}
       <div
         className={rowShellClass}
         data-active={active ? 'true' : 'false'}
         data-row-shell="true"
+        data-row-kind={topic ? 'topic' : undefined}
         onContextMenu={onContextMenu}
         onPointerEnter={onIntent}
         onFocusCapture={onIntent}
       >
-        {active ? <span className={rowAccentClass} aria-hidden="true" /> : null}
+        {active ? <RowAccent className={rowAccentClass} /> : null}
         <button
           className={rowCaretButtonClass}
           type="button"
           onClick={onToggle}
+          data-row-caret="true"
+          data-expanded={expanded ? 'true' : 'false'}
           {...(opens
             ? {
                 'aria-expanded': expanded,
@@ -132,7 +141,7 @@ export function ProjectGroup({
           </span>
         </button>
         {canRename ? (
-          <div className={rowPrimaryClass}>
+          <div className={rowPrimaryClass} data-rank={topic ? 'topic' : 'project'}>
             {icon ? (
               <span
                 className={liveStatusIconClass}
@@ -152,6 +161,7 @@ export function ProjectGroup({
         ) : (
           <button
             className={rowPrimaryClass}
+            data-rank={topic ? 'topic' : 'project'}
             type="button"
             onClick={onOpen ?? onToggle}
             onDoubleClick={onStartRename}
@@ -169,7 +179,14 @@ export function ProjectGroup({
                 {icon}
               </span>
             ) : null}
-            <Typography as="span" variant="smallBody" tone="inherit" className={rowLabelClass}>
+            {/* Projects are the rail's anchors: a step heavier than topics and
+                sessions, and the brightest (see data-rank in navStyles). */}
+            <Typography
+              as="span"
+              variant={topic ? 'smallBody' : 'smallBodyMedium'}
+              tone="inherit"
+              className={rowLabelClass}
+            >
               {title}
             </Typography>
           </button>
@@ -233,7 +250,7 @@ export function ProjectGroup({
             </span>
           ) : null}
           <span className={rowTrailingCapClass}>
-            {age || count ? (
+            {!expanded && count ? (
               <Typography
                 as="span"
                 variant="caption"
@@ -242,7 +259,7 @@ export function ProjectGroup({
                 data-row-meta={onAdd ? 'true' : undefined}
                 title={`${count} session${count === 1 ? '' : 's'}`}
               >
-                {age ?? count}
+                {count}
               </Typography>
             ) : null}
             {onAdd ? (
@@ -260,7 +277,9 @@ export function ProjectGroup({
           </span>
         </div>
       </div>
-      {expanded ? <div className={childrenClass}>{children}</div> : null}
+      <NavReveal open={expanded} className={childrenClass} topic={topic}>
+        {children}
+      </NavReveal>
     </div>
   );
 }
@@ -344,10 +363,16 @@ const projectGroupClass = css({
   gap: '2px',
 });
 
+// Children step in once, with no guide rail: the indent alone carries the
+// hierarchy. 22px puts a child's caret under this row's 16px icon and its icon
+// under this row's label (see rowCaretButtonClass in navStyles). A topic's
+// sessions take no indent, like FocusRow's.
 const childrenClass = css({
-  marginLeft: '11px',
-  paddingLeft: '8px',
-  borderLeft: '1px solid var(--line-faint)',
+  paddingLeft: '22px',
+  // An open project ends with a little air (inside the revealed body, so it
+  // animates with it), so the next project reads as the start of a new chunk.
+  paddingBottom: '8px',
+  '&[data-topic]': { paddingLeft: 0, paddingBottom: '6px' },
   display: 'grid',
   gridTemplateColumns: 'minmax(0, 1fr)',
   gap: '1px',

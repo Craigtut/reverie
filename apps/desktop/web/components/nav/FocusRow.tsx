@@ -22,6 +22,7 @@ import {
   rowTrailingCapClass,
   rowTrailingClass,
 } from './navStyles';
+import { NavReveal, RowAccent } from './navMotion';
 
 // A focus in the left nav, rendered as an accordion. The caret toggles its
 // nested sessions; the row body opens the focus dashboard. The leading dot is the
@@ -35,7 +36,6 @@ import {
 export function FocusRow({
   focus,
   rollup,
-  age = null,
   active,
   expanded,
   renaming,
@@ -50,9 +50,6 @@ export function FocusRow({
 }: {
   focus: ShellFocus;
   rollup: SessionRollup;
-  // How long since the freshest turn of any session in this topic ("2h"), shown
-  // in place of the session count so a collapsed topic says whether it is alive.
-  age?: string | null;
   active: boolean;
   expanded: boolean;
   renaming: boolean;
@@ -65,19 +62,16 @@ export function FocusRow({
   onContextMenu: (event: MouseEvent<HTMLElement>) => void;
   children: ReactNode;
 }) {
-  // The leading dot's mark state: a session needing you wins it amber over any
-  // concurrent worker; only once nothing needs you does an active session breathe
-  // it green.
-  const dotState = liveMarkState(rollup.active > 0, rollup.attention);
   return (
-    <div className={focusGroupClass}>
+    <div className={focusGroupClass} data-expanded={expanded ? 'true' : 'false'}>
       {/* biome-ignore lint/a11y/noStaticElementInteractions: right-click opens the nav context menu; the row's real targets are its inner buttons */}
       <div
         className={rowShellClass}
+        data-row-kind="topic"
         data-active={active ? 'true' : 'false'}
         onContextMenu={onContextMenu}
       >
-        {active ? <span className={rowAccentClass} aria-hidden="true" /> : null}
+        {active ? <RowAccent className={rowAccentClass} /> : null}
         <button
           className={rowCaretButtonClass}
           type="button"
@@ -85,6 +79,7 @@ export function FocusRow({
           aria-expanded={expanded}
           title={expanded ? `Collapse ${focus.title}` : `Expand ${focus.title}`}
           data-testid="focus-toggle-button"
+          data-row-caret="true"
           data-expanded={expanded ? 'true' : 'false'}
         >
           <span className={caretIconClass(expanded)}>
@@ -92,13 +87,8 @@ export function FocusRow({
           </span>
         </button>
         {renaming ? (
-          <div className={rowPrimaryClass}>
-            <span
-              className={cx(focusDotBaseClass, liveHaloClass)}
-              data-live={dotState === 'live' ? 'true' : undefined}
-              style={focusDotStyle(dotState)}
-              aria-hidden="true"
-            />
+          <div className={rowPrimaryClass} data-rank="topic">
+            <TopicDot live={rollup.active > 0} attention={rollup.attention} />
             <InlineRename
               initialValue={focus.title}
               ariaLabel={`Rename topic ${focus.title}`}
@@ -109,18 +99,14 @@ export function FocusRow({
         ) : (
           <button
             className={rowPrimaryClass}
+            data-rank="topic"
             type="button"
             onClick={onOpen}
             onDoubleClick={onStartRename}
             data-testid="nav-focus-open"
             data-focus-title={focus.title}
           >
-            <span
-              className={cx(focusDotBaseClass, liveHaloClass)}
-              data-live={dotState === 'live' ? 'true' : undefined}
-              style={focusDotStyle(dotState)}
-              aria-hidden="true"
-            />
+            <TopicDot live={rollup.active > 0} attention={rollup.attention} />
             <Typography as="span" variant="smallBody" tone="inherit" className={rowLabelClass}>
               {focus.title}
             </Typography>
@@ -152,7 +138,7 @@ export function FocusRow({
             </Typography>
           ) : null}
           <span className={rowTrailingCapClass}>
-            {age || rollup.total ? (
+            {!expanded && rollup.total ? (
               <Typography
                 as="span"
                 variant="caption"
@@ -161,7 +147,7 @@ export function FocusRow({
                 data-row-meta="true"
                 title={`${rollup.total} session${rollup.total === 1 ? '' : 's'}`}
               >
-                {age ?? rollup.total}
+                {rollup.total}
               </Typography>
             ) : null}
             <button
@@ -177,7 +163,9 @@ export function FocusRow({
           </span>
         </div>
       </div>
-      {expanded ? <div className={focusChildrenClass}>{children}</div> : null}
+      <NavReveal open={expanded} className={focusChildrenClass}>
+        {children}
+      </NavReveal>
     </div>
   );
 }
@@ -190,13 +178,32 @@ const focusGroupClass = css({
   gap: '1px',
 });
 
-// The rollup dot. Color and resting ring ride an inline style over this static
-// base. When live, the breath comes from liveHaloClass's ::after ring instead of
-// this element's own box-shadow, so the live state deliberately carries NO
-// inline ring: the halo owns that whole band and a second static ring under it
-// would read as a permanently thickened dot. Attention wins the dot over a
-// concurrent worker, matching the project folder and Home house.
-const focusDotBaseClass = css({
+// No indent: a session's glyph already sits centered under the topic's dot
+// through its empty caret column (see rowCaretButtonClass in navStyles).
+const focusChildrenClass = css({
+  // A little air after the last session, so an open topic reads as one group.
+  // Inside the revealed body, so it grows and folds with the sessions and the
+  // header itself never moves.
+  paddingBottom: '6px',
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr)',
+  gap: '1px',
+});
+
+// A topic's icon and rollup mark (also used by a paired device's topics).
+export function TopicDot({ live, attention }: { live: boolean; attention: number }) {
+  const state = liveMarkState(live, attention);
+  return (
+    <span
+      className={cx(topicDotClass, liveHaloClass)}
+      data-live={state === 'live' ? 'true' : undefined}
+      style={topicDotStyle(state)}
+      aria-hidden="true"
+    />
+  );
+}
+
+const topicDotClass = css({
   width: '6px',
   height: '6px',
   borderRadius: '50%',
@@ -204,7 +211,7 @@ const focusDotBaseClass = css({
   transition: 'background 160ms ease, box-shadow 160ms ease',
 });
 
-function focusDotStyle(state: LiveMarkState): { background: string; boxShadow: string } {
+function topicDotStyle(state: LiveMarkState): { background: string; boxShadow: string } {
   if (state === 'attention') {
     return { background: 'var(--warn)', boxShadow: '0 0 0 3px rgba(229,162,78,0.13)' };
   }
@@ -215,12 +222,3 @@ function focusDotStyle(state: LiveMarkState): { background: string; boxShadow: s
   }
   return { background: 'var(--dot-ambient)', boxShadow: 'none' };
 }
-
-const focusChildrenClass = css({
-  marginLeft: '9px',
-  paddingLeft: '8px',
-  borderLeft: '1px solid var(--line-faint)',
-  display: 'grid',
-  gridTemplateColumns: 'minmax(0, 1fr)',
-  gap: '1px',
-});

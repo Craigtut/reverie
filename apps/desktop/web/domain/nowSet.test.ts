@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 
-import { buildNowRuns, nowRunLabel } from './nowSet';
+import { buildNowRuns, groupNowRunsByProject, nowRunLabel } from './nowSet';
 import type { ShellFocus, ShellProject, ShellSession, WorkspaceShellSnapshot } from './types';
 
 function session(id: string, focusId: string, sortOrder: number): ShellSession {
@@ -68,5 +68,11 @@ describe('buildNowRuns', () => {
     const runs = buildNowRuns(makeShell(), () => true);
     expect(nowRunLabel(runs[0], 'General')).toBe('General');
     expect(nowRunLabel(runs[1], 'General')).toBe('alpha / alpha-a');
+  });
+
+  it('groups runs under their project, General first', () => {
+    const groups = groupNowRunsByProject(buildNowRuns(makeShell(), () => true));
+    expect(groups.map(group => group.projectName)).toEqual([null, 'alpha', 'beta']);
+    expect(groups[1].runs.map(run => run.topicTitle)).toEqual(['alpha-a', 'alpha-b']);
   });
 });

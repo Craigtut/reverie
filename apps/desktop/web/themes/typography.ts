@@ -18,6 +18,7 @@ export type TypographyVariant =
   | 'body'
   | 'bodyAlt'
   | 'smallBody'
+  | 'smallBodyMedium'
   | 'smallBodyAlt'
   | 'caption'
   | 'tiny';
@@ -41,6 +42,14 @@ export const typeScale: Record<TypographyVariant, TypeStyle> = {
   body: { fontSize: '16px', lineHeight: '24px', fontWeight: 400, letterSpacing: '-0.005em' },
   bodyAlt: { fontSize: '16px', lineHeight: '24px', fontWeight: 600, letterSpacing: '-0.005em' },
   smallBody: { fontSize: '14px', lineHeight: '20px', fontWeight: 400, letterSpacing: '-0.003em' },
+  // Between body and Alt: a label that should lead its siblings without
+  // shouting (project names in the rail).
+  smallBodyMedium: {
+    fontSize: '14px',
+    lineHeight: '20px',
+    fontWeight: 500,
+    letterSpacing: '-0.003em',
+  },
   smallBodyAlt: {
     fontSize: '14px',
     lineHeight: '20px',

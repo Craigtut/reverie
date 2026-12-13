@@ -26,6 +26,9 @@ export const rowShellClass = css({
   gap: '1px',
   width: '100%',
   minHeight: '30px',
+  // Topics are a taller row than sessions, so they read as their own kind of
+  // item and carry their spacing whether open or closed (no jump on expand).
+  '&[data-row-kind="topic"]': { minHeight: '34px' },
   // Keep a row's layout and style invalidation inside the row, so one topic
   // flipping state does not make WebKit re-check every other row in the rail.
   // Deliberately not `paint`: paint containment would clip the live halo that
@@ -34,6 +37,8 @@ export const rowShellClass = css({
   contain: 'layout style',
   paddingLeft: '6px',
   borderRadius: '9px',
+  // Each row kind sets its own text strength through rowPrimaryClass's
+  // data-rank; this is the fallback for anything outside a ranked primary.
   color: 'var(--text-2)',
   transition: 'background 130ms ease, color 130ms ease',
   _hover: {
@@ -53,6 +58,13 @@ export const rowShellClass = css({
     background: 'var(--surface-3)',
     color: 'var(--text)',
   },
+  // An expanded group hides its caret at rest (its children below already say
+  // it is open); hovering or focusing the row brings the caret back.
+  '&:hover [data-row-caret], &:has(:focus-visible) [data-row-caret]': { opacity: 1 },
+  // A hovered, focused or selected row comes up to full strength.
+  '&:hover [data-rank], &:has(:focus-visible) [data-rank], &[data-active="true"] [data-rank]': {
+    color: 'var(--text)',
+  },
 });
 
 // The selection accent: a short rounded bar in the row's left gutter. It lives
@@ -70,9 +82,16 @@ export const rowAccentClass = css({
   pointerEvents: 'none',
 });
 
+// The rail's column grid (the 0.7 alignment). Every row starts with this 20px
+// caret column (sessions keep it as an empty inset), then a 4px pad, then the
+// icon, then a 9px gap to the label. With a project's 16px icon and a 22px child
+// indent, each tier lines up with the one above it:
+//   - a topic's caret sits centered under its project's icon,
+//   - a topic's dot (or a General session's glyph) sits under the project's label,
+//   - a session's glyph sits centered under its topic's dot (no extra indent).
 export const rowCaretButtonClass = css({
   flexShrink: 0,
-  width: '24px',
+  width: '20px',
   alignSelf: 'stretch',
   display: 'grid',
   placeItems: 'center',
@@ -81,8 +100,10 @@ export const rowCaretButtonClass = css({
   cursor: 'pointer',
   color: 'var(--text-3)',
   borderRadius: '7px',
-  transition: 'color 120ms ease',
+  transition: 'color 120ms ease, opacity 120ms ease',
   _hover: { color: 'var(--text)' },
+  // Collapsed groups keep the caret so hidden contents stay discoverable.
+  '&[data-expanded="true"]': { opacity: 0 },
 });
 
 export function caretIconClass(expanded: boolean) {
@@ -109,7 +130,20 @@ export const rowPrimaryClass = css({
   textAlign: 'left',
   color: 'inherit',
   font: 'inherit',
+  transition: 'color 130ms ease',
   '& svg': { color: 'var(--text-3)', flexShrink: 0 },
+  // The rail's text hierarchy, centered on 0.7's single row color (--text-2,
+  // about 72%): projects 80% and a weight up, topics 72%, sessions 60%. Color, not opacity, so a topic's status dot and a
+  // session's agent glyph keep their full strength. Hover, focus and
+  // selection bring any row to full --text.
+  '&[data-rank="project"]': { color: 'color-mix(in srgb, var(--text) 80%, transparent)' },
+  '&[data-rank="topic"]': { color: 'color-mix(in srgb, var(--text) 72%, transparent)' },
+  '&[data-rank="session"]': { color: 'color-mix(in srgb, var(--text) 60%, transparent)' },
+  // A project's icon is a shade brighter than the rest, unless its rollup tint
+  // (amber or green) is showing.
+  '&[data-rank="project"] span:not([data-tone]):not([data-live]) svg': {
+    color: 'var(--text-2)',
+  },
 });
 
 // The trailing slot. Holds the resting meta cluster (a count, a warn attention
@@ -315,25 +349,4 @@ export const rowAddClass = css({
   _hover: { background: 'var(--surface-2)', color: 'var(--text)' },
   _disabled: { opacity: 0.4, cursor: 'default', _hover: { background: 'transparent' } },
   '& svg': { color: 'var(--text-3)', flexShrink: 0 },
-});
-
-// A small uppercase section header in the nav list ("Now", "Projects"), with an
-// optional trailing icon button.
-export const sectionLabelClass = css({
-  padding: '14px 6px 4px 10px',
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  '& button': {
-    color: 'var(--text-3)',
-    width: '24px',
-    height: '24px',
-    display: 'grid',
-    placeItems: 'center',
-    borderRadius: '7px',
-    cursor: 'pointer',
-    transition: 'background 130ms ease, color 130ms ease',
-    _hover: { background: 'var(--surface-2)', color: 'var(--text)' },
-    _disabled: { opacity: 0.4, cursor: 'default', _hover: { background: 'transparent' } },
-  },
 });

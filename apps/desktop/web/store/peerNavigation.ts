@@ -5,7 +5,6 @@ import {
   isInPlayState,
   isStillInPlay,
   lastTurnAtMs,
-  nowRunLabel,
   type SessionState,
   type AgentKind,
   type CellSessionState,
@@ -115,57 +114,47 @@ export function remoteTerminalTarget(
   return { runKey, run, target: { owner, connection: tree.control.connection, ...run } };
 }
 
-type NowEntry = { key: string; label: string; time: number } & (
-  | { kind: 'local'; session: ShellSession }
-  | { kind: 'remote'; session: RemoteSession; deviceId: string }
-);
-
-export function mixedNow(
-  runs: NowRun[],
-  generalLabel: string,
-  localName: string,
-  lastTurn: (session: ShellSession) => number | null,
-  trees: DeviceTree[],
+// A paired device's Recent runs (in play, or 'earlier': dormant within the past
+// week), in the device's own tree order: General first, then projects and
+// topics. Same membership rules as local work. An offline device contributes
+// nothing, since its states can't be trusted.
+export function remoteNowRuns(
+  tree: DeviceTree,
   list: 'now' | 'earlier' = 'now',
   now = Date.now(),
-): NowEntry[] {
-  const entries: NowEntry[] = [];
-  for (const run of runs) {
-    const label = `${localName} · ${nowRunLabel(run, generalLabel)}`;
-    for (const session of run.sessions) {
-      entries.push({
-        kind: 'local',
-        key: JSON.stringify([session.id]),
-        label,
-        time: lastTurn(session) ?? 0,
-        session,
+): NowRun<RemoteSession>[] {
+  if (tree.device.phase !== 'online') return [];
+  const keep = (session: RemoteSession) => {
+    const state = remoteState(session, now);
+    if (list === 'now') return isInPlayState(state);
+    const time = lastTurnAtMs(timing(session), null) ?? 0;
+    return state === 'idle' && time > 0 && now - time < EARLIER_WINDOW_MS;
+  };
+  const runs: NowRun<RemoteSession>[] = [];
+  const general = tree.general.flatMap(topic => topic.sessions.filter(keep));
+  if (general.length) {
+    runs.push({
+      key: 'general',
+      projectId: null,
+      projectName: null,
+      topicTitle: null,
+      sessions: general,
+    });
+  }
+  for (const project of tree.projects) {
+    for (const topic of project.topics) {
+      const sessions = topic.sessions.filter(keep);
+      if (!sessions.length) continue;
+      runs.push({
+        key: topic.id,
+        projectId: project.id,
+        projectName: project.name,
+        topicTitle: topic.title,
+        sessions,
       });
     }
   }
-  for (const { device, topics } of trees) {
-    if (device.phase !== 'online') continue;
-    for (const topic of topics.values()) {
-      for (const session of topic.sessions) {
-        const state = remoteState(session, now);
-        const time = lastTurnAtMs(timing(session), null) ?? 0;
-        if (
-          list === 'now'
-            ? !isInPlayState(state)
-            : state !== 'idle' || !time || now - time >= EARLIER_WINDOW_MS
-        )
-          continue;
-        entries.push({
-          kind: 'remote',
-          key: JSON.stringify([device.id, session.id]),
-          deviceId: device.id,
-          label: `${device.name} · ${topic.label}`,
-          time,
-          session,
-        });
-      }
-    }
-  }
-  return entries.sort((a, b) => b.time - a.time);
+  return runs;
 }
 
 export function viewKey(owner: string, sessionId: string) {

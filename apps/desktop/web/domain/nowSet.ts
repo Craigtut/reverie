@@ -9,14 +9,27 @@ import type { ShellSession, WorkspaceShellSnapshot } from './types';
 // isInPlayState); this module only owns order and grouping, so a session's
 // position in Now never moves while it stays in play.
 
-export interface NowRun {
+// Generic over the session type so a paired device's sessions group the same
+// way as local ones.
+export interface NowRun<S = ShellSession> {
   // Stable key for React: the focus id (General's sessions collapse into one run).
   key: string;
+  // The project id, or null for General. Groups runs that share a project.
+  projectId: string | null;
   // The project name, or null for General.
   projectName: string | null;
   // The topic title, or null for General (which has no visible topic).
   topicTitle: string | null;
-  sessions: ShellSession[];
+  sessions: S[];
+}
+
+// Runs that share a project, in run order. The Recent list draws one heading
+// per project and a topic subheading only when the project has more than one
+// topic in the list, so a lone topic reads as a single "project / topic" line.
+export interface NowProjectGroup<S = ShellSession> {
+  key: string;
+  projectName: string | null;
+  runs: NowRun<S>[];
 }
 
 export const EARLIER_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
@@ -33,7 +46,12 @@ function sessionsInTreeOrder(
   shell: WorkspaceShellSnapshot,
 ): Array<{ session: ShellSession; run: Omit<NowRun, 'sessions'> }> {
   const out: Array<{ session: ShellSession; run: Omit<NowRun, 'sessions'> }> = [];
-  const generalRun = { key: GENERAL_RUN_KEY, projectName: null, topicTitle: null };
+  const generalRun = {
+    key: GENERAL_RUN_KEY,
+    projectId: null,
+    projectName: null,
+    topicTitle: null,
+  };
   for (const session of activeGeneralSessions(shell).slice().sort(bySortOrder)) {
     out.push({ session, run: generalRun });
   }
@@ -43,7 +61,12 @@ function sessionsInTreeOrder(
       .filter(focus => !focus.archived && focus.projectId === project.id)
       .sort(bySortOrder);
     for (const focus of focuses) {
-      const run = { key: focus.id, projectName: project.name, topicTitle: focus.title };
+      const run = {
+        key: focus.id,
+        projectId: project.id,
+        projectName: project.name,
+        topicTitle: focus.title,
+      };
       for (const session of activeSessionsInFocus(shell, focus.id).slice().sort(bySortOrder)) {
         out.push({ session, run });
       }
@@ -68,7 +91,23 @@ export function buildNowRuns(
 }
 
 // The run's label as one line, e.g. "cortex / evals", or "General".
-export function nowRunLabel(run: NowRun, generalLabel: string): string {
+export function nowRunLabel<S>(run: NowRun<S>, generalLabel: string): string {
   if (run.projectName == null) return generalLabel;
   return run.topicTitle ? `${run.projectName} / ${run.topicTitle}` : run.projectName;
+}
+
+export function groupNowRunsByProject<S>(runs: NowRun<S>[]): NowProjectGroup<S>[] {
+  const groups: NowProjectGroup<S>[] = [];
+  const byProject = new Map<string, NowProjectGroup<S>>();
+  for (const run of runs) {
+    const key = run.projectId ?? GENERAL_RUN_KEY;
+    let group = byProject.get(key);
+    if (!group) {
+      group = { key, projectName: run.projectName, runs: [] };
+      byProject.set(key, group);
+      groups.push(group);
+    }
+    group.runs.push(run);
+  }
+  return groups;
 }

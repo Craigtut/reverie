@@ -6,6 +6,7 @@ import {
   FolderOpen,
   GearSix,
   House,
+  Tray,
   MagnifyingGlass,
   PencilSimple,
   Plus,
@@ -52,7 +53,7 @@ import { SessionRow } from './SessionRow';
 import { SidebarViews } from './SidebarViews';
 import { NavContextMenu, type NavMenuItem, type NavMenuModel } from './NavContextMenu';
 import { buildSessionMenuItems } from './sessionMenu';
-import { liveIconAttrs, liveStatusIconClass, rowAddClass, sectionLabelClass } from './navStyles';
+import { liveIconAttrs, liveStatusIconClass, rowAddClass } from './navStyles';
 import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { NavDndProvider } from './NavDndProvider';
 import { SortableRow } from './SortableRow';
@@ -193,20 +194,6 @@ export function Sidebar({
   // A dormant row's age label; live and in-play rows keep their state cell.
   const dormantAge = (info: SessionInfo): string | null =>
     info.state === 'idle' && info.lastTurnMs != null ? compactAge(info.lastTurnMs, nowMs) : null;
-  // A container's age: the freshest turn of any session inside it. A session
-  // that was never launched has not taken a turn, so its creation time does not
-  // count.
-  const freshestAge = (sessions: ShellSession[]): string | null => {
-    let freshest: number | null = null;
-    for (const session of sessions) {
-      const info = infoFor(session);
-      if (info.state === 'fresh') continue;
-      const turn = info.lastTurnMs;
-      if (turn != null && (freshest == null || turn > freshest)) freshest = turn;
-    }
-    return freshest == null ? null : compactAge(freshest, nowMs);
-  };
-
   // Inline rename + right-click menu state. The id of the row being edited (a
   // session, topic, or project id; a Now or Earlier row prefixes the session id
   // with its list, since the same session also has a tree row) and the menu model
@@ -479,28 +466,13 @@ export function Sidebar({
         </div>
       ) : null}
 
-      {/* Search and Home share the fixed header row. Home is an icon now: the
-          Now section below carries the working set, so Home is the expanded
-          card view of it rather than a row you visit to find your agents. Its
-          icon keeps the workspace rollup tint (amber while anything needs you,
-          a green breath while agents work), so it still signals when Now has
-          scrolled out of view. */}
+      {/* Home and search share the fixed header row, Home first and matched to
+          the search field's height. The Recent view below carries the working
+          set, so Home is the expanded card view of it rather than a row you
+          visit to find your agents. Its icon keeps the workspace rollup tint
+          (amber while anything needs you, a green breath while agents work), so
+          it still signals when Recent has scrolled out of view. */}
       <div className={headerRowClass} style={macWindowControls ? undefined : { marginTop: '14px' }}>
-        <button
-          type="button"
-          className={searchClass}
-          data-testid="focus-search"
-          aria-label="Open command palette"
-          onClick={onOpenCommandPalette}
-        >
-          <MagnifyingGlass size={14} />
-          <Typography as="span" variant="smallBody" tone="faint" className={searchPlaceholderClass}>
-            Search topics, sessions…
-          </Typography>
-          <Typography as="span" variant="tiny" tone="faint" className={searchShortcutClass}>
-            {platform === 'macos' ? '⌘K' : 'Ctrl+K'}
-          </Typography>
-        </button>
         <button
           type="button"
           className={homeButtonClass({ active: surfaceMode === 'dashboard' })}
@@ -518,6 +490,21 @@ export function Sidebar({
             <House size={16} weight={surfaceMode === 'dashboard' ? 'fill' : 'regular'} />
           </span>
         </button>
+        <button
+          type="button"
+          className={searchClass}
+          data-testid="focus-search"
+          aria-label="Open command palette"
+          onClick={onOpenCommandPalette}
+        >
+          <MagnifyingGlass size={14} />
+          <Typography as="span" variant="smallBody" tone="faint" className={searchPlaceholderClass}>
+            Search topics, sessions…
+          </Typography>
+          <Typography as="span" variant="tiny" tone="faint" className={searchShortcutClass}>
+            {platform === 'macos' ? '⌘K' : 'Ctrl+K'}
+          </Typography>
+        </button>
       </div>
 
       <SidebarViews
@@ -525,15 +512,15 @@ export function Sidebar({
         runs={nowRuns}
         earlierRuns={earlierRuns}
         generalLabel={shell.workspace.generalLabel}
-        lastTurn={session => infoFor(session).lastTurnMs}
-        renderRow={session => renderListRow(session, 'now')}
-        renderEarlierRow={session => renderListRow(session, 'earlier')}
+        renderRow={renderListRow}
+        attention={workspaceRollup.attention}
       >
         <NavDndProvider shell={shell}>
           <ProjectGroup
+            icon={<Tray size={16} />}
             title={shell.workspace.generalLabel}
             count={generalRollup.total}
-            age={freshestAge(generalSessions)}
+            live={generalRollup.active > 0}
             attention={generalRollup.attention}
             finished={generalRollup.finished}
             expanded={!generalCollapsed}
@@ -552,27 +539,6 @@ export function Sidebar({
           >
             {generalFocus ? renderSessionList(generalFocus.id, null, generalSessions) : null}
           </ProjectGroup>
-
-          <div className={sectionLabelClass}>
-            <Typography
-              as="span"
-              variant="tiny"
-              tone="faint"
-              uppercase
-              style={{ letterSpacing: '0.08em' }}
-            >
-              Projects
-            </Typography>
-            <button
-              type="button"
-              title="Add project"
-              data-testid="add-project-button"
-              disabled={busy || !canUseAppServices}
-              onClick={() => onOpenCreation('project')}
-            >
-              <Plus size={13} />
-            </button>
-          </div>
 
           <SortableContext
             items={sortedProjects.map(project => projectSortId(project.id))}
@@ -605,10 +571,9 @@ export function Sidebar({
                   }}
                 >
                   <ProjectGroup
-                    icon={expanded ? <FolderOpen size={15} /> : <Folder size={15} />}
+                    icon={expanded ? <FolderOpen size={16} /> : <Folder size={16} />}
                     title={project.name}
                     count={projectRollup.total}
-                    age={freshestAge(projectSessions)}
                     attention={projectRollup.attention}
                     finished={projectRollup.finished}
                     live={projectRollup.active > 0}
@@ -662,7 +627,6 @@ export function Sidebar({
                             <FocusRow
                               focus={focus}
                               rollup={focusRollup}
-                              age={freshestAge(focusSessions)}
                               active={
                                 focus.id === selectedFocusId &&
                                 surfaceMode !== 'dashboard' &&
@@ -714,6 +678,20 @@ export function Sidebar({
               );
             })}
           </SortableContext>
+          {/* Projects share one list with General, so adding one is the list's
+              last row rather than a section header of its own. */}
+          <button
+            className={rowAddClass}
+            type="button"
+            data-testid="add-project-button"
+            disabled={busy || !canUseAppServices}
+            onClick={() => onOpenCreation('project')}
+          >
+            <Plus size={13} />
+            <Typography as="span" variant="smallBody" tone="inherit">
+              New project
+            </Typography>
+          </button>
         </NavDndProvider>
       </SidebarViews>
 
@@ -781,10 +759,12 @@ const headerRowClass = css({
   zIndex: 2,
 });
 
+// Fixed height, shared with the Home button beside it.
 const searchClass = css({
   flex: 1,
   minWidth: 0,
-  padding: '8px 10px',
+  height: '36px',
+  padding: '0 10px',
   background: 'var(--surface-2)',
   border: '1px solid var(--line)',
   borderRadius: '10px',
@@ -816,12 +796,13 @@ const searchShortcutClass = css({
   flexShrink: 0,
 });
 
-// The Home button beside search: square, the same height as the search field.
+// The Home button before search: a square the same height as the search field
+// (both are 36px), so the two always line up.
 function homeButtonClass({ active }: { active: boolean }) {
   return css({
     flexShrink: 0,
-    width: '35px',
-    height: '35px',
+    width: '36px',
+    height: '36px',
     display: 'grid',
     placeItems: 'center',
     borderRadius: '10px',

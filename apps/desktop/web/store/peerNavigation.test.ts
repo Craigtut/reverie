@@ -5,11 +5,11 @@ import { PeerStage, takePeerResume } from '../components/session/PeerWorkspaceSt
 import { RemoteProjects, RemoteRow } from '../components/nav/DeviceProjects';
 import { deviceEntries } from '../components/palette/deviceEntries';
 import { markPeerViewed, peerViews, retainPeerViews, visibleCompletion } from './peerViews';
-import { filterPalette, type NowRun, type ShellSession } from '../domain';
+import { filterPalette } from '../domain';
 import type { PeerDevice } from './peerDevices';
 import {
   deviceTree,
-  mixedNow,
+  remoteNowRuns,
   remoteCell,
   remoteState,
   remoteTerminalTarget,
@@ -103,25 +103,13 @@ describe('cross-device sidebar', () => {
     peer.phase = 'offline';
     expect(renderTree()).not.toMatch(/remote-add-(topic|session)/);
   });
-  it('interleaves live sessions by activity with independent keys for matching IDs', () => {
-    const local: NowRun = {
-      key: 'g',
-      projectName: null,
-      topicTitle: null,
-      sessions: [{ id: 's' } as ShellSession],
-    };
-    const rows = mixedNow([local], 'General', 'Laptop', () => Date.parse('2026-01-01'), [
-      deviceTree(device('Studio')),
-      deviceTree(device('Office')),
+  it('keeps each device in its own tree order, General first', () => {
+    const runs = remoteNowRuns(deviceTree(device('Studio')));
+    expect(runs.map(run => [run.projectName, run.topicTitle])).toEqual([
+      [null, null],
+      ['Garden', 'Herbs'],
     ]);
-    expect(rows.map(r => r.label)).toEqual([
-      'Studio · Garden / Herbs',
-      'Office · Garden / Herbs',
-      'Laptop · General',
-      'Studio · General',
-      'Office · General',
-    ]);
-    expect(new Set(rows.map(r => r.key)).size).toEqual(rows.length);
+    expect(runs[0].key).toBe('general');
   });
   it('offers creation only on targeted project topics and retains stopped rows in Projects', () => {
     const tree = deviceTree(device('Office'));
@@ -134,8 +122,8 @@ describe('cross-device sidebar', () => {
   it('binds permission requests to one live run in Now and Projects', () => {
     const peer = device('Office');
     const tree = deviceTree(peer);
-    const rows = mixedNow([], 'General', 'Laptop', () => 0, [tree]);
-    expect(rows[0]).toMatchObject({ session: { approval: { requestId: 'request' } } });
+    const rows = remoteNowRuns(tree).flatMap(run => run.sessions);
+    expect(rows.find(row => row.approval)).toMatchObject({ approval: { requestId: 'request' } });
     expect(tree.topics.get('t')?.sessions[0].approval?.toolName).toBe('Read');
     const control = peer.workspace?.control;
     if (!control) throw Error('Missing control fixture');
@@ -188,7 +176,7 @@ describe('cross-device sidebar', () => {
     expect(tree.topics.get('t')?.sessions[0].approval).toBeUndefined();
     expect(tree.topics.get('t')?.sessions[1].resume).toBeUndefined();
     expect(tree.topics.get('t')?.canCreate).toBe(false);
-    expect(mixedNow([], 'General', 'Laptop', () => 0, [tree])).toEqual([]);
+    expect(remoteNowRuns(tree)).toEqual([]);
   });
 });
 
@@ -282,15 +270,9 @@ describe('paired navigation', () => {
     session.lastViewedAt = session.restingSince;
     session.flaggedAt = '2026-01-01T01:00:00Z';
     const rows = (list: 'now' | 'earlier', day: number) =>
-      mixedNow(
-        [],
-        'General',
-        'Here',
-        () => null,
-        [deviceTree(peer)],
-        list,
-        Date.UTC(2026, 0, day),
-      ).map(row => row.session.id);
+      remoteNowRuns(deviceTree(peer), list, Date.UTC(2026, 0, day))
+        .flatMap(run => run.sessions)
+        .map(row => row.id);
     expect(rows('now', 10)).toContain('finished');
     session.workingSince = '2026-01-02T00:00:00Z';
     expect(rows('now', 10)).not.toContain('finished');

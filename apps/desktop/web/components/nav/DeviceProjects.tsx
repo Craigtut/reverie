@@ -15,7 +15,9 @@ import {
   remoteFollowingUp,
   remoteState,
 } from '../../store/peerNavigation';
+import { TopicDot } from './FocusRow';
 import { ProjectGroup } from './ProjectGroup';
+import { NavReveal } from './navMotion';
 import { caretIconClass, rowAddClass, rowLabelClass } from './navStyles';
 import type {
   DeviceTree,
@@ -26,6 +28,10 @@ import type {
 
 type OpenRemote = (selection: RemoteRoute) => void;
 
+// A machine's section in the rail (shown once a device is paired). A flat
+// header rather than another tree level: its rows are not indented under it, and
+// its caret only appears on hover. The status dot carries online/offline; the
+// text only appears when it adds something ("Offline", "Connecting").
 export function DeviceGroup({
   name,
   phase,
@@ -36,26 +42,35 @@ export function DeviceGroup({
   children: ReactNode;
 }) {
   const [expanded, setExpanded] = useState(true);
+  // Your own machine needs no tag (it is the one you are on); a paired one
+  // says so only when it is not simply online.
+  const status = phase && phase !== 'online' ? phase[0].toUpperCase() + phase.slice(1) : null;
   return (
     <section aria-label={name} className={group}>
       <button
         type="button"
         className={heading}
         aria-expanded={expanded}
+        title={expanded ? `Collapse ${name}` : `Expand ${name}`}
         onClick={() => setExpanded(!expanded)}
       >
-        <span className={caretIconClass(expanded)}>
-          <CaretRight size={10} weight="bold" />
-        </span>
-        {phase ? <Desktop size={15} /> : <Laptop size={15} />}
-        <Typography variant="smallBodyAlt" truncate title={name} className={rowLabelClass}>
+        {phase ? <Desktop size={13} /> : <Laptop size={13} />}
+        <Typography variant="caption" tone="muted" truncate title={name} className={rowLabelClass}>
           {name}
         </Typography>
-        <Typography variant="tiny" tone={phase === 'online' ? 'good' : 'faint'}>
-          {phase ? phase[0].toUpperCase() + phase.slice(1) : 'This device'}
-        </Typography>
+        {phase ? <span className={statusDot} data-phase={phase} aria-hidden="true" /> : null}
+        {status ? (
+          <Typography variant="tiny" tone="faint">
+            {status}
+          </Typography>
+        ) : null}
+        <span className={headingCaret} data-expanded={expanded ? 'true' : 'false'}>
+          <span className={caretIconClass(expanded)}>
+            <CaretRight size={9} weight="bold" />
+          </span>
+        </span>
       </button>
-      {expanded && children}
+      <NavReveal open={expanded}>{children}</NavReveal>
     </section>
   );
 }
@@ -134,7 +149,7 @@ function RemoteProject({
       addTitle={`New topic in ${project.name}`}
       addTestId="remote-add-topic"
       expanded={expanded}
-      icon={expanded ? <FolderOpen size={15} /> : <Folder size={15} />}
+      icon={expanded ? <FolderOpen size={16} /> : <Folder size={16} />}
       count={sessions.length}
       live={online && sessions.some(s => remoteCell(s) === 'active')}
       attention={
@@ -182,8 +197,15 @@ function Topic({
     setExpanded(true);
     open(selection);
   };
+  const live = online && topic.sessions.some(s => remoteCell(s) === 'active');
+  const attention = online
+    ? topic.sessions.filter(s => ['attention', 'error'].includes(remoteCell(s))).length
+    : 0;
   return (
     <ProjectGroup
+      topic
+      icon={<TopicDot live={live} attention={attention} />}
+      attention={attention}
       title={topic.title}
       expanded={expanded}
       count={topic.sessions.length}
@@ -306,15 +328,38 @@ const heading = css({
   alignItems: 'center',
   gap: '7px',
   width: '100%',
-  padding: '7px 9px',
+  padding: '5px 8px 5px 10px',
+  marginBottom: '2px',
   cursor: 'pointer',
-  borderRadius: '9px',
+  borderRadius: '8px',
   textAlign: 'left',
   '& svg': { flexShrink: 0, color: 'var(--text-3)' },
   _hover: { background: 'var(--surface-2)' },
 });
+// The collapse caret sits at the end of the header and shows only on hover or
+// keyboard focus, or while the section is collapsed so it is still findable.
+const headingCaret = css({
+  display: 'grid',
+  placeItems: 'center',
+  width: '14px',
+  flexShrink: 0,
+  opacity: 0,
+  transition: 'opacity 120ms ease',
+  'button:hover > &, button:focus-visible > &': { opacity: 1 },
+  '&[data-expanded="false"]': { opacity: 1 },
+});
+const statusDot = css({
+  width: '6px',
+  height: '6px',
+  borderRadius: '50%',
+  flexShrink: 0,
+  background: 'var(--text-3)',
+  opacity: 0.6,
+  '&[data-phase="online"]': { background: 'var(--good)', opacity: 1 },
+  '&[data-phase="connecting"]': { background: 'var(--warn)', opacity: 0.8 },
+});
 const hint = css({ display: 'block', padding: '6px 10px', overflowWrap: 'anywhere' });
 const group = css({
-  paddingTop: '4px',
-  '& + &': { marginTop: '10px', paddingTop: '10px', borderTop: '1px solid var(--line)' },
+  paddingTop: '2px',
+  '& + &': { marginTop: '10px', paddingTop: '8px', borderTop: '1px solid var(--line-faint)' },
 });
