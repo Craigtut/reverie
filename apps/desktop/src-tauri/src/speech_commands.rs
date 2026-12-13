@@ -52,8 +52,18 @@ pub(crate) fn speech_mic_permission_status(engine: State<'_, SpeechEngine>) -> M
 
 /// The available microphone input device names, for the device picker.
 #[tauri::command]
-pub(crate) fn list_audio_input_devices() -> Vec<String> {
-    reverie_speech::list_input_devices()
+pub(crate) async fn list_audio_input_devices() -> Vec<String> {
+    // CoreAudio can block on a device driver. Keep the window responsive and
+    // avoid piling up more probes each time the user reopens Settings.
+    tauri::async_runtime::spawn_blocking(|| {
+        static PROBE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let Ok(_guard) = PROBE.try_lock() else {
+            return Vec::new();
+        };
+        reverie_speech::list_input_devices()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// Choose the microphone input device for voice capture (`null`/empty = system
