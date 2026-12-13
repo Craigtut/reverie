@@ -1,5 +1,6 @@
 //! The running desktop owns all device connections, including while hidden.
 //! The main WebView may manage peers but never receives identity keys.
+mod approvals;
 mod control;
 pub(crate) mod terminal;
 mod vault;
@@ -309,6 +310,20 @@ impl control::RunHost for DesktopHost {
             .is_current_terminal_for_session(Some(session), terminal)
             && self.runtime.has_live_session(session)
     }
+    fn ready_to_resume(&self, id: Uuid) -> bool {
+        !self.runtime.has_live_session(id) && self.runtime.require_resolved(id).is_ok()
+    }
+    fn question(
+        &self,
+        grant: &LaunchGrant,
+        session: &reverie_core::Session,
+        run: Run,
+    ) -> Option<reverie_peer::Approval> {
+        DesktopHost::question(self, grant, session, run)
+    }
+    fn answer(&self, session: &reverie_core::Session, allow: bool) -> bool {
+        DesktopHost::answer(self, session, allow)
+    }
     fn attach(
         &self,
         run: Run,
@@ -336,6 +351,12 @@ impl control::RunHost for DesktopHost {
             .collect()
     }
     fn start(&self, session: Uuid, terminal: Uuid, launch: AgentLaunch) -> bool {
+        if let Some(resume) = &launch.claude_resume
+            && crate::commands::ensure_claude_transcript_for_resume(&resume.cwd, &resume.session_id)
+                .is_err()
+        {
+            return false;
+        }
         let started = crate::commands::install_launch(
             self.app.clone(),
             Some(session),

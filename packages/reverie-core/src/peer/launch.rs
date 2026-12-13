@@ -40,6 +40,15 @@ impl LaunchGrant {
         Ok(self.fingerprint(&serde_json::to_vec(action)?))
     }
 
+    pub fn approval_revision(
+        &self,
+        run: reverie_peer::Run,
+        request: &crate::activity::PermissionRequest,
+    ) -> Result<String> {
+        let fields = serde_json::to_vec(&("approval", run, request))?;
+        Ok(Uuid::from_slice(&self.fingerprint(&fields)[..16])?.to_string())
+    }
+
     fn folder(snapshot: &WorkspaceSnapshot, id: Uuid) -> Option<&Path> {
         snapshot
             .projects

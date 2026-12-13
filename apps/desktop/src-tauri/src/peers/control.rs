@@ -1,11 +1,11 @@
 //! The desktop owns the transaction boundary between a persisted session
 //! and its independent process. The wire can request a launch, never a spec.
 use reverie_core::{
-    WorkspaceRepository, WorkspaceSnapshot,
+    Session, WorkspaceRepository, WorkspaceSnapshot,
     peer::{Controller, LaunchGrant, Permit, Terminal},
     workspace_service::AgentLaunch,
 };
-use reverie_peer::{Action, Control, Receipt, Run, Status};
+use reverie_peer::{Action, Approval, Control, Receipt, Run, Status};
 use reverie_persistence::{PeerKey, PeerRecord, PeerStatus, SqliteWorkspaceRepository};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -14,6 +14,9 @@ pub(super) trait RunHost: Send + Sync {
     fn lifecycle(&self) -> &Mutex<()>;
     fn available(&self) -> bool;
     fn live(&self, session: Uuid, terminal: Uuid) -> bool;
+    fn ready_to_resume(&self, id: Uuid) -> bool;
+    fn question(&self, grant: &LaunchGrant, session: &Session, run: Run) -> Option<Approval>;
+    fn answer(&self, session: &Session, allow: bool) -> bool;
     fn runs(&self) -> Vec<Run>;
     fn attach(&self, run: Run, cols: u16, rows: u16) -> Option<Box<dyn Terminal>>;
     fn start(&self, session: Uuid, terminal: Uuid, launch: AgentLaunch) -> bool;
@@ -29,6 +32,10 @@ pub(super) struct OwnerControl<H> {
 impl<H: RunHost> OwnerControl<H> {
     pub(super) fn new(grant: LaunchGrant, repo: Arc<SqliteWorkspaceRepository>, host: H) -> Self {
         Self { grant, repo, host }
+    }
+
+    fn card(&self, session: &Session, run: Run) -> Option<Approval> {
+        self.host.question(&self.grant, session, run)
     }
 
     fn dispatch(
@@ -73,6 +80,60 @@ impl<H: RunHost> OwnerControl<H> {
                         Some(session),
                         Some(launch),
                     )
+                }
+                Action::Resume {
+                    session_id,
+                    ref revision,
+                } => {
+                    anyhow::ensure!(self.host.ready_to_resume(session_id), "Session unavailable");
+                    let launch = self.grant.prepare_resume(&snapshot, session_id, revision)?;
+                    (
+                        PeerRecord {
+                            digest,
+                            session: session_id,
+                            terminal: Uuid::new_v4(),
+                            status: PeerStatus::Starting,
+                        },
+                        None,
+                        Some(launch),
+                    )
+                }
+                Action::Decide {
+                    session_id,
+                    terminal_id,
+                    request_id,
+                    allow,
+                } => {
+                    let run = Run {
+                        session_id,
+                        terminal_id,
+                    };
+                    let session = snapshot
+                        .sessions
+                        .iter()
+                        .find(|s| s.id == session_id)
+                        .ok_or_else(|| anyhow::anyhow!("Missing session"))?;
+                    anyhow::ensure!(
+                        self.host.live(session_id, terminal_id)
+                            && self.grant.can_control(&snapshot, session_id)
+                            && self
+                                .card(session, run)
+                                .is_some_and(|c| c.request_id == request_id),
+                        "Question changed"
+                    );
+                    // An approval is one-shot. Never persist the answer or retry
+                    // an interrupted decision. Receipt lookup will return unknown.
+                    anyhow::ensure!(
+                        permit.reserve(|| self.host.answer(session, allow)) == Some(true),
+                        "Question expired"
+                    );
+                    return Ok(Receipt {
+                        operation_id: key.operation,
+                        status: Status::Answered,
+                        session_id: Some(session_id),
+                        terminal_id: Some(terminal_id),
+                        message: None,
+                    });
                 }
                 Action::Stop {
                     session_id,
@@ -152,14 +213,30 @@ impl<H: RunHost> Controller for OwnerControl<H> {
             connection,
             targets: vec![],
             runs: vec![],
+            resumes: vec![],
+            approvals: vec![],
         };
         if self.host.available() {
             control.targets = self.grant.targets(snapshot);
+            control.resumes = self
+                .grant
+                .resumes(snapshot)
+                .into_iter()
+                .filter(|r| self.host.ready_to_resume(r.session_id))
+                .collect();
             control.runs = self
                 .host
                 .runs()
                 .into_iter()
                 .filter(|run| self.grant.can_control(snapshot, run.session_id))
+                .collect();
+            control.approvals = control
+                .runs
+                .iter()
+                .filter_map(|run| {
+                    let session = snapshot.sessions.iter().find(|s| s.id == run.session_id)?;
+                    self.card(session, *run)
+                })
                 .collect();
         }
         control
@@ -172,6 +249,7 @@ impl<H: RunHost> Controller for OwnerControl<H> {
             operation,
         };
         let lookup = action.is_none();
+        let answering = matches!(action, Some(Action::Decide { .. }));
         match self.dispatch(permit, key, action) {
             Ok(result) => result,
             Err(_) if lookup => unknown(operation),
@@ -180,9 +258,11 @@ impl<H: RunHost> Controller for OwnerControl<H> {
                 status: Status::Rejected,
                 session_id: None,
                 terminal_id: None,
-                message: Some(
-                    "Check the project, agent and current permissions on the other device.".into(),
-                ),
+                message: Some(if answering {
+                    "This request is no longer available. Check the terminal.".into()
+                } else {
+                    "Check the project, agent and current permissions on the other device.".into()
+                }),
             },
         }
     }

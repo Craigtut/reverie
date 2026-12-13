@@ -2,6 +2,9 @@
 //! the request/response DTOs they deserialize, and the helpers scoped to them.
 //! Handlers are thin wrappers over `WorkspaceService` and the terminal runtime.
 
+mod cortex_decision;
+pub(crate) use cortex_decision::{answer_cortex_question, cortex_question_pending};
+
 use std::collections::HashSet;
 use std::env;
 use std::fs::OpenOptions;
@@ -1033,45 +1036,22 @@ pub(crate) fn resolve_permission(
     // which we own). Only a Cortex session with a known native id has that
     // channel; anything else falls through to "respond in the terminal".
     let snapshot = service.snapshot().map_err(|err| err.to_string())?;
-    let cortex_native_id = snapshot
+    let Some(session) = snapshot
         .sessions
-        .into_iter()
-        .find(|session| session.id == request.shell_session_id)
-        .filter(|session| session.agent_kind == AgentKind::CortexCode)
-        .and_then(|session| session.native_session_ref)
-        .and_then(|reference| reference.session_id);
-    if let Some(native_id) = cortex_native_id {
-        write_cortex_decision(&native_id, &request.request_id, decision)?;
-        return Ok(true);
-    }
-
-    // No channel was available: the hook already timed out, or the session is not
-    // wired for inline answers. The UI falls back to "respond in the terminal".
-    Ok(false)
-}
-
-/// Write the external-decision file a running Cortex session polls (see
-/// `resolvePermission` in cortex-mono). The path mirrors the activity contract: a
-/// `control/` sibling of the session's `activity/` dir, never the activity dir
-/// itself, so that surface stays one-way (Cortex writes, Reverie reads).
-fn write_cortex_decision(
-    native_id: &str,
-    request_id: &str,
-    decision: ApprovalDecision,
-) -> Result<(), String> {
-    let behavior = match decision {
-        ApprovalDecision::Allow => "allow",
-        ApprovalDecision::Deny => "deny",
+        .iter()
+        .find(|s| s.id == request.shell_session_id)
+    else {
+        return Ok(false);
     };
-    let dir = cortex_home_dir()?
-        .join("sessions")
-        .join(native_id)
-        .join("control");
-    std::fs::create_dir_all(&dir).map_err(|err| format!("creating {}: {err}", dir.display()))?;
-    let path = dir.join(format!("{request_id}.json"));
-    let body = serde_json::json!({ "decision": behavior }).to_string();
-    std::fs::write(&path, body).map_err(|err| format!("writing {}: {err}", path.display()))?;
-    Ok(())
+    let Some(question) = session
+        .latest_activity
+        .as_ref()
+        .and_then(|a| a.awaiting_permission.as_ref())
+        .filter(|q| q.id == request.request_id)
+    else {
+        return Ok(false);
+    };
+    Ok(answer_cortex_question(session, question, decision))
 }
 
 /// Dismiss a session's re-entry ("where we left off") header. Marks the current
@@ -1712,7 +1692,10 @@ pub(crate) fn install_launch(
 /// the click surfaces *why* the resume can't happen instead of failing quietly.
 /// A filesystem error while healing is logged, not fatal: the spawn still
 /// proceeds (Claude may resolve the transcript on its own).
-fn ensure_claude_transcript_for_resume(cwd: &Path, native_session_id: &str) -> Result<(), String> {
+pub(crate) fn ensure_claude_transcript_for_resume(
+    cwd: &Path,
+    native_session_id: &str,
+) -> Result<(), String> {
     let Some(claude_home) = crate::terminal::runtime::claude_home_dir() else {
         // No resolvable Claude home (no HOME set): nothing to check here; let the
         // spawn proceed and fail on its own if it must.
