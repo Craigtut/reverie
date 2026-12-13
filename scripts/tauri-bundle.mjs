@@ -18,6 +18,12 @@ const runWithZig = join(root, 'scripts/run-with-zig.mjs');
 
 const requireUpdaterSignature = process.env.REVERIE_REQUIRE_UPDATER_SIGNATURE === '1';
 const hasUpdaterPrivateKey = Boolean(process.env.TAURI_SIGNING_PRIVATE_KEY?.trim());
+const windows = process.platform === 'win32';
+
+if (windows && requireUpdaterSignature) {
+  console.error('Windows updates use the full installer. Updater packages are disabled.');
+  process.exit(1);
+}
 
 if (requireUpdaterSignature && !hasUpdaterPrivateKey) {
   console.error(
@@ -33,7 +39,12 @@ const args = [
   'build',
 ];
 
-if (!hasUpdaterPrivateKey) {
+if (windows) {
+  // tauri.windows.conf.json disables updater artifacts. Keep the normal
+  // installer independent of any Mac signing environment.
+  console.log('[bundle] Building an unsigned Windows installer for manual installation.');
+  args.push('--bundles', 'nsis', '--no-sign');
+} else if (!hasUpdaterPrivateKey) {
   console.warn(
     '[bundle] TAURI_SIGNING_PRIVATE_KEY is not set. Building a local package; updater artifacts are disabled for this local bundle.',
   );
