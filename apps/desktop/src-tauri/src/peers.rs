@@ -14,7 +14,7 @@ use crate::{
     },
 };
 use reverie_core::{
-    peer::{Devices, Identity, LaunchGrant, Network, Route},
+    peer::{Devices, Identity, LaunchGrant, Network},
     workspace_service::AgentLaunch,
 };
 use reverie_peer::{Command, Run};
@@ -201,10 +201,13 @@ impl Peers {
             state.network = None;
         }
     }
-    fn pair(&self, window: &WebviewWindow, route: Option<Route>) -> Result<(), String> {
+    fn pair(&self, window: &WebviewWindow, destination: Option<String>) -> Result<(), String> {
         Self::check_window(window)?;
         self.open(window.app_handle(), true)?;
-        self.lock()?.network()?.pair(route).map_err(str::to_owned)
+        self.lock()?
+            .network()?
+            .pair(destination)
+            .map_err(str::to_owned)
     }
 }
 
@@ -305,15 +308,8 @@ pub(crate) fn peer_connect(
     window: WebviewWindow,
     peers: State<'_, Peers>,
     destination: String,
-    windows: bool,
 ) -> Result<(), String> {
-    peers.pair(
-        &window,
-        Some(Route {
-            destination: destination.trim().into(),
-            windows,
-        }),
-    )
+    peers.pair(&window, Some(destination.trim().into()))
 }
 
 #[tauri::command]

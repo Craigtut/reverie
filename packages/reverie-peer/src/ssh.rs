@@ -284,7 +284,7 @@ impl Session {
             })?;
         Ok(session)
     }
-    fn exchange(&self, request: Io) -> io::Result<Vec<u8>> {
+    fn exchange(&mut self, request: Io) -> io::Result<Vec<u8>> {
         if self.io.try_send(request).is_err() {
             return Err(self.transport_error(io::ErrorKind::BrokenPipe));
         }
@@ -300,14 +300,37 @@ impl Session {
         }
     }
 
-    fn transport_error(&self, kind: io::ErrorKind) -> io::Error {
+    fn transport_error(&mut self, kind: io::ErrorKind) -> io::Error {
         // EOF can race the last diagnostic. Never join a reader whose
         // pipe might still be held by a proxy. Keep transport failures
         // distinct from the peer protocol's identity refusal.
         match self.diagnostic.recv_timeout(Duration::from_millis(150)) {
             Ok(reason) => io::Error::other(reason),
             Err(_) if kind == io::ErrorKind::TimedOut => io::Error::other(Failure::Network),
+            // Only a remote command that exited without a response is
+            // eligible for another relay path. OpenSSH reserves 255 for
+            // transport failures, including rejected logins and host keys.
+            Err(_)
+                if matches!(
+                    kind,
+                    io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe
+                ) && self.remote_exited() =>
+            {
+                io::ErrorKind::UnexpectedEof.into()
+            }
             Err(_) => io::Error::other("SSH connection interrupted"),
+        }
+    }
+
+    fn remote_exited(&mut self) -> bool {
+        // The child can close stderr just before its exit status is ready.
+        let deadline = Instant::now() + Duration::from_millis(150);
+        loop {
+            match self.process.try_wait() {
+                Ok(Some(status)) => return status.code().is_some_and(|code| code != 255),
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+                _ => return false,
+            }
         }
     }
 }

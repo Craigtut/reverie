@@ -47,9 +47,9 @@ impl Permit<'_> {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Route {
-    pub destination: String,
-    pub windows: bool,
+struct Route {
+    destination: String,
+    windows: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -157,8 +157,10 @@ impl State {
         self.peers.values().map(|p| p.record.clone()).collect()
     }
     fn expire(&mut self) {
-        if self.pending.as_ref().is_some_and(|p| p.expired()) {
-            self.pending = None
+        if let Some(pending) = self.pending.as_mut().filter(|p| p.expired()) {
+            pending.setup = pairing::Setup::Failed {
+                error: "The pairing window expired. Open Add a device on both computers to try again.",
+            };
         }
     }
 }
@@ -225,19 +227,26 @@ impl Network {
             error: state.error,
         }
     }
-    pub fn pair(&self, route: Option<Route>) -> Result<(), &'static str> {
-        if route
-            .as_ref()
-            .is_some_and(|r| !ssh::validate(&r.destination))
-        {
-            return Err("Use a trusted SSH alias, host or user@host.");
-        }
+    pub fn pair(&self, destination: Option<String>) -> Result<(), &'static str> {
         let mut state = self.0.state.lock().unwrap();
         state.expire();
-        if state.pending.is_some() {
+        if let Some(destination) = destination {
+            if !ssh::validate(&destination) {
+                return Err("Use a trusted SSH alias, host or user@host.");
+            }
+            // Switch the open dialog to dialing atomically. An incoming
+            // request that already claimed this invitation wins the race.
+            let pending = state.pending.as_mut().ok_or("Pairing expired.")?;
+            return pending.connect(destination);
+        }
+        if state
+            .pending
+            .as_ref()
+            .is_some_and(|p| !matches!(p.setup, pairing::Setup::Failed { .. }))
+        {
             return Err("Finish the current pairing first.");
         }
-        state.pending = Some(Pending::new(route));
+        state.pending = Some(Pending::new());
         Ok(())
     }
     pub fn approve(&self, code: &str) -> Result<(), &'static str> {

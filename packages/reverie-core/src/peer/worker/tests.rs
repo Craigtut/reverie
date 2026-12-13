@@ -102,7 +102,10 @@ fn link(a: &Network, b: &Network, dial: Dial) -> thread::JoinHandle<io::Result<(
     thread::spawn(move || {
         let _ = b.incoming(server);
     });
-    thread::spawn(move || a.outgoing(client, &dial))
+    thread::spawn(move || {
+        let channel = Channel::open(client, &a.identity.private_key, true)?;
+        a.outgoing(channel, &dial)
+    })
 }
 
 fn until(mut ready: impl FnMut() -> bool) {
@@ -113,14 +116,26 @@ fn until(mut ready: impl FnMut() -> bool) {
     }
 }
 
+#[test]
+fn dialog_chooses_one_direction_and_never_replaces_an_incoming_claim() {
+    let a = computer("A");
+    assert!(a.pair(Some("pc".into())).is_err());
+    a.pair(None).unwrap();
+    assert!(a.pair(Some("-invalid".into())).is_err());
+    assert!(a.0.claim().is_some());
+    assert!(a.pair(Some("pc".into())).is_err());
+    a.cancel();
+    a.pair(None).unwrap();
+    a.pair(Some("pc".into())).unwrap();
+    assert!(a.0.claim().is_none());
+    assert!(a.pair(Some("second".into())).is_err());
+}
+
 fn paired() -> (Network, Network, thread::JoinHandle<io::Result<()>>) {
     let a = computer("A");
     let b = computer("B");
-    a.pair(Some(Route {
-        destination: "fixture".into(),
-        windows: false,
-    }))
-    .unwrap();
+    a.pair(None).unwrap();
+    a.pair(Some("fixture".into())).unwrap();
     b.pair(None).unwrap();
     let token = a.0.state.lock().unwrap().pending.as_ref().unwrap().token;
     let link_task = link(&a, &b, Dial::Pair(token));

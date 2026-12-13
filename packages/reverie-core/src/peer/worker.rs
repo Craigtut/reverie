@@ -14,8 +14,7 @@ use std::{
     thread,
 };
 
-const UNREACHABLE: &str =
-    "Check the SSH address, trusted host key, key-based login and running Reverie installation.";
+const UNREACHABLE: &str = "Open Add a device in Reverie on the other computer, then check the SSH destination and try again.";
 const OFFLINE: &str = "Offline. Check SSH access and that Reverie is running on both devices.";
 
 fn ssh_message(error: &io::Error) -> Option<&'static str> {
@@ -119,18 +118,51 @@ impl Hub {
         result.ok()
     }
 
-    fn dial(&self, route: Route, dial: Dial) {
-        let target = match (route.windows, self.identity.dev) {
-            (true, true) => Installation::WindowsDev,
-            (true, false) => Installation::Windows,
-            (false, true) => Installation::MacDev,
-            (false, false) => Installation::Mac,
+    fn open_channel(&self, route: &Route, dial: &Dial) -> io::Result<Channel<ssh::Session>> {
+        let open = |windows| {
+            let target = match (windows, self.identity.dev) {
+                (true, true) => Installation::WindowsDev,
+                (true, false) => Installation::Windows,
+                (false, true) => Installation::MacDev,
+                (false, false) => Installation::Mac,
+            };
+            let pipe = ssh::Session::open(&route.destination, target, locator(self.identity.dev))
+                .map_err(io::Error::other)?;
+            Channel::open(pipe, &self.identity.private_key, true)
         };
-        let result = ssh::Session::open(&route.destination, target, locator(self.identity.dev))
-            // OS errors launching ssh are transport failures. Only the
-            // authenticated peer handshake can block a saved relationship.
-            .map_err(io::Error::other)
-            .and_then(|pipe| self.outgoing(pipe, &dial));
+        let result = open(route.windows);
+        let Dial::Pair(token) = dial else {
+            return result;
+        };
+        // A fresh pairing tries the fixed Mac path first. Only try the
+        // Windows relay before a handshake, never after presenting a code.
+        if !matches!(&result, Err(e) if e.kind() == io::ErrorKind::UnexpectedEof) {
+            return result;
+        }
+        {
+            let mut state = self.state.lock().unwrap();
+            let pending = state
+                .pending
+                .as_mut()
+                .filter(|p| {
+                    p.token == *token
+                        && !p.expired()
+                        && matches!(p.setup, pairing::Setup::Connecting)
+                })
+                .ok_or(io::ErrorKind::Interrupted)?;
+            pending
+                .route
+                .as_mut()
+                .ok_or(io::ErrorKind::Interrupted)?
+                .windows = true;
+        }
+        open(true)
+    }
+
+    fn dial(&self, route: Route, dial: Dial) {
+        let result = self
+            .open_channel(&route, &dial)
+            .and_then(|channel| self.outgoing(channel, &dial));
         if let Err(error) = result {
             let mut state = self.state.lock().unwrap();
             match dial {
@@ -165,8 +197,7 @@ impl Hub {
         }
     }
 
-    fn outgoing<P: Pipe>(&self, pipe: P, dial: &Dial) -> io::Result<()> {
-        let mut channel = Channel::open(pipe, &self.identity.private_key, true)?;
+    fn outgoing<P: Pipe>(&self, mut channel: Channel<P>, dial: &Dial) -> io::Result<()> {
         let (grant, new) = match dial {
             Dial::Pair(_) => (Uuid::new_v4(), true),
             Dial::Resume(saved) => {

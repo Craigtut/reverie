@@ -28,26 +28,32 @@ pub(super) struct Pending {
     claimed: bool,
 }
 impl Pending {
-    pub fn new(route: Option<Route>) -> Self {
-        let setup = if route.is_some() {
-            Setup::Connecting
-        } else {
-            Setup::Waiting
-        };
+    pub fn new() -> Self {
         Self {
             token: Uuid::new_v4(),
-            route,
-            setup,
+            route: None,
+            setup: Setup::Waiting,
             deadline: reverie_peer::Deadline::after(Duration::from_secs(300)),
             claimed: false,
         }
+    }
+    pub fn connect(&mut self, destination: String) -> Result<(), &'static str> {
+        if self.claimed || !matches!(self.setup, Setup::Waiting) {
+            return Err("Pairing already in progress.");
+        }
+        self.route = Some(Route {
+            destination,
+            windows: false,
+        });
+        self.setup = Setup::Connecting;
+        Ok(())
     }
     pub fn expired(&self) -> bool {
         self.deadline.expired()
     }
     pub fn dial(&mut self) -> Option<(Uuid, Route)> {
         let route = self.route.clone()?;
-        if self.claimed {
+        if self.claimed || !matches!(self.setup, Setup::Connecting) {
             return None;
         }
         self.claimed = true;
