@@ -67,12 +67,35 @@ export function SessionIdleLaunchCard({
   disabled: boolean;
   onLaunch: () => void;
 }) {
-  const label = launchButtonLabel(session);
+  return (
+    <SessionLaunchCard
+      title={agentTabLabel(session)}
+      detail={agentLabel(session.agentKind) + ' · ' + session.cwd}
+      label={launchButtonLabel(session)}
+      disabled={disabled}
+      onLaunch={onLaunch}
+    />
+  );
+}
+
+export function SessionLaunchCard({
+  title,
+  detail,
+  label,
+  disabled,
+  onLaunch,
+}: {
+  title: string;
+  detail: string;
+  label: string;
+  disabled: boolean;
+  onLaunch: () => void;
+}) {
   return (
     <div className={launchOverlayClass} data-testid="session-launch-overlay" data-state="idle">
       <div className={launchCardClass} data-state="idle">
         <Typography as="span" variant="smallBody" tone="default">
-          {agentTabLabel(session)}
+          {title}
         </Typography>
         <Typography
           as="span"
@@ -85,7 +108,7 @@ export function SessionIdleLaunchCard({
             lineHeight: 1.5,
           }}
         >
-          {agentLabel(session.agentKind)} · {session.cwd}
+          {detail}
         </Typography>
         <button
           type="button"

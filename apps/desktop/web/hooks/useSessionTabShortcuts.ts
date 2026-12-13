@@ -1,15 +1,14 @@
 import { useEffect, useRef } from 'react';
 
 import { useDevice } from '../services/device';
-import type { ShellSession } from '../domain';
 
-interface SessionTabShortcutOptions {
+interface SessionTabShortcutOptions<T extends { id: string }> {
   // Only active on the terminal stage; off while a dialog/composer/palette owns
   // the keyboard.
   enabled: boolean;
-  sessions: ShellSession[];
+  sessions: T[];
   selectedSessionId: string | null;
-  onSelect: (session: ShellSession) => void;
+  onSelect: (session: T) => void;
 }
 
 // Keyboard switching for the session tabs, so a focus full of tabs never needs a
@@ -18,7 +17,9 @@ interface SessionTabShortcutOptions {
 //   Ctrl+Tab / Ctrl+Shift+Tab  cycle to the next / previous tab, wrapping around
 // Registered in the capture phase so it runs before the terminal canvas can claim
 // the keystroke, and only stops propagation for the combos it actually handles.
-export function useSessionTabShortcuts(options: SessionTabShortcutOptions) {
+export function useSessionTabShortcuts<T extends { id: string }>(
+  options: SessionTabShortcutOptions<T>,
+) {
   const { platform } = useDevice();
   const latest = useRef(options);
   latest.current = options;

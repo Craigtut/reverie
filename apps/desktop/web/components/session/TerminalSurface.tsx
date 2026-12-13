@@ -1,6 +1,6 @@
 import { ArrowDown, ShieldWarning } from '@phosphor-icons/react';
 import { AnimatePresence } from 'motion/react';
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, type Ref, useEffect, useRef, useState } from 'react';
 import { css } from '../../styled-system/css';
 import { agentLabel, isResumeLaunch } from '../../domain';
 import { useTerminalStore, useUiStore } from '../../store';
@@ -158,107 +158,15 @@ export function TerminalSurface({
     showLaunchOverlay && !launchOverlayLaunching && !resumePresent && !bootSequenceActive;
 
   return (
-    <div className={terminalRowClass}>
-      <div
-        className={terminalBodyClass}
-        data-testid="terminal-body"
-        data-session-id={session.id}
-        data-terminal-id={terminalBinding?.terminalId ?? ''}
-      >
-        {/* Hidden diagnostics: the visible meta strip was removed, but these keep
-          the harness-observable signals (running status, scroll position) in the
-          DOM without any chrome. */}
-        <div hidden className={diagnosticsClass}>
-          <span data-testid="terminal-status-label">{runningLabel}</span>
-          <span data-testid="scrollback-row-count">
-            {scrollbackRowCount.toLocaleString()} / {scrollbackMaxRows.toLocaleString()}
-          </span>
-          <span data-testid="follow-live-state">{terminalLiveFollow ? 'live' : 'history'}</span>
-        </div>
-        {permissionRequest ? (
-          <div
-            className={permissionBannerClass}
-            data-testid="session-permission-banner"
-            role="status"
-          >
-            <ShieldWarning size={14} weight="fill" />
-            <div className={permissionBannerBodyClass}>
-              <Typography as="strong" variant="caption" tone="default">
-                {agentLabel(session.agentKind)} wants to {permissionRequest.toolName}
-              </Typography>
-              <Typography
-                as="span"
-                variant="caption"
-                tone="muted"
-                selectable
-                data-testid="session-permission-banner-summary"
-                className={permissionBannerSummaryClass}
-                style={{
-                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-                }}
-              >
-                {permissionRequest.displaySummary}
-              </Typography>
-            </div>
-            <div className={permissionBannerHintClass}>
-              <ApprovalActions
-                sessionId={session.id}
-                permission={permissionRequest}
-                agentKind={session.agentKind}
-              />
-            </div>
-          </div>
-        ) : null}
-        <div
-          ref={terminal.attachViewport}
-          className={surfaceViewportClass}
-          data-testid="terminal-viewport"
-          role="application"
-          aria-label="Terminal viewport"
-          onScroll={terminal.handleTerminalScroll}
-          onMouseDown={terminal.focusTerminalCanvas}
-        >
-          <div
-            ref={terminal.terminalScrollSpacerRef}
-            className={terminalScrollSpacerClass}
-            // The terminal stays hidden until the resume overlay has FULLY faded
-            // out and unmounted (resumeOccupying), then fades in — a sequential
-            // handoff, never a cross-dissolve with the still-fading loader.
-            data-content-ready={
-              terminalBinding && terminalContentReady && !resumeOccupying ? 'true' : 'false'
-            }
-            data-testid="terminal-scroll-spacer"
-          >
-            <canvas
-              ref={terminal.canvasRef}
-              className="terminal-canvas"
-              data-testid="terminal-canvas"
-              aria-label="Terminal runtime surface"
-              tabIndex={-1}
-              onKeyDown={terminal.handleTerminalKeyDown}
-              onKeyUp={terminal.handleTerminalKeyUp}
-              onPaste={terminal.handleTerminalPaste}
-              onMouseDown={terminal.focusTerminalCanvas}
-            />
-            <textarea
-              ref={terminal.terminalTextInputRef}
-              className={terminalTextInputClass}
-              data-testid="terminal-text-input"
-              aria-label="Terminal text input"
-              autoCapitalize="off"
-              autoComplete="off"
-              autoCorrect="off"
-              spellCheck={false}
-              rows={1}
-              tabIndex={0}
-              onKeyDown={terminal.handleTerminalKeyDown}
-              onKeyUp={terminal.handleTerminalKeyUp}
-              onCompositionStart={terminal.handleTerminalCompositionStart}
-              onCompositionEnd={terminal.handleTerminalCompositionEnd}
-              onInput={terminal.handleTerminalTextInput}
-              onPaste={terminal.handleTerminalPaste}
-            />
-          </div>
+    <TerminalPanel
+      sessionId={session.id}
+      terminalId={terminalBinding?.terminalId ?? ''}
+      terminal={terminal}
+      fullscreenApp={fullscreenApp}
+      terminalLiveFollow={terminalLiveFollow}
+      contentReady={Boolean(terminalBinding && terminalContentReady && !resumeOccupying)}
+      viewportOverlay={
+        <>
           {/* AnimatePresence owns the resume overlay's fade-out + unmount, so the
             handoff to the live terminal needs no exit timer. onExitComplete fires
             once the fade-out fully finishes, releasing the terminal to fade in. */}
@@ -278,6 +186,170 @@ export function TerminalSurface({
               onLaunch={onLaunch}
             />
           ) : null}
+        </>
+      }
+    >
+      {/* Hidden diagnostics: the visible meta strip was removed, but these keep
+          the harness-observable signals (running status, scroll position) in the
+          DOM without any chrome. */}
+      <div hidden className={diagnosticsClass}>
+        <span data-testid="terminal-status-label">{runningLabel}</span>
+        <span data-testid="scrollback-row-count">
+          {scrollbackRowCount.toLocaleString()} / {scrollbackMaxRows.toLocaleString()}
+        </span>
+        <span data-testid="follow-live-state">{terminalLiveFollow ? 'live' : 'history'}</span>
+      </div>
+      {permissionRequest ? (
+        <SessionPermissionBanner
+          key={permissionRequest.id}
+          agent={agentLabel(session.agentKind)}
+          toolName={permissionRequest.toolName}
+          summary={permissionRequest.displaySummary}
+        >
+          <ApprovalActions
+            sessionId={session.id}
+            permission={permissionRequest}
+            agentKind={session.agentKind}
+          />
+        </SessionPermissionBanner>
+      ) : null}
+      <TerminalContextMenu model={terminal.contextMenu} onClose={terminal.closeContextMenu} />
+    </TerminalPanel>
+  );
+}
+
+export function SessionPermissionBanner({
+  agent,
+  toolName,
+  summary,
+  children,
+}: {
+  agent: string;
+  toolName: string;
+  summary: string;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      className={permissionBannerClass}
+      data-testid="session-permission-banner"
+      role="status"
+      onWheel={event => event.stopPropagation()}
+    >
+      <ShieldWarning size={14} weight="fill" />
+      <div className={permissionBannerBodyClass}>
+        <Typography as="strong" variant="caption" tone="default">
+          {agent} wants to {toolName}
+        </Typography>
+        <Typography
+          as="span"
+          variant="caption"
+          tone="muted"
+          selectable
+          data-testid="session-permission-banner-summary"
+          className={permissionBannerSummaryClass}
+          style={{
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+          }}
+        >
+          {summary}
+        </Typography>
+      </div>
+      <div className={permissionBannerHintClass}>{children}</div>
+    </div>
+  );
+}
+
+// Local and remote terminals use the same measured viewport. The local hook
+// supplies React handlers. The remote lease binds native listeners to its refs.
+type PanelBindings = Pick<
+  TerminalSurfaceHandle,
+  | 'canvasRef'
+  | 'terminalTextInputRef'
+  | 'terminalScrollSpacerRef'
+  | 'scrollbar'
+  | 'followLiveTerminalOutput'
+> & { attachViewport: Ref<HTMLDivElement> } & Partial<
+    Omit<TerminalSurfaceHandle, 'attachViewport'>
+  >;
+
+export function TerminalPanel({
+  sessionId,
+  terminalId,
+  terminal,
+  fullscreenApp,
+  terminalLiveFollow,
+  contentReady,
+  remote,
+  viewportOverlay,
+  children,
+}: {
+  sessionId: string;
+  terminalId: string;
+  terminal: PanelBindings;
+  fullscreenApp: boolean;
+  terminalLiveFollow: boolean;
+  contentReady: boolean;
+  remote?: boolean;
+  viewportOverlay?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div className={terminalRowClass}>
+      <div
+        className={terminalBodyClass}
+        data-testid="terminal-body"
+        data-remote-terminal={remote ? '' : undefined}
+        data-session-id={sessionId}
+        data-terminal-id={terminalId}
+      >
+        {children}
+        <div
+          ref={terminal.attachViewport}
+          className={surfaceViewportClass}
+          data-testid="terminal-viewport"
+          role="application"
+          aria-label={remote ? 'Remote terminal' : 'Terminal viewport'}
+          onScroll={terminal.handleTerminalScroll}
+          onMouseDown={terminal.focusTerminalCanvas}
+        >
+          <div
+            ref={terminal.terminalScrollSpacerRef}
+            className={terminalScrollSpacerClass}
+            data-content-ready={contentReady}
+            data-testid="terminal-scroll-spacer"
+          >
+            <canvas
+              ref={terminal.canvasRef}
+              className="terminal-canvas"
+              data-testid="terminal-canvas"
+              aria-label="Terminal runtime surface"
+              tabIndex={-1}
+              onKeyDown={terminal.handleTerminalKeyDown}
+              onKeyUp={terminal.handleTerminalKeyUp}
+              onPaste={terminal.handleTerminalPaste}
+              onMouseDown={terminal.focusTerminalCanvas}
+            />
+            <textarea
+              ref={terminal.terminalTextInputRef}
+              className={terminalTextInputClass}
+              data-testid="terminal-text-input"
+              aria-label={remote ? 'Remote terminal input' : 'Terminal text input'}
+              autoCapitalize="off"
+              autoComplete="off"
+              autoCorrect="off"
+              spellCheck={false}
+              rows={1}
+              tabIndex={0}
+              onKeyDown={terminal.handleTerminalKeyDown}
+              onKeyUp={terminal.handleTerminalKeyUp}
+              onCompositionStart={terminal.handleTerminalCompositionStart}
+              onCompositionEnd={terminal.handleTerminalCompositionEnd}
+              onInput={terminal.handleTerminalTextInput}
+              onPaste={terminal.handleTerminalPaste}
+            />
+          </div>
+          {viewportOverlay}
         </div>
         {/* Edge fades. The viewport runs edge to edge; these sit over its top and
           bottom in the terminal body (which does not scroll), so content dips
@@ -304,7 +376,6 @@ export function TerminalSurface({
             <ArrowDown size={18} weight="bold" />
           </button>
         ) : null}
-        <TerminalContextMenu model={terminal.contextMenu} onClose={terminal.closeContextMenu} />
       </div>
       {/* The scrollbar sits in its own gutter, outside the terminal panel. */}
       <TerminalScrollbar model={terminal.scrollbar} />
@@ -343,7 +414,7 @@ const terminalBodyClass = css({
   // sizes to its widest item's max-content contribution, and a nowrap child
   // contributes its FULL untruncated text width however much
   // `overflow: hidden` + `text-overflow: ellipsis` it carries. That is exactly
-  // what the permission banner's one-line command summary used to do from in
+  // what the permission banner's old one-line command summary did from in
   // here: a 264-char agent command stretched a 1000px column to 2015px, and the
   // live terminal grid (capped to MAX_CONTENT_WIDTH_PX and centered with
   // margin:auto inside that now-too-wide viewport) parked itself 400+px to the
@@ -402,13 +473,16 @@ const permissionBannerBodyClass = css({
   flexDirection: 'column',
   gap: '2px',
   minWidth: 0,
+  overflowWrap: 'anywhere',
   flex: 1,
 });
 
 const permissionBannerSummaryClass = css({
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
+  maxHeight: 'min(24vh, 180px)',
+  overflowY: 'auto',
+  overscrollBehavior: 'contain',
+  overflowWrap: 'anywhere',
+  whiteSpace: 'pre-wrap',
 });
 
 const permissionBannerHintClass = css({
@@ -428,7 +502,7 @@ const surfaceViewportClass = css({
   background: 'var(--terminal-bg, #0B0A09)',
 });
 
-export const terminalScrollSpacerClass = css({
+const terminalScrollSpacerClass = css({
   position: 'relative',
   minHeight: '100%',
   // Center the terminal grid within a wider viewport so the content keeps its
@@ -483,7 +557,7 @@ const bottomFadeClass = css({
   background: 'linear-gradient(to top, var(--terminal-bg) 0%, transparent 100%)',
 });
 
-export const terminalTextInputClass = css({
+const terminalTextInputClass = css({
   position: 'absolute',
   left: 0,
   top: 0,

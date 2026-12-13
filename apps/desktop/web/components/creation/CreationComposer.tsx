@@ -506,43 +506,19 @@ function AgentPicker({
         </div>
       ) : null}
 
-      <div
-        className={tileGridClass}
-        data-testid="cli-choice-list"
-        role="group"
-        aria-label="Choose an agent"
-      >
-        {visible.map(detection => {
-          const usable = detection.available && !disabled;
-          const detectedText =
-            detection.executable ?? detection.candidates[0] ?? 'Detected on PATH';
-          return (
-            <button
-              key={detection.kind}
-              type="button"
-              className={agentTileClass({ available: detection.available && !disabled })}
-              data-testid="cli-choice"
-              data-cli-kind={detection.kind}
-              data-available={detection.available ? 'true' : 'false'}
-              disabled={!usable || busy}
-              title={
-                detection.available
-                  ? `${detection.displayName} detected at ${detectedText}`
-                  : `${detection.displayName} is not installed or not on PATH`
-              }
-              onClick={() => onPick(detection.kind)}
-            >
-              <AgentGlyph kind={detection.kind} />
-              <Typography as="strong" variant="smallBodyAlt" tone="inherit">
-                {detection.displayName}
-              </Typography>
-              <Typography as="small" variant="tiny" tone={detection.available ? 'good' : 'faint'}>
-                {detection.available ? 'Ready' : 'Not found'}
-              </Typography>
-            </button>
-          );
-        })}
-      </div>
+      <AgentTiles
+        choices={visible.map(detection => ({
+          kind: detection.kind,
+          displayName: detection.displayName,
+          available: detection.available,
+          title: detection.available
+            ? `${detection.displayName} detected at ${detection.executable ?? detection.candidates[0] ?? 'Detected on PATH'}`
+            : `${detection.displayName} is not installed or not on PATH`,
+          onPick: () => onPick(detection.kind),
+        }))}
+        disabled={disabled}
+        busy={busy}
+      />
 
       {disabled ? (
         <Typography as="p" variant="caption" tone="faint" className={pickerHintClass}>
@@ -568,7 +544,49 @@ function AgentPicker({
   );
 }
 
-const composerScrollClass = css({
+export function AgentTiles({
+  choices,
+  disabled,
+  busy,
+}: {
+  choices: {
+    kind: AgentKind;
+    displayName: string;
+    available: boolean;
+    title: string;
+    onPick: () => void;
+  }[];
+  disabled: boolean;
+  busy: boolean;
+}) {
+  return (
+    <fieldset className={tileGridClass} data-testid="cli-choice-list" aria-label="Choose an agent">
+      {choices.map(choice => (
+        <button
+          key={choice.kind}
+          type="button"
+          className={agentTileClass({ available: choice.available && !disabled })}
+          data-testid="cli-choice"
+          data-cli-kind={choice.kind}
+          data-available={choice.available ? 'true' : 'false'}
+          disabled={!choice.available || disabled || busy}
+          title={choice.title}
+          onClick={choice.onPick}
+        >
+          <AgentGlyph kind={choice.kind} />
+          <Typography as="strong" variant="smallBodyAlt" tone="inherit">
+            {choice.displayName}
+          </Typography>
+          <Typography as="small" variant="tiny" tone={choice.available ? 'good' : 'faint'}>
+            {choice.available ? 'Ready' : 'Not found'}
+          </Typography>
+        </button>
+      ))}
+    </fieldset>
+  );
+}
+
+export const composerScrollClass = css({
   position: 'relative',
   zIndex: 2,
   height: '100%',
@@ -580,38 +598,41 @@ const composerScrollClass = css({
   padding: '64px 26px 48px',
 });
 
-const composerColumnClass = css({
+export const composerColumnClass = css({
   width: 'min(520px, 100%)',
   display: 'grid',
   justifyItems: 'stretch',
   gap: '14px',
 });
 
-const eyebrowClass = css({
+export const eyebrowClass = css({
   display: 'inline-flex',
   alignItems: 'center',
   gap: '8px',
 });
 
 // Hero + lead share tight spacing so they read as one unit above the input.
-const heroClass = css({ margin: '2px 0 0' });
-const leadClass = css({ margin: 0, maxWidth: '46ch', lineHeight: 1.6 });
+export const heroClass = css({ margin: '2px 0 0' });
+export const leadClass = css({ margin: 0, maxWidth: '46ch', lineHeight: 1.6 });
 
-const heroInputClass = css({
+export const heroFieldClass = css({
   marginTop: '4px',
-  height: '46px',
   width: '100%',
   border: '1px solid var(--line)',
   borderRadius: '12px',
-  padding: '0 14px',
   background: 'var(--surface-1)',
-  color: 'var(--text)',
-  fontSize: '15px',
   outline: 'none',
   transition: 'border-color 140ms ease, background 140ms ease',
   _focus: { borderColor: 'var(--line-strong)', background: 'var(--surface-2)' },
   _placeholder: { color: 'var(--text-4)' },
 });
+
+const heroInputClass = `${heroFieldClass} ${css({
+  height: '46px',
+  padding: '0 14px',
+  color: 'var(--text)',
+  fontSize: '15px',
+})}`;
 
 const sectionDividerClass = css({
   height: '1px',
@@ -702,6 +723,10 @@ const agentPickerHeaderClass = css({
 });
 
 const tileGridClass = css({
+  border: 0,
+  padding: 0,
+  margin: 0,
+  minWidth: 0,
   display: 'grid',
   gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
   gap: '10px',
@@ -771,7 +796,7 @@ const optionsBodyClass = css({
   background: 'color-mix(in srgb, var(--surface-1) 70%, transparent)',
 });
 
-const cancelLinkClass = css({
+export const cancelLinkClass = css({
   // Centered when it stands alone (topic/session); the project footer overrides
   // placement via flex space-between. No marginTop so it sits flush with the
   // Add project button in that footer row.

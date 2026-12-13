@@ -1,9 +1,10 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { type ReactNode, useLayoutEffect, useRef, useState } from 'react';
 import { Plus } from '@phosphor-icons/react';
 import { css } from '../../styled-system/css';
 import { activityForSession, agentTabLabel, cellStateFor } from '../../domain';
 import type {
   ActivityState,
+  CellSessionState,
   LaunchPolicy,
   SessionTerminalBinding,
   ShellSession,
@@ -76,6 +77,69 @@ export function SessionTabsBar({
   onCreateSession,
   onSetLaunchPolicy,
 }: SessionTabsBarProps) {
+  return (
+    <SessionTabStrip
+      tabs={visibleSessions.map(session => ({
+        id: session.id,
+        agentKind: session.agentKind,
+        label: agentTabLabel(session),
+        state: cellStateFor(
+          session,
+          Boolean(sessionTerminalBindings[session.id]),
+          activityForSession(session, cortexActivity),
+          session.id === selectedSessionId,
+        ),
+        value: session,
+      }))}
+      selectedSessionId={selectedSessionId}
+      onSelect={onSelectSession}
+      onClose={onCloseSession}
+      dropTargetSessionId={dropTargetSessionId}
+      onCreateSession={onCreateSession}
+      canCreate={!busy && canUseAppServices && canCreateSession}
+    >
+      {launchPolicy ? (
+        <SessionLaunchPolicy
+          key={selectedSessionId}
+          value={launchPolicy}
+          inherited={inheritedLaunchPolicy}
+          live={hasTerminalBinding}
+          locked={busy || launchPolicyLocked}
+          onApply={onSetLaunchPolicy}
+        />
+      ) : null}
+    </SessionTabStrip>
+  );
+}
+
+interface SessionTab<T> {
+  id: string;
+  label: string;
+  agentKind: string;
+  state: CellSessionState;
+  value: T;
+}
+
+// Only local sessions can be file-drop targets or archived by a tab close.
+export function SessionTabStrip<T>({
+  tabs,
+  selectedSessionId,
+  onSelect,
+  onClose,
+  onCreateSession,
+  canCreate,
+  dropTargetSessionId,
+  children,
+}: {
+  tabs: SessionTab<T>[];
+  selectedSessionId: string | null;
+  onSelect: (session: T) => void;
+  onClose?: (event: { stopPropagation: () => void }, session: T) => void;
+  onCreateSession: () => void;
+  canCreate: boolean;
+  dropTargetSessionId?: string | null;
+  children: ReactNode;
+}) {
   // The invisible flex slot the pill lives in; its width is the room the strip
   // actually has (the band minus the right-side controls), independent of how the
   // tabs lay out, so measuring it can't oscillate the density it decides.
@@ -85,49 +149,39 @@ export function SessionTabsBar({
   useLayoutEffect(() => {
     const node = regionRef.current;
     if (!node) return;
-    const recompute = () => setCompact(wantsCompact(node.clientWidth, visibleSessions.length));
+    const recompute = () => setCompact(wantsCompact(node.clientWidth, tabs.length));
     recompute();
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(recompute);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [visibleSessions.length]);
+  }, [tabs.length]);
 
   return (
     <div className={topBandClass}>
       <div ref={regionRef} className={tabsRegionClass}>
         <div className={tabsClass({ compact })} data-testid="session-tabs">
-          {visibleSessions.map(session => {
+          {tabs.map(session => {
             const active = session.id === selectedSessionId;
             // Inactive tabs shed their label in compact mode; the active tab and
             // every tab in comfortable mode keep theirs.
             const iconOnly = compact && !active;
-            const label = agentTabLabel(session);
-            // Derive the dot the same way the left nav does, so a working agent
-            // reads green here too. The tabs bar only renders on the terminal
-            // stage, so the selected tab is the session on screen: pass it as
-            // viewed so it never badges as a finished/unseen result.
-            const cellState = cellStateFor(
-              session,
-              Boolean(sessionTerminalBindings[session.id]),
-              activityForSession(session, cortexActivity),
-              active,
-            );
+            const { label, state: cellState } = session;
             return (
               <button
                 key={session.id}
                 className={tabClass({ active, iconOnly })}
                 type="button"
                 data-testid="session-tab"
-                data-drop-zone={TERMINAL_TAB_DROP_ZONE}
-                data-drop-id={session.id}
+                data-drop-zone={onClose ? TERMINAL_TAB_DROP_ZONE : undefined}
+                data-drop-id={onClose ? session.id : undefined}
                 data-session-id={session.id}
                 data-active={active ? 'true' : 'false'}
                 data-drop-armed={session.id === dropTargetSessionId ? 'true' : 'false'}
                 // Hover-peek: when the label is hidden (or truncated) the native
                 // tooltip still names the session.
                 title={label}
-                onClick={() => onSelectSession(session)}
+                onClick={() => onSelect(session.value)}
               >
                 <AgentGlyph kind={session.agentKind} />
                 {iconOnly ? null : (
@@ -140,29 +194,35 @@ export function SessionTabsBar({
                     so the tab never shows both a status and a persistent X. At the
                     tightest compact widths it drops out, leaving just the glyph. */}
                 <span className={tabTrailingClass}>
-                  <span className={tabCellWrapClass} data-tab-meta="true" aria-hidden="true">
+                  <span
+                    className={tabCellWrapClass}
+                    data-tab-meta={onClose ? 'true' : undefined}
+                    aria-hidden="true"
+                  >
                     <StateCell state={cellState} size={22} />
                   </span>
-                  <span
-                    className={tabCloseClass}
-                    role="button"
-                    tabIndex={0}
-                    data-testid="close-session-tab-button"
-                    data-tab-action="true"
-                    aria-label={`Close ${session.title} tab`}
-                    onClick={event => void onCloseSession(event, session)}
-                    onKeyDown={event => {
-                      if (event.key === 'Enter' || event.key === ' ')
-                        void onCloseSession(event, session);
-                    }}
-                  >
-                    <CloseGlyph size={12} />
-                  </span>
+                  {onClose && (
+                    <span
+                      className={tabCloseClass}
+                      role="button"
+                      tabIndex={0}
+                      data-testid="close-session-tab-button"
+                      data-tab-action="true"
+                      aria-label={`Close ${session.label} tab`}
+                      onClick={event => void onClose(event, session.value)}
+                      onKeyDown={event => {
+                        if (event.key === 'Enter' || event.key === ' ')
+                          void onClose(event, session.value);
+                      }}
+                    >
+                      <CloseGlyph size={12} />
+                    </span>
+                  )}
                 </span>
               </button>
             );
           })}
-          {visibleSessions.length === 0 ? (
+          {tabs.length === 0 ? (
             <Typography
               as="div"
               variant="caption"
@@ -178,7 +238,7 @@ export function SessionTabsBar({
             className={newTabClass}
             type="button"
             data-testid="create-session-button"
-            disabled={busy || !canUseAppServices || !canCreateSession}
+            disabled={!canCreate}
             onClick={onCreateSession}
             title="New session"
           >
@@ -188,16 +248,7 @@ export function SessionTabsBar({
       </div>
 
       <div className={topControlsClass} data-testid="terminal-controls">
-        {launchPolicy ? (
-          <SessionLaunchPolicy
-            key={selectedSessionId}
-            value={launchPolicy}
-            inherited={inheritedLaunchPolicy}
-            live={hasTerminalBinding}
-            locked={busy || launchPolicyLocked}
-            onApply={onSetLaunchPolicy}
-          />
-        ) : null}
+        {children}
       </div>
     </div>
   );

@@ -53,7 +53,16 @@ export function ApprovalActions({
     return <SignpostHint />;
   }
 
-  const busy = phase === 'submitting';
+  return <ApprovalButtons busy={phase === 'submitting'} decide={decide} />;
+}
+
+export function ApprovalButtons({
+  busy,
+  decide,
+}: {
+  busy: boolean;
+  decide: (event: MouseEvent, decision: 'allow' | 'deny') => void;
+}) {
   return (
     <div className={actionsRowClass} data-testid="approval-actions">
       <button
