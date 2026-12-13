@@ -9,7 +9,7 @@ mod discovery;
 mod registry;
 mod server;
 #[cfg(windows)]
-mod windows_image;
+pub(crate) mod windows_image;
 
 use super::engine::{EngineConfig, EngineEvent};
 use super::ingress::{Registration, Targets};

@@ -11,11 +11,18 @@ use std::{
     sync::OnceLock,
 };
 use uuid::Uuid;
-use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+use windows_sys::Win32::{
+    Foundation::ERROR_SHARING_VIOLATION,
+    Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+        FILE_SHARE_READ,
+    },
+};
 
 const MARKER: &str = "reverie-hosts.lock";
 const EXE: &str = "reverie-host.exe";
 const DLL: &str = "ghostty-vt.dll";
+const BRIDGE: &str = "reverie-bridge.exe";
 const PREFIX: &str = "payload-";
 
 fn hold(path: &Path) -> Result<File> {
@@ -41,9 +48,62 @@ struct Image {
     _files: [File; 2],
 }
 
-fn stage(root: &Path, installed: &Path) -> Result<Image> {
+fn payload_dir(root: &Path) -> Result<PathBuf> {
     let dir = root.join(format!("{PREFIX}{}", Uuid::new_v4()));
     private_directory(&dir)?;
+    Ok(dir)
+}
+
+// CLIs launch the installed MCP path directly and can keep it mapped for
+// days. Move the mapped image out of setup's way without breaking stdio.
+// Leave an identical file for new clients and for a cancelled installation.
+pub(crate) fn prepare_bridge(root: &Path, installed: &Path) -> Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    let path = installed.with_file_name(BRIDGE);
+    let writable = || OpenOptions::new().write(true).share_mode(0).open(&path);
+    match writable() {
+        Ok(_) => return Ok(()),
+        Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => {}
+        Err(error) => return Err(error.into()),
+    }
+    let mut source = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+        .open(&path)?;
+    let meta = source.metadata()?;
+    ensure!(
+        meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+        "Invalid Windows bridge image"
+    );
+    let mut copy =
+        tempfile::NamedTempFile::new_in(path.parent().context("Missing install directory")?)?;
+    ensure!(
+        meta.len() > 0 && std::io::copy(&mut source, &mut copy)? == meta.len(),
+        "Incomplete Windows bridge image"
+    );
+    copy.as_file().sync_all()?;
+    let copy = copy.into_temp_path();
+    let dir = payload_dir(root)?;
+    let retired = dir.join(BRIDGE);
+    if let Err(error) = fs::rename(&path, &retired) {
+        let _ = fs::remove_dir(dir);
+        return Err(error.into());
+    }
+    if let Err(error) = copy.persist_noclobber(&path) {
+        // Never replace a concurrent install. A hard link restores the
+        // original name without clobbering a file that just appeared.
+        if !path.try_exists()? {
+            fs::hard_link(&retired, &path).context("Could not restore the Windows bridge")?;
+        }
+        return Err(error.into());
+    }
+    writable()?;
+    Ok(())
+}
+
+fn stage(root: &Path, installed: &Path) -> Result<Image> {
+    let dir = payload_dir(root)?;
     let executable = dir.join(EXE);
     let library = dir.join(DLL);
     for (source, target) in [
@@ -100,7 +160,7 @@ pub fn reap(root: &Path) {
         if Uuid::parse_str(suffix).is_err() || private_directory(&dir).is_err() {
             continue;
         }
-        let files = [dir.join(EXE), dir.join(DLL)];
+        let files = [dir.join(EXE), dir.join(DLL), dir.join(BRIDGE)];
         if files.iter().any(
             |path| match OpenOptions::new().write(true).share_mode(0).open(path) {
                 Ok(_) => false,

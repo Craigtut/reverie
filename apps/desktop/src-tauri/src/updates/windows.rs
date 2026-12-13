@@ -31,18 +31,14 @@ pub(super) fn inspect(update: &Update, bytes: &[u8]) -> Result<u64> {
     Ok(protocol)
 }
 
-pub(super) fn check_helpers(exe: &Path) -> Result<()> {
-    // A long-lived MCP process can pin an installed helper. The incoming
-    // SSH relay exits with the owner, so setup waits for that one itself.
-    for helper in [
-        "reverie-bridge.exe",
-        "reverie-bridge-preturn-hook.exe",
-        "reverie-codex-hook.exe",
-    ] {
+pub(super) fn check_helpers(root: &Path, exe: &Path) -> Result<()> {
+    // The incoming SSH relay exits with the owner, so setup waits for it.
+    for helper in ["reverie-bridge-preturn-hook.exe", "reverie-codex-hook.exe"] {
         OpenOptions::new().write(true).share_mode(0).open(exe.with_file_name(helper))
             .with_context(|| format!("Windows cannot replace {helper} yet. Close any session using it or try again later."))?;
     }
-    Ok(())
+    crate::terminal::host::windows_image::prepare_bridge(root, exe)
+        .context("Windows cannot replace the messaging bridge yet. Try again later.")
 }
 
 pub(super) fn install(update: &Update, bytes: &[u8], relaunch: bool) -> Result<()> {

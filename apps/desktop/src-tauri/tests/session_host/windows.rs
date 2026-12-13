@@ -79,6 +79,8 @@ fn handoff(dir: &Path, exe: &Path, config: &Value) -> Result<()> {
     ensure!(windows::inspect(&update, &data).is_err());
     data[100] ^= 1;
     ensure!(windows::inspect(&update, &data)? == crate::terminal::host::VERSION as u64);
-    windows::check_helpers(exe)?;
+    let root = package.parent().unwrap();
+    crate::terminal::host::windows_image::reap(root);
+    windows::check_helpers(root, exe)?;
     windows::install(&update, &data, !dir.join("quit").exists())
 }

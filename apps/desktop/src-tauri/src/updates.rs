@@ -190,8 +190,6 @@ fn apply(app: &AppHandle, package: &Package, preserve: bool) -> Result<()> {
     } else {
         owner.verify_stopped()?;
     }
-    #[cfg(windows)]
-    windows::check_helpers(&std::env::current_exe()?)?;
     journal::prepare(
         &owner.root,
         app.package_info().version.to_string(),
@@ -225,11 +223,12 @@ fn apply(app: &AppHandle, package: &Package, preserve: bool) -> Result<()> {
         },
     )?;
     #[cfg(windows)]
-    let result = {
+    let result = (|| {
+        windows::check_helpers(&owner.root, &std::env::current_exe()?)?;
         // Tauri exits directly after starting NSIS. RunEvent::Exit won't run.
         crate::shutdown_marker::note_clean_shutdown(app);
         windows::install(&package.update, &package.bytes, preserve)
-    };
+    })();
     #[cfg(not(windows))]
     let result = package.update.install(&package.bytes);
     if let Err(error) = result {
