@@ -64,16 +64,21 @@ export function PeerStage({
   const topic = tree?.topics.get(selection.topicId);
   const session = topic?.sessions.find(s => s.id === selection.sessionId);
   const terminal = remoteTerminalTarget(tree, session);
+  const viewerEpoch = peers.state?.viewerEpoch;
   const [intent, setIntent] = useState<string | null>(
     () => selection.terminalId ?? terminal?.run.terminalId ?? null,
   );
   const [failure, setFailure] = useState<{ message: string; connection?: string }>();
   const [sent, setSent] = useState<{
     id: string;
+    epoch: number;
     decision?: { requestId: string; allow: boolean; updatedAt?: string | null };
   }>();
   const operation = device?.operation;
-  const own = operation && operation.operationId === sent?.id ? operation : undefined;
+  const own =
+    operation && sent?.epoch === viewerEpoch && operation.operationId === sent?.id
+      ? operation
+      : undefined;
   const pending = peers.busy || operation?.status === 'pending';
   const select = (s: RemoteSession) =>
     open({ deviceId: selection.deviceId, topicId: s.topicId, sessionId: s.id });
@@ -84,24 +89,25 @@ export function PeerStage({
     selectedSessionId: session?.id ?? null,
     onSelect: select,
   });
+  // A native suspension also changes the snapshot. This covers missed
+  // events and late launch receipts when the WebView itself was paused.
+  const [activeEpoch, setActiveEpoch] = useState(viewerEpoch);
   useLayoutEffect(() => {
     const release = () => {
       setIntent(null);
+      setSent(undefined);
       setFailure(undefined);
     };
     const visibility = () => {
       if (document.hidden) release();
     };
-    const subs = [
-      listen('main_window_hidden', release),
-      listen('remote_viewer_suspended', release),
-    ];
+    const sub = listen('remote_viewer_suspended', release);
     document.addEventListener('visibilitychange', visibility);
     window.addEventListener('pagehide', release);
     return () => {
       document.removeEventListener('visibilitychange', visibility);
       window.removeEventListener('pagehide', release);
-      for (const sub of subs) void sub.then(stop => stop());
+      void sub.then(stop => stop());
     };
   }, []);
   useEffect(() => {
@@ -132,10 +138,11 @@ export function PeerStage({
   }, [own, control, topic, selection, open]);
 
   async function send(action: PeerAction) {
-    if (!control || !device?.workspace || pending) return false;
+    if (viewerEpoch == null || !control || !device?.workspace || pending) return false;
     const id = crypto.randomUUID();
     setSent({
       id,
+      epoch: viewerEpoch,
       decision:
         action.kind === 'decide'
           ? { requestId: action.requestId, allow: action.allow, updatedAt: session?.updatedAt }
@@ -144,6 +151,7 @@ export function PeerStage({
     return peers.run({
       command: 'peer_command',
       args: {
+        viewerEpoch,
         request: {
           owner: device.workspace.machineId,
           connection: control.connection,
@@ -153,7 +161,7 @@ export function PeerStage({
       },
     });
   }
-  if (!device || device.phase !== 'online' || !topic || !control) {
+  if (viewerEpoch == null || device?.phase !== 'online' || !topic || !control) {
     return (
       <div role="status" className={center}>
         <Typography variant="body">{device?.name ?? 'Device unavailable'}</Typography>
@@ -210,7 +218,8 @@ export function PeerStage({
       ? failure.message
       : null;
   const resume = session?.resume;
-  const approval = session?.approval;
+  const released = activeEpoch !== viewerEpoch || !intent;
+  const approval = released ? undefined : session?.approval;
   // The decision receipt can arrive one snapshot before the activity change.
   const answered =
     own?.status === 'answered' &&
@@ -253,7 +262,7 @@ export function PeerStage({
         </Typography>
         {terminal && (
           <StopRun
-            key={terminal.runKey}
+            key={JSON.stringify([viewerEpoch, terminal.runKey])}
             run={terminal.run}
             title={session?.title ?? ''}
             pending={pending}
@@ -272,10 +281,10 @@ export function PeerStage({
         />
       )}
       {session && terminal ? (
-        intent === terminal.run.terminalId && !failed ? (
+        !released && intent === terminal.run.terminalId && !failed ? (
           <RemoteTerminal
             key={JSON.stringify([terminal.runKey, control.connection])}
-            target={terminal.target}
+            target={{ ...terminal.target, viewerEpoch }}
             agent={session.agent}
             onFailure={(message, reason) =>
               setFailure({
@@ -292,6 +301,7 @@ export function PeerStage({
             disabled={false}
             onLaunch={() => {
               setFailure(undefined);
+              setActiveEpoch(viewerEpoch);
               setIntent(terminal.run.terminalId);
             }}
           />
@@ -310,11 +320,15 @@ export function PeerStage({
         </Typography>
       )}
       {notice ||
-        (terminal && session?.activity === 'awaiting_permission' && !approval && !answered && (
-          <Typography className={statusClass} variant="caption" tone="warn">
-            Respond in the terminal.
-          </Typography>
-        ))}
+        (!released &&
+          terminal &&
+          session?.activity === 'awaiting_permission' &&
+          !approval &&
+          !answered && (
+            <Typography className={statusClass} variant="caption" tone="warn">
+              Respond in the terminal.
+            </Typography>
+          ))}
     </>
   );
 }

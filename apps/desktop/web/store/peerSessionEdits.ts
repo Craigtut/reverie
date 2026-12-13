@@ -14,6 +14,7 @@ function currentDevice(id: string) {
 // Capture the offer before opening the confirmation. A reconnect or a new
 // process invalidates that confirmation even if the tab still has the same ID.
 export function archiveRemote(deviceId: string, session: RemoteSession) {
+  const viewerEpoch = peerDevices.getState().state?.viewerEpoch;
   const device = currentDevice(deviceId);
   const run = device?.workspace?.control?.runs.find(r => r.sessionId === session.id);
   if (session.status === 'Running' && !run) {
@@ -21,7 +22,12 @@ export function archiveRemote(deviceId: string, session: RemoteSession) {
     return;
   }
   const submit = () =>
-    void editSession(device, session, { kind: 'archive', terminalId: run?.terminalId ?? null });
+    void editSession(
+      device,
+      session,
+      { kind: 'archive', terminalId: run?.terminalId ?? null },
+      viewerEpoch,
+    );
   if (!run) return submit();
   useOverlayStore.getState().requestConfirm({
     title: `Close “${session.title}” on ${device?.name}?`,
@@ -37,17 +43,25 @@ export function changeRemote(
   session: RemoteSession,
   change: Exclude<SessionEdit, { kind: 'archive' }>,
 ) {
-  void editSession(currentDevice(deviceId), session, change);
+  void editSession(
+    currentDevice(deviceId),
+    session,
+    change,
+    peerDevices.getState().state?.viewerEpoch,
+  );
 }
 
 async function editSession(
   device: PeerDevice | undefined,
   session: RemoteSession,
   change: SessionEdit,
+  viewerEpoch: number | undefined,
 ) {
   const workspace = device?.workspace;
   const connection = workspace?.control?.connection;
   if (
+    viewerEpoch == null ||
+    viewerEpoch !== peerDevices.getState().state?.viewerEpoch ||
     !device ||
     !workspace ||
     !connection ||
@@ -61,6 +75,7 @@ async function editSession(
   const accepted = await peerDevices.getState().run({
     command: 'peer_command',
     args: {
+      viewerEpoch,
       request: {
         owner: workspace.machineId,
         connection,
@@ -87,7 +102,13 @@ async function editSession(
     clearTimeout(timer);
     unsubscribe();
     if (!ok) return toast('Could not confirm the change. Check the session before trying again.');
-    if (change.kind !== 'archive' || !device || !workspace) return;
+    if (
+      change.kind !== 'archive' ||
+      !device ||
+      !workspace ||
+      viewerEpoch !== peerDevices.getState().state?.viewerEpoch
+    )
+      return;
     toast(`Archived on ${device.name}. Restore it from that device’s archive.`);
     const nav = useNavigationStore.getState();
     const selected = nav.remoteSelection;

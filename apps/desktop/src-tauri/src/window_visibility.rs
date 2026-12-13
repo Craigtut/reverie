@@ -10,7 +10,7 @@ use objc2_app_kit::{
     NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol, NSOperationQueue};
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
 use crate::terminal::runtime::TerminalSessionRuntime;
 
@@ -70,7 +70,7 @@ pub(crate) fn observe(
     // Screen sleep and switching users should release an outbound viewer.
     // Leave the workspace owner and any agents on this Mac running.
     let suspend = RcBlock::new(move |_: NonNull<NSNotification>| {
-        let _ = app.emit_to("main", "remote_viewer_suspended", ());
+        crate::peers::suspend_viewer(&app);
     });
     let center = NSWorkspace::sharedWorkspace().notificationCenter();
     // SAFETY: AppKit owns the names. The center retains the block, which

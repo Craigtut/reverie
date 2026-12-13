@@ -229,7 +229,7 @@ describe('paired navigation', () => {
     const session = workspace.sessions[0];
     session.activity = 'awaiting_input';
     session.restingSince = '2026-01-01T00:00:00Z';
-    const state = { localName: 'Laptop', devices: [peer] };
+    const state = { viewerEpoch: 0, localName: 'Laptop', devices: [peer] };
     const target = { owner: 'Office', connection: 'epoch', terminalId: 'term', sessionId: 's' };
     const read = () => deviceTree(peer, peerViews.getState()).projects[0].topics[0].sessions[0];
     expect(remoteCell(read())).toBe('attention');
@@ -296,7 +296,7 @@ describe('remote session controls', () => {
         tree: deviceTree(peer),
         peers: {
           native: true,
-          state: { localName: 'Laptop', devices: [peer] },
+          state: { viewerEpoch: 0, localName: 'Laptop', devices: [peer] },
           busy: false,
           error: '',
           unavailable: false,

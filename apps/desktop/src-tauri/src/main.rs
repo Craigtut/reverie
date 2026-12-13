@@ -207,7 +207,7 @@ fn main() {
                 if !app.state::<ShutdownState>().allows_exit() {
                     api.prevent_close();
                     if app.tray_by_id(tray::ID).is_some() && window.hide().is_ok() {
-                        let _ = window.emit("main_window_hidden", ());
+                        peers::suspend_viewer(app);
                         #[cfg(target_os = "macos")]
                         let _ = app.set_dock_visibility(false);
                     } else {

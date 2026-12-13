@@ -87,6 +87,7 @@ export interface PeerDevice {
 }
 
 export interface PeerState {
+  viewerEpoch: number;
   localName: string;
   loadFailed?: boolean;
   resetToken?: string;
@@ -108,6 +109,7 @@ type PeerRequest =
   | {
       command: 'peer_command';
       args: {
+        viewerEpoch: number;
         request: { owner: string; connection: string; operationId: string; action: PeerAction };
       };
     }
@@ -172,6 +174,7 @@ async function read() {
       !previous.pairing &&
       !state.pairing &&
       previous.localName === state.localName &&
+      previous.viewerEpoch === state.viewerEpoch &&
       previous.loadFailed === state.loadFailed &&
       previous.resetToken === state.resetToken &&
       previous.error === state.error;

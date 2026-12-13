@@ -1,6 +1,7 @@
 import { invoke } from './runtime';
 
 interface Target {
+  viewerEpoch: number;
   owner: string;
   connection: string;
   sessionId: string;
@@ -53,7 +54,7 @@ function consume(bytes: ArrayBuffer, onFrame: (frame: ArrayBuffer) => void) {
 }
 
 export function openPeerTerminal(
-  { owner, connection, sessionId, terminalId }: Target,
+  { owner, connection, sessionId, terminalId, viewerEpoch }: Target,
   cols: number,
   rows: number,
   onFrame: (bytes: ArrayBuffer) => void,
@@ -74,6 +75,7 @@ export function openPeerTerminal(
 
   function send(action: Action) {
     return invoke<ArrayBuffer>('peer_terminal', {
+      viewerEpoch,
       request: {
         owner,
         connection,

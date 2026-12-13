@@ -20,7 +20,7 @@ it('delivers binary frames in order and abandons queued keystrokes on transport 
     )
     .mockResolvedValue(new ArrayBuffer(0));
   const terminal = openPeerTerminal(
-    { owner: 'pc', connection: 'link', sessionId: 'session', terminalId: 'run' },
+    { viewerEpoch: 7, owner: 'pc', connection: 'link', sessionId: 'session', terminalId: 'run' },
     80,
     24,
     frame,
@@ -55,7 +55,13 @@ it('drops input waiting behind a poll when the computer wakes after the lease ex
       .mockResolvedValue(new ArrayBuffer(0));
     const failed = vi.fn();
     const viewer = openPeerTerminal(
-      { owner: 'owner', connection: 'link', sessionId: 'session', terminalId: 'terminal' },
+      {
+        viewerEpoch: 7,
+        owner: 'owner',
+        connection: 'link',
+        sessionId: 'session',
+        terminalId: 'terminal',
+      },
       80,
       24,
       vi.fn(),

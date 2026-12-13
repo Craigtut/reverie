@@ -33,6 +33,7 @@ pub(crate) struct Peers {
 }
 #[derive(Default)]
 struct Connections {
+    viewer_epoch: u32,
     network: Option<Network>,
     failure: Option<OpenFailure>,
     closed: bool,
@@ -112,12 +113,37 @@ impl Connections {
         )?);
         Ok(())
     }
+    fn suspend_viewer(&mut self) {
+        self.viewer_epoch = self.viewer_epoch.wrapping_add(1);
+        if let Some(network) = &self.network {
+            network.suspend_viewer();
+        }
+    }
+
+    fn viewer(&self, epoch: u32) -> Result<&Network, String> {
+        if self.viewer_epoch != epoch {
+            return Err("Remote control was released.".into());
+        }
+        self.network()
+    }
+
     fn network(&self) -> Result<&Network, String> {
         self.network
             .as_ref()
             .ok_or_else(|| "Device service unavailable.".into())
     }
 }
+// Native notifications can arrive while the WebView is frozen. Invalidate
+// its offers and drain unsent actions before asking it to clear the screen.
+pub(crate) fn suspend_viewer(app: &AppHandle) {
+    if let Some(peers) = app.try_state::<Peers>()
+        && let Ok(mut state) = peers.lock()
+    {
+        state.suspend_viewer();
+    }
+    let _ = app.emit_to("main", "remote_viewer_suspended", ());
+}
+
 const UNAVAILABLE: &str =
     "Could not open saved devices. Check access to the system credential store and try again.";
 
@@ -194,6 +220,8 @@ fn credential_wait_does_not_block_device_state_or_quit() {
 
 #[derive(serde::Serialize)]
 pub(crate) struct PeerSnapshot {
+    #[serde(rename = "viewerEpoch")]
+    viewer_epoch: u32,
     #[serde(flatten)]
     devices: Devices,
     #[serde(rename = "loadFailed")]
@@ -217,6 +245,7 @@ pub(crate) fn peer_state(
         None => (None, None),
     };
     Ok(PeerSnapshot {
+        viewer_epoch: state.viewer_epoch,
         devices: state
             .network
             .as_ref()
@@ -336,11 +365,12 @@ pub(crate) fn peer_retry(
 pub(crate) fn peer_command(
     window: WebviewWindow,
     peers: State<'_, Peers>,
+    viewer_epoch: u32,
     request: Command,
 ) -> Result<(), String> {
     peers
         .main(&window)?
-        .network()?
+        .viewer(viewer_epoch)?
         .command(request)
         .map_err(str::to_owned)
 }

@@ -10,13 +10,14 @@ use tauri::{State, WebviewWindow, ipc::Response};
 pub(crate) async fn peer_terminal(
     window: WebviewWindow,
     peers: State<'_, Peers>,
+    viewer_epoch: u32,
     request: TerminalRequest,
 ) -> Result<Response, TerminalError> {
     let pending = peers
         .main(&window)
         .map_err(|_| TerminalError::Invalid)?
-        .network()
-        .map_err(|_| TerminalError::Offline)?
+        .viewer(viewer_epoch)
+        .map_err(|_| TerminalError::Interrupted)?
         .terminal(request)?;
     tauri::async_runtime::spawn_blocking(move || pending.wait())
         .await

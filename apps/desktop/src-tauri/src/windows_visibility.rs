@@ -2,7 +2,7 @@
 //! Only hiding or minimizing the main window lets its active session yield.
 use crate::terminal::runtime::TerminalSessionRuntime;
 use std::cell::RefCell;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     System::RemoteDesktop::{
@@ -78,7 +78,7 @@ unsafe extern "system" fn on_message(
                     WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT,
                 )
                 | (WM_POWERBROADCAST, PBT_APMSUSPEND) => {
-                    let _ = app.emit_to("main", "remote_viewer_suspended", ());
+                    crate::peers::suspend_viewer(&app);
                 }
                 _ => {}
             }

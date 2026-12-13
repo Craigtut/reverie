@@ -10,7 +10,7 @@ import { peerDevices, watchPeerDevices } from './peerDevices';
 vi.mock('../hooks/usePeerState', () => ({ usePeerState: vi.fn() }));
 vi.mock('../services/runtime', () => ({ appRuntimeMode: () => 'tauri', invoke: vi.fn() }));
 
-const empty: PeerState = { localName: 'Studio', devices: [] };
+const empty: PeerState = { viewerEpoch: 0, localName: 'Studio', devices: [] };
 
 function render(state: Partial<PeerState> = {}) {
   const run = vi.fn();
