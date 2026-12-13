@@ -38,7 +38,17 @@ impl Dispatcher {
                 let mut backlog = VecDeque::<Fact>::new();
                 let waiters = Arc::new(());
                 loop {
-                    let request = server.recv().ok();
+                    // A transient upstream failure can leave the last lifecycle
+                    // event queued indefinitely if the CLI goes quiet. Sleep
+                    // indefinitely only while detached or caught up.
+                    let retry =
+                        !backlog.is_empty() && routes.lock().unwrap().targets.hook_port.is_some();
+                    let request = if retry {
+                        server.recv_timeout(Duration::from_secs(1)).ok().flatten()
+                    } else {
+                        server.recv().ok()
+                    };
+                    let received = Instant::now();
                     let (target, hook, epoch) = {
                         let state = routes.lock().unwrap();
                         if state.stopped {
@@ -88,7 +98,7 @@ impl Dispatcher {
                         let slot = waiters.clone();
                         let owners = owners.clone();
                         let routes = routes.clone();
-                        let deadline = Instant::now() + APPROVAL_DECISION_TIMEOUT;
+                        let deadline = received + APPROVAL_DECISION_TIMEOUT;
                         let _ = thread::Builder::new().name("host-permission".into()).spawn(
                             move || {
                                 let _slot = slot;
@@ -101,6 +111,11 @@ impl Dispatcher {
                         .filter(|_| backlog.is_empty())
                         .and_then(|port| fact.post(port, None, &routes, epoch).ok());
                     if response.is_none() {
+                        let mut state = routes.lock().unwrap();
+                        if state.epoch == epoch {
+                            state.hooks_ready = false;
+                        }
+                        drop(state);
                         if backlog.len() >= MAX_BACKLOG {
                             // Keep the most recent native identity across a burst.
                             let first = usize::from(backlog[0].boundary);
@@ -243,6 +258,10 @@ impl Fact {
         ensure!(
             bytes.starts_with(b"HTTP/1.0 ") && bytes.windows(4).any(|w| w == b"\r\n\r\n"),
             "incomplete hook response"
+        );
+        ensure!(
+            bytes.starts_with(b"HTTP/1.0 2"),
+            "hook delivery was not acknowledged"
         );
         Ok(bytes)
     }

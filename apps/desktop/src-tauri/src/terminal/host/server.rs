@@ -157,7 +157,7 @@ impl Server {
                                 let mut state = state.lock().unwrap();
                                 state.ticket.run.pid = Some(pid);
                                 state.ticket.run.child_started = Some(birth);
-                                state.ticket.persist(&state.root)
+                                state.ticket.persist_launch(&state.root)
                             })
                         },
                         |event| state.lock().unwrap().publish(event),

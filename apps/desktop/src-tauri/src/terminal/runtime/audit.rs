@@ -8,18 +8,42 @@ use reverie_core::session_supervision::{ExpectedRuns, RecoveryAction};
 use std::fs;
 use std::sync::mpsc;
 
+struct RecoveryWorker(thread::Thread);
+
 pub(super) enum Pending {
     // Monitors retain their Link and its viewer. Never race one for its socket.
-    Monitored(Ticket),
-    Missing(Option<SessionId>),
-    Record { ticket: Ticket, latest: bool },
+    Monitored(Ticket, thread::Thread),
+    Missing {
+        expected: Option<SessionId>,
+        conflict: Option<SessionId>,
+        at_boot: Arc<std::collections::BTreeSet<SessionId>>,
+    },
+    Record {
+        ticket: Ticket,
+        latest: bool,
+        reason: &'static str,
+    },
 }
 
 impl Pending {
+    fn known_session(&self) -> Option<SessionId> {
+        match self {
+            Self::Missing { expected, .. } => *expected,
+            Self::Monitored(ticket, _) | Self::Record { ticket, .. } => ticket.run.session_id,
+        }
+    }
+
     fn blocks(&self, session: SessionId) -> bool {
         match self {
-            Self::Missing(expected) => expected.is_none_or(|id| id == session),
-            Self::Monitored(ticket) | Self::Record { ticket, .. } => {
+            Self::Missing {
+                expected,
+                conflict,
+                at_boot,
+            } => {
+                expected.map_or_else(|| at_boot.contains(&session), |id| id == session)
+                    || *conflict == Some(session)
+            }
+            Self::Monitored(ticket, _) | Self::Record { ticket, .. } => {
                 ticket.run.session_id == Some(session)
             }
         }
@@ -27,16 +51,15 @@ impl Pending {
 }
 
 pub(super) fn read_ticket(owner: &Owner, expected: &Ticket) -> Result<Ticket> {
-    let file = crate::session_files::read(&expected.record(&owner.root))?;
-    let t: Ticket = serde_json::from_reader(file)?;
+    let t = host::read_record(&owner.root, expected.run.terminal_id)?;
     ensure!(
-        t.run.terminal_id == expected.run.terminal_id
-            && t.run.session_id == expected.run.session_id
-            && t.run.started_ms == expected.run.started_ms
-            && t.secret == expected.secret
-            && t.gated == expected.gated
-            && t.host_pid == expected.host_pid
-            && t.socket_id == expected.socket_id,
+        t.same_owner(expected)
+            && expected.run.pid.is_none_or(|pid| t.run.pid == Some(pid))
+            && expected
+                .run
+                .child_started
+                .as_ref()
+                .is_none_or(|birth| t.run.child_started.as_ref() == Some(birth)),
         "session ownership changed"
     );
     Ok(t)
@@ -47,12 +70,79 @@ impl TerminalSessionRuntime {
         self.uncertain.lock().unwrap().len()
     }
 
+    pub fn require_unused(&self, id: TerminalId) -> Result<()> {
+        ensure!(
+            !self.uncertain.lock().unwrap().contains_key(&id)
+                && !self.sessions.lock().unwrap().contains_key(&id),
+            "This terminal ID is already reserved."
+        );
+        Ok(())
+    }
+
+    pub fn retry_recovery(&self, app: &AppHandle) {
+        if let Some(worker) = app.try_state::<RecoveryWorker>() {
+            worker.0.unpark();
+        }
+        for pending in self.uncertain.lock().unwrap().values() {
+            if let Pending::Monitored(_, worker) = pending {
+                worker.unpark();
+            }
+        }
+    }
+
+    pub fn recovery_details(&self, service: &WorkspaceService) -> Vec<String> {
+        let snapshot = service.snapshot().ok();
+        let mut details = self
+            .uncertain
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, pending)| {
+                let (session, reason) = match pending {
+                    Pending::Missing {
+                        expected,
+                        conflict: Some(_),
+                        ..
+                    } => (
+                        *expected,
+                        "Conflicting session identities. Restore the matching recovery record.",
+                    ),
+                    Pending::Missing { expected, .. } => (
+                        *expected,
+                        "Missing or damaged record. Restore the original recovery record.",
+                    ),
+                    Pending::Monitored(ticket, _) => (
+                        ticket.run.session_id,
+                        "Lost contact with the host. Checking for a verified exit.",
+                    ),
+                    Pending::Record { ticket, reason, .. } => (ticket.run.session_id, *reason),
+                };
+                let name = snapshot
+                    .as_ref()
+                    .and_then(|s| s.sessions.iter().find(|s| Some(s.id) == session))
+                    .map(|s| {
+                        s.title
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .take(64)
+                            .collect::<String>()
+                    })
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "Unidentified session".into());
+                format!("{name} ({id})\n{reason}")
+            })
+            .collect::<Vec<_>>();
+        details.sort();
+        details
+    }
+
     pub fn track_pending(&self, ticket: &Ticket) {
         self.uncertain.lock().unwrap().insert(
             ticket.run.terminal_id,
             Pending::Record {
                 ticket: ticket.clone(),
                 latest: true,
+                reason: "Checking the host and process group.",
             },
         );
     }
@@ -75,7 +165,21 @@ impl TerminalSessionRuntime {
         app: &AppHandle,
         tickets: Vec<Ticket>,
         missing: ExpectedRuns,
+        conflicts: ExpectedRuns,
     ) -> Result<()> {
+        // Even an unidentified legacy host cannot belong to a session
+        // created after this startup. Keep fresh work available.
+        let at_boot: Arc<std::collections::BTreeSet<SessionId>> =
+            Arc::new(if missing.values().any(Option::is_none) {
+                app.state::<WorkspaceService>()
+                    .snapshot()?
+                    .sessions
+                    .into_iter()
+                    .map(|s| s.id)
+                    .collect()
+            } else {
+                Default::default()
+            });
         // Inventory arrives oldest first. A delayed receipt for a previous
         // run must never overwrite its successor's workspace row.
         let mut seen = missing
@@ -85,22 +189,35 @@ impl TerminalSessionRuntime {
             .collect::<std::collections::HashSet<_>>();
         {
             let mut pending = self.uncertain.lock().unwrap();
-            pending.extend(
-                missing
-                    .into_iter()
-                    .map(|(id, session)| (id, Pending::Missing(session))),
-            );
+            pending.extend(missing.into_iter().map(|(id, session)| {
+                (
+                    id,
+                    Pending::Missing {
+                        expected: session,
+                        conflict: conflicts.get(&id).copied().flatten(),
+                        at_boot: at_boot.clone(),
+                    },
+                )
+            }));
             for ticket in tickets.into_iter().rev() {
                 let latest = ticket.run.session_id.is_none_or(|id| seen.insert(id));
-                pending.insert(ticket.run.terminal_id, Pending::Record { ticket, latest });
+                pending.insert(
+                    ticket.run.terminal_id,
+                    Pending::Record {
+                        ticket,
+                        latest,
+                        reason: "Checking the host and process group.",
+                    },
+                );
             }
         }
         let runtime = self.clone();
-        let app = app.clone();
+        let handle = app.clone();
         let (tx, rx) = mpsc::channel();
-        thread::Builder::new()
+        let worker = thread::Builder::new()
             .name("reverie-host-audit".into())
             .spawn(move || {
+                let app = handle;
                 let mut initial = Some(tx);
                 let mut cursor = 0;
                 let mut last_count = runtime.unresolved_count();
@@ -126,9 +243,10 @@ impl TerminalSessionRuntime {
                         last_count = count;
                         crate::tray::refresh(&app);
                     }
-                    thread::sleep(Duration::from_secs(3));
+                    thread::park_timeout(Duration::from_secs(3));
                 }
             })?;
+        app.manage(RecoveryWorker(worker.thread().clone()));
         // Slow or unavailable hosts cannot stall the shell indefinitely.
         let _ = rx.recv_timeout(Duration::from_millis(800));
         Ok(())
@@ -146,15 +264,19 @@ impl TerminalSessionRuntime {
                 return;
             }
             let mut pending = self.uncertain.lock().unwrap();
-            if pending.values().any(|p| matches!(p, Pending::Missing(_))) {
-                for ticket in host::inventory(&owner.root).unwrap_or_default() {
+            if pending
+                .values()
+                .any(|p| matches!(p, Pending::Missing { .. }))
+            {
+                for ticket in host::discover(&owner.root).unwrap_or_default().tickets {
                     if let Some(slot) = pending.get_mut(&ticket.run.terminal_id)
-                        && let Pending::Missing(expected) = slot
+                        && let Pending::Missing { expected, .. } = slot
                         && expected.is_none_or(|s| ticket.run.session_id == Some(s))
                     {
                         *slot = Pending::Record {
                             ticket,
                             latest: true,
+                            reason: "Checking the host and process group.",
                         };
                     }
                 }
@@ -163,7 +285,7 @@ impl TerminalSessionRuntime {
                 .values()
                 .filter_map(|pending| match pending {
                     Pending::Record { ticket, .. } => Some(ticket.clone()),
-                    Pending::Monitored(_) | Pending::Missing(_) => None,
+                    Pending::Monitored(..) | Pending::Missing { .. } => None,
                 })
                 .collect::<Vec<_>>()
         };
@@ -181,9 +303,23 @@ impl TerminalSessionRuntime {
             thread::scope(|scope| {
                 for ticket in batch {
                     scope.spawn(move || {
-                        if let Err(error) = self.reconcile(app, ticket) {
+                        let mut phase = "Checking the recovery record.";
+                        let _ = self.reconcile(app, ticket, &mut phase);
+                        if let Some(Pending::Record {
+                            reason,
+                            ticket: expected,
+                            ..
+                        }) = self
+                            .uncertain
+                            .lock()
+                            .unwrap()
+                            .get_mut(&ticket.run.terminal_id)
+                            && expected.same_owner(ticket)
+                            && *reason != phase
+                        {
+                            *reason = phase;
                             eprintln!(
-                                "[reverie] recovery pending for {}: {error}",
+                                "[reverie] recovery pending for {}: {phase}",
                                 ticket.run.terminal_id
                             );
                         }
@@ -208,8 +344,9 @@ impl TerminalSessionRuntime {
         }
     }
 
-    fn reconcile(&self, app: &AppHandle, ticket: &Ticket) -> Result<()> {
+    fn reconcile(&self, app: &AppHandle, ticket: &Ticket, phase: &mut &'static str) -> Result<()> {
         let owner = app.state::<Owner>();
+        *phase = "The recovery record is missing, unreadable or changed.";
         let current = read_ticket(&owner, ticket)?;
         let id = ticket.run.terminal_id;
         let mut live = None;
@@ -217,6 +354,11 @@ impl TerminalSessionRuntime {
             return Ok(());
         }
         if !current.settled(&owner.root) {
+            *phase = if current.check_lock(&owner.root).is_ok() {
+                "Waiting for the original process group to exit."
+            } else {
+                "Waiting for the host to respond and confirm its identity."
+            };
             current.stop_orphan(&owner.root);
             let Ok(connection) = Connection::connect(current) else {
                 return Ok(());
@@ -238,6 +380,7 @@ impl TerminalSessionRuntime {
             let Some(Pending::Record {
                 ticket: expected,
                 latest,
+                ..
             }) = pending.get(&id)
             else {
                 return Ok(());
@@ -247,7 +390,9 @@ impl TerminalSessionRuntime {
             }
             *latest
         };
+        *phase = "The recovery record is missing, unreadable or changed.";
         let current = read_ticket(&owner, ticket)?;
+        *phase = "Waiting to read the workspace.";
         let service = app.state::<WorkspaceService>();
         let snapshot = service.snapshot()?;
         let session = current
@@ -262,6 +407,7 @@ impl TerminalSessionRuntime {
             if action == RecoveryAction::Stop {
                 // Only the authenticated owner of this exact run can stop it.
                 // Keep the fence until a later pass verifies the receipt.
+                *phase = "Waiting for the host to confirm shutdown.";
                 drop(_guard);
                 connection.recover(Targets::default())?;
                 host::send_command(
@@ -270,17 +416,29 @@ impl TerminalSessionRuntime {
                 )?;
                 return Ok(());
             }
+            *phase = "The session or its parent is missing from the workspace.";
             if action == RecoveryAction::Wait {
                 return Ok(());
             }
             let Some(session) = session else {
                 return Ok(());
             };
+            *phase = "Multiple runs claim this session. Waiting for a verified exit.";
             ensure!(
-                latest && !self.has_live_session(session.id),
+                latest
+                    && !self.has_live_session(session.id)
+                    && !self
+                        .uncertain
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|(other, pending)| {
+                            *other != id && pending.known_session() == Some(session.id)
+                        }),
                 "conflicting session owners"
             );
 
+            *phase = "Waiting to restore the connection and save session state.";
             connection
                 .hello
                 .registration
@@ -291,6 +449,7 @@ impl TerminalSessionRuntime {
             self.install(app.clone(), connection, None)?;
             let _ = app.emit("terminal_inventory_changed", ());
         } else if current.settled(&owner.root) {
+            *phase = "Waiting to save the exit and retire its recovery record.";
             if session.is_some_and(|s| latest && !self.has_live_session(s.id)) {
                 current.run.commit_exit(&service)?;
                 let _ = app.emit("session_record_changed", ());
@@ -305,6 +464,47 @@ impl TerminalSessionRuntime {
 
 pub(super) fn retire_receipt(owner: &Owner, ticket: &Ticket) -> Result<()> {
     crate::updates::commit_exit(&owner.root, ticket.run.terminal_id)?;
+    match fs::remove_file(ticket.launch_record(&owner.root)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
     fs::remove_file(ticket.record(&owner.root))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn missing_run_blocks_reuse_without_fencing_new_work() {
+        let runtime = TerminalSessionRuntime::default();
+        let id = TerminalId::new_v4();
+        let session = SessionId::new_v4();
+        let other = SessionId::new_v4();
+        let at_boot: Arc<std::collections::BTreeSet<SessionId>> =
+            Arc::new([session, other].into_iter().collect());
+        runtime.uncertain.lock().unwrap().insert(
+            id,
+            Pending::Missing {
+                expected: None,
+                conflict: None,
+                at_boot: at_boot.clone(),
+            },
+        );
+        assert!(runtime.require_unused(id).is_err());
+        assert!(runtime.require_resolved(session).is_err());
+        assert!(runtime.require_resolved(other).is_err());
+        assert!(runtime.require_resolved(SessionId::new_v4()).is_ok());
+        runtime.uncertain.lock().unwrap().insert(
+            id,
+            Pending::Missing {
+                expected: Some(session),
+                conflict: None,
+                at_boot,
+            },
+        );
+        assert!(runtime.require_resolved(session).is_err());
+        assert!(runtime.require_resolved(other).is_ok());
+    }
 }

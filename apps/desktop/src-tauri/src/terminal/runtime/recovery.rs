@@ -12,17 +12,19 @@ impl TerminalSessionRuntime {
             "Wait for sessions to reconnect before updating."
         );
         let tickets = host::inventory(&owner.root)?;
-        let links: std::collections::HashSet<_> =
-            self.links.lock().unwrap().keys().copied().collect();
-        for id in &links {
+        let links = self.links.lock().unwrap().clone();
+        for link in links.values() {
+            let expected = link.ticket.as_ref().context("Missing host identity.")?;
             ensure!(
-                tickets.iter().any(|t| t.run.terminal_id == *id),
-                "A running session has no recovery record. Finish it before updating."
+                tickets
+                    .iter()
+                    .any(|t| t.same_owner(expected) && t.run.pid == expected.run.pid),
+                "A running session lost its recovery record. Finish it before updating."
             );
         }
         for t in tickets {
             ensure!(
-                links.contains(&t.run.terminal_id) || t.settled(&owner.root),
+                links.contains_key(&t.run.terminal_id) || t.settled(&owner.root),
                 "A session needs to reconnect before updating. Retry shortly."
             );
         }
@@ -141,14 +143,13 @@ impl Monitor {
             // This monitor keeps the viewer and exclusively owns the reconnect.
             // Fence launches and updates until we have a new stream or proof of exit.
             let id = self.run.terminal_id;
-            self.runtime
-                .uncertain
-                .lock()
-                .unwrap()
-                .insert(id, Pending::Monitored(self.ticket.clone()));
+            self.runtime.uncertain.lock().unwrap().insert(
+                id,
+                Pending::Monitored(self.ticket.clone(), thread::current()),
+            );
             let mut delay = Duration::from_millis(250);
             loop {
-                thread::sleep(delay);
+                thread::park_timeout(delay);
                 delay = delay.saturating_mul(2).min(Duration::from_secs(5));
                 let Ok(mut current) = read_ticket(&owner, &self.ticket) else {
                     continue;
@@ -357,7 +358,7 @@ impl Monitor {
         }
         drop(links);
         let mut pending = self.runtime.uncertain.lock().unwrap();
-        if matches!(pending.get(&id),Some(Pending::Monitored(ticket)) if ticket.secret == self.ticket.secret)
+        if matches!(pending.get(&id),Some(Pending::Monitored(ticket, _)) if ticket.secret == self.ticket.secret)
         {
             pending.remove(&id);
         }

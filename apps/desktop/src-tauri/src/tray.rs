@@ -116,7 +116,9 @@ pub fn refresh(app: &AppHandle) {
         thread::sleep(Duration::from_millis(300));
         let items = handle.state::<Items>();
         items.refreshing.store(false, Ordering::Relaxed);
-        let _ = items.activity.set_text(counts(&handle).label());
+        let status = counts(&handle);
+        let _ = items.activity.set_text(status.label());
+        let _ = items.activity.set_enabled(status.reconnecting > 0);
         let ready = handle.state::<Updates>().ready_version();
         let _ = items.update.set_text(
             ready
@@ -158,6 +160,24 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .on_menu_event(|handle, event| match event.id().as_ref() {
             "owner.show" => restore(handle),
+            "owner.activity" => {
+                let handle = handle.clone();
+                thread::spawn(move || {
+                    let runtime = handle.state::<TerminalSessionRuntime>();
+                    let Some(service) = handle.try_state::<WorkspaceService>() else { return };
+                    let details = runtime.recovery_details(&service);
+                    if details.is_empty() { return; }
+                    let choice = rfd::MessageDialog::new()
+                        .set_title("Session recovery")
+                        .set_description(format!("{}\n\nReverie retries automatically. Keep the original session files in place.", details.join("\n\n")))
+                        .set_buttons(rfd::MessageButtons::OkCancelCustom("Retry now".into(), "Close".into()))
+                        .show();
+                    if matches!(choice, rfd::MessageDialogResult::Custom(ref label) if label == "Retry now")
+                    {
+                        runtime.retry_recovery(&handle);
+                    }
+                });
+            }
             "owner.quit" => crate::lifecycle::request_quit(handle),
             "owner.update" => {
                 let app = handle.clone();

@@ -8,6 +8,19 @@ The macOS desktop runs one private host per live terminal. Network clients never
 
 Today the local implementation uses private files and OS locks. The installation identity, SQLite run intents and event cursors below describe the target for cross-device operations.
 
+## Recovery in the desktop build
+
+[Discovery](../../../apps/desktop/src-tauri/src/terminal/host/discovery.rs) reads canonical terminal UUIDs in the private host directory. A directory read failure still stops startup. A single unreadable JSON record preserves its terminal ID while healthy hosts continue through recovery.
+
+New hosts save a private `.launch` copy of the run identity, including the scoped connection secret and child birth evidence, after publishing the child PID and before releasing the launch gate. If JSON decoding fails, recovery can authenticate the original host or verify its group using the copy. The copy never supplies an exit outcome. A missing primary file, a redirected primary path or conflicting ownership evidence requires repair. Restore the matching private record in place. Never publish these files or remove a lock to bypass recovery.
+
+- A known session mapping from the update journal or a missing record's launch copy protects the corresponding row. An unidentified legacy run protects every session present at startup. Fresh sessions can still launch unless a quit is pending.
+- The tray's reconnecting item shows each pending terminal ID, its session name when available and the current recovery step. **Retry now** wakes the audit and disconnected link monitors. It cannot create a replacement process.
+- Quit retains its stop marker until every run resolves. A live update checks the host identity and child PID of every link. Recovery never recreates a missing lock as evidence that an owner exited.
+- [Hook ingress](../../../apps/desktop/src-tauri/src/terminal/ingress/hooks.rs) retries queued lifecycle messages after an upstream rejection or transport failure even when the CLI goes quiet. It pauses retries while detached. A permission request keeps its original deadline across replay. Losing an acknowledgement can still cause duplicate lifecycle events, and host death loses the in-memory queue.
+
+The focused tests cover corruption beside a healthy record, an invalid link, conflicting identities, missing locks, ID reuse and a rejected hook followed by a quiet CLI. The [process test](../../../apps/desktop/src-tauri/tests/session_host.rs) reconnects to a real host and verifies input and shutdown.
+
 ## Why an independent process
 
 [TerminalSessionRuntime](../../../apps/desktop/src-tauri/src/terminal/runtime.rs) now supervises links. The [host server](../../../apps/desktop/src-tauri/src/terminal/host/server.rs) owns the worker that drains a PTY into Ghostty. A surviving CLI alone cannot restore the grid. The desktop keeps launch decisions, workspace writes and activity interpretation.

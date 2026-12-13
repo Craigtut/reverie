@@ -5,15 +5,17 @@ mod launch;
 mod protocol;
 #[cfg(unix)]
 pub(crate) use launch::{GATE_ARG, exec_after_release};
+mod discovery;
 mod registry;
 mod server;
 
 use super::engine::{EngineConfig, EngineEvent};
 use super::ingress::{Registration, Targets};
 use anyhow::{Context, Result, bail, ensure};
+pub use discovery::{discover, inventory, read_record};
 pub(crate) use protocol::VERSION;
 use protocol::{Bind, Hello, receive, send};
-pub use registry::{Run, Ticket, inventory};
+pub use registry::{Run, Ticket};
 use reverie_core::local_ipc::LocalStream;
 pub use server::run;
 use std::fs::{self, File};
@@ -41,7 +43,7 @@ impl Owner {
         fs::create_dir_all(data)?;
         let root = data.join("session-hosts");
         registry::private_dir(&root)?;
-        let file = crate::session_files::lock_file(&root.join("owner.lock"))?;
+        let file = crate::session_files::lock_file(&root.join("owner.lock"), true)?;
         // A Tauri relaunch spawns the new process just before the old one
         // exits. Give it a moment to release ownership.
         let deadline = Instant::now() + Duration::from_millis(750);
@@ -103,7 +105,7 @@ impl Connection {
             socket_id: Uuid::new_v4(),
         };
         ensure!(
-            !ticket.record(root).exists(),
+            !ticket.record(root).try_exists()? && !ticket.launch_record(root).try_exists()?,
             "terminal identity already reserved"
         );
         let mut command = Command::new(std::env::current_exe()?);
@@ -147,7 +149,14 @@ impl Connection {
         ensure!(
             hello.version == VERSION
                 && hello.run.terminal_id == ticket.run.terminal_id
-                && hello.run.session_id == ticket.run.session_id,
+                && hello.run.session_id == ticket.run.session_id
+                && hello.run.started_ms == ticket.run.started_ms
+                && ticket.run.pid.is_none_or(|pid| Some(pid) == hello.run.pid)
+                && ticket
+                    .run
+                    .child_started
+                    .as_ref()
+                    .is_none_or(|birth| Some(birth) == hello.run.child_started.as_ref()),
             "incompatible session host"
         );
         Ok(Self {
@@ -168,7 +177,10 @@ impl Connection {
             &Bind::Start(Box::new(config), registration, targets),
         )?;
         match protocol::read_event(&mut self.stream)? {
-            EngineEvent::Started { pid } => self.hello.run.pid = pid,
+            EngineEvent::Started { pid } => {
+                self.hello.run.pid = pid;
+                self.ticket.run.pid = pid;
+            }
             EngineEvent::Failed(message) => bail!("{message}"),
             _ => bail!("session host did not confirm startup"),
         }

@@ -22,6 +22,7 @@ pub(crate) struct WorkspaceStartup {
     pub service: WorkspaceService,
     tickets: Vec<Ticket>,
     missing: ExpectedRuns,
+    conflicts: ExpectedRuns,
 }
 
 fn check_database(data: &Path, has_hosts: bool) -> Result<()> {
@@ -59,23 +60,40 @@ impl WorkspaceStartup {
         let Some(owner) = Owner::open(&data)? else {
             return Ok(None);
         };
-        let tickets = host::inventory(&owner.root)?;
-        check_database(&data, !tickets.is_empty())?;
+        let found = host::discover(&owner.root)?;
+        let mut tickets = found.tickets;
+        check_database(&data, !tickets.is_empty() || !found.damaged.is_empty())?;
         orphans::check_legacy_owner(app)?;
         let repository = Arc::new(SqliteWorkspaceRepository::open(data.join(DATABASE))?);
         let service = WorkspaceService::new(repository.clone());
         #[cfg(target_os = "macos")]
         let service =
             service.with_bookmark_provider(Arc::new(crate::bookmark::MacBookmarkProvider));
+        let mut expected = crate::updates::expected_runs(&owner.root)?;
+        for (id, session) in found.damaged {
+            expected.entry(id).or_insert(session);
+        }
+        // Never bind or stop a host that disagrees with the update journal.
+        // Preserve all potentially affected rows if the identities conflict.
+        let mut conflicts = ExpectedRuns::new();
+        tickets.retain(|ticket| {
+            let matches = expected
+                .get(&ticket.run.terminal_id)
+                .copied()
+                .flatten()
+                .is_none_or(|session| Some(session) == ticket.run.session_id);
+            if !matches {
+                conflicts.insert(ticket.run.terminal_id, ticket.run.session_id);
+            }
+            matches
+        });
         let RecoveryPlan {
             mut protected,
             missing,
-        } = RecoveryPlan::prepare(
-            tickets.iter().map(|t| &t.run),
-            crate::updates::expected_runs(&owner.root)?,
-        )?;
+        } = RecoveryPlan::prepare(tickets.iter().map(|t| &t.run), expected)?;
         // An old journal supplies no session mapping. Preserve potentially
         // live rows until we can identify the missing terminal.
+        protected.extend(conflicts.values().flatten().copied());
         if missing.values().any(Option::is_none) {
             protected.extend(service.snapshot()?.sessions.iter().map(|s| s.id));
         }
@@ -90,12 +108,13 @@ impl WorkspaceStartup {
             service,
             tickets,
             missing,
+            conflicts,
         }))
     }
 
     pub fn recover(self, app: &AppHandle) -> Result<()> {
         let runtime = app.state::<TerminalSessionRuntime>();
-        runtime.recover(app, self.tickets, self.missing)?;
+        runtime.recover(app, self.tickets, self.missing, self.conflicts)?;
         crate::updates::reconcile_install(app);
         let marker = app.path().app_data_dir()?.join(OPENED);
         let version = app.package_info().version.to_string();

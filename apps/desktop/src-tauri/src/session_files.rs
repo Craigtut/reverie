@@ -28,13 +28,17 @@ pub fn read(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-pub fn lock_file(path: &Path) -> io::Result<File> {
-    options()
-        .create(true)
+pub fn lock_file(path: &Path, create: bool) -> io::Result<File> {
+    let file = options()
+        .create(create)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(path)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("invalid lock file"));
+    }
+    Ok(file)
 }
 
 pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {

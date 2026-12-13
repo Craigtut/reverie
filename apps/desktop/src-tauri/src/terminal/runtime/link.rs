@@ -20,6 +20,7 @@ use crate::terminal::{
 type Sink = Channel<InvokeResponseBody>;
 
 pub(super) struct Link {
+    pub(super) ticket: Option<host::Ticket>,
     stream: Mutex<LocalStream>,
     pub(super) view: Mutex<super::remote::View>,
     next: AtomicU64,
@@ -29,15 +30,15 @@ pub(super) struct Link {
 impl Link {
     pub fn new(connection: &host::Connection, sink: Option<Sink>) -> Result<Self> {
         let run = &connection.hello.run;
-        Ok(Self::from_stream(
-            connection.stream.try_clone()?,
-            sink,
-            (run.cols, run.rows),
-        ))
+        let mut link =
+            Self::from_stream(connection.stream.try_clone()?, sink, (run.cols, run.rows));
+        link.ticket = Some(connection.ticket.clone());
+        Ok(link)
     }
 
     pub(super) fn from_stream(stream: LocalStream, sink: Option<Sink>, grid: (u16, u16)) -> Self {
         Self {
+            ticket: None,
             stream: Mutex::new(stream),
             view: Mutex::new(super::remote::View::new(sink, grid)),
             next: AtomicU64::new(1),

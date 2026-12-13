@@ -201,3 +201,35 @@ fn one_helper_connection_survives_a_desktop_socket_change() {
     attach_bridge(&host, dir.path().join("second"), &session);
     assert!(call(&mut helper, &list(4)).is_ok());
 }
+
+#[test]
+fn quiet_host_retries_a_rejected_lifecycle_event_without_a_new_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = HostIngress::bind(dir.path()).unwrap();
+    let id = Uuid::new_v4();
+    let _runtime = attach_hooks(&host, id);
+    host.detach();
+    assert!(post(host.endpoints().hook_port, "test", "SessionStart").contains(" 204 "));
+    let upstream = Server::http("127.0.0.1:0").unwrap();
+    let registration = host.routes.lock().unwrap().registration.clone();
+    host.attach(
+        registration,
+        Targets {
+            hook_port: Some(upstream.server_addr().to_ip().unwrap().port()),
+            ..Default::default()
+        },
+    );
+    for status in [503, 204] {
+        let mut request = upstream.recv_timeout(WAIT).unwrap().unwrap();
+        let mut body = String::new();
+        request.as_reader().read_to_string(&mut body).unwrap();
+        assert!(body.contains("SessionStart"));
+        request.respond(tiny_http::Response::empty(status)).unwrap();
+    }
+    assert!(
+        upstream
+            .recv_timeout(Duration::from_millis(1250))
+            .unwrap()
+            .is_none()
+    );
+}

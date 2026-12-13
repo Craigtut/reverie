@@ -1616,6 +1616,9 @@ pub(crate) fn install_launch(
     let owner = app.state::<Owner>();
     let service = app.state::<WorkspaceService>();
     let runtime = app.state::<TerminalSessionRuntime>();
+    runtime
+        .require_unused(terminal_id)
+        .map_err(|e| e.to_string())?;
     let mut host = Connection::prepare(
         &owner.root,
         Run {

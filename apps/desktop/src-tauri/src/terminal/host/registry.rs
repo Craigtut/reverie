@@ -35,16 +35,46 @@ impl Ticket {
     pub fn record(&self, root: &Path) -> PathBuf {
         root.join(format!("{}.json", self.run.terminal_id))
     }
+    pub fn same_owner(&self, other: &Self) -> bool {
+        self.run.terminal_id == other.run.terminal_id
+            && self.run.session_id == other.run.session_id
+            && self.run.started_ms == other.run.started_ms
+            && self.secret == other.secret
+            && self.gated == other.gated
+            && self.host_pid == other.host_pid
+            && self.socket_id == other.socket_id
+    }
+    pub fn launch_record(&self, root: &Path) -> PathBuf {
+        self.record(root).with_extension("launch")
+    }
+    pub fn persist_launch(&self, root: &Path) -> Result<()> {
+        self.persist(root)?;
+        // Keep the exact leader identity separately. An interrupted write
+        // here must still prevent the gated command from running.
+        Ok(crate::session_files::replace(
+            &self.launch_record(root),
+            &serde_json::to_vec(self)?,
+        )?)
+    }
     pub fn lock(&self, root: &Path) -> Result<File> {
+        self.take_lock(root, true)
+    }
+
+    // Never create a replacement inode as proof that the host released its lock.
+    pub fn check_lock(&self, root: &Path) -> Result<File> {
+        self.take_lock(root, false)
+    }
+
+    fn take_lock(&self, root: &Path, create: bool) -> Result<File> {
         let key = self.run.session_id.unwrap_or(self.run.terminal_id);
-        let file = crate::session_files::lock_file(&root.join(format!("{key}.lock")))?;
+        let file = crate::session_files::lock_file(&root.join(format!("{key}.lock")), create)?;
         file.try_lock()
             .context("session is still owned by another host")?;
         Ok(file)
     }
     /// A dead leader does not prove that its descendants have exited.
     pub fn settled(&self, root: &Path) -> bool {
-        if self.run.exit.is_none() && self.lock(root).is_err() {
+        if self.run.exit.is_none() && self.check_lock(root).is_err() {
             return false;
         }
         #[cfg(windows)]
@@ -66,7 +96,9 @@ impl Ticket {
         let (Some(pid), Some(birth)) = (self.run.pid, &self.run.child_started) else {
             return;
         };
-        let Ok(_free) = self.lock(root) else { return };
+        let Ok(_free) = self.check_lock(root) else {
+            return;
+        };
         if self.gated && group_identity(pid).as_ref() == Some(birth) {
             // SAFETY: group_identity verifies the user, start time and group leader.
             // No fallback to a bare PID if this group has already exited.
@@ -111,25 +143,6 @@ pub(super) fn check_private_dir(path: &Path) -> Result<()> {
         "unsafe session directory"
     );
     Ok(())
-}
-
-pub fn inventory(root: &Path) -> Result<Vec<Ticket>> {
-    private_dir(root)?;
-    let mut tickets = Vec::new();
-    for entry in fs::read_dir(root)? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.extension().is_none_or(|s| s != "json") {
-            continue;
-        }
-        ensure!(entry.file_type()?.is_file(), "invalid host record");
-        let ticket: Ticket = serde_json::from_reader(crate::session_files::read(&path)?)
-            .context("cannot read session ownership record")?;
-        ensure!(ticket.record(root) == path, "invalid host record identity");
-        tickets.push(ticket);
-    }
-    tickets.sort_by_key(|ticket| ticket.run.started_ms);
-    Ok(tickets)
 }
 
 #[cfg(unix)]
