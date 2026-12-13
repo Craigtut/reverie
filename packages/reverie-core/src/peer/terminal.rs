@@ -2,7 +2,7 @@
 //! bounded batch, consumes it, then requests the next one. No input replay
 //! queue survives a transport failure.
 use super::*;
-use reverie_peer::{Run, terminal::*};
+use reverie_peer::{Deadline, Run, terminal::*};
 use std::{collections::VecDeque, sync::mpsc};
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -34,7 +34,7 @@ impl TerminalResponse {
 
 struct Ticket {
     request: TerminalRequest,
-    added: Instant,
+    expires: Deadline,
     reply: mpsc::Sender<ResultBytes>,
 }
 #[derive(Default)]
@@ -61,7 +61,7 @@ impl Network {
         let (reply, rx) = mpsc::channel();
         peer.terminals.pending.push_back(Ticket {
             request,
-            added: Instant::now(),
+            expires: Deadline::after(Duration::from_secs(3)),
             reply,
         });
         Ok(TerminalResponse(rx))
@@ -74,7 +74,7 @@ impl Queue {
     }
     pub fn next(&mut self) -> Option<TerminalRequest> {
         while let Some(ticket) = self.pending.pop_front() {
-            if ticket.added.elapsed() > Duration::from_secs(3) {
+            if ticket.expires.expired() {
                 let _ = ticket.reply.send(Err(TerminalError::Interrupted));
                 continue;
             }
@@ -106,7 +106,7 @@ struct Lease {
     attachment: Uuid,
     run: Run,
     next: u64,
-    last: Instant,
+    expires: Deadline,
     terminal: Box<dyn Terminal>,
 }
 
@@ -114,11 +114,7 @@ struct Lease {
 pub(super) struct Server(Option<Lease>);
 impl Server {
     pub fn active(&mut self) -> bool {
-        if self
-            .0
-            .as_ref()
-            .is_some_and(|lease| lease.last.elapsed() >= IDLE)
-        {
+        if self.0.as_ref().is_some_and(|lease| lease.expires.expired()) {
             self.0 = None;
         }
         self.0.is_some()
@@ -171,7 +167,7 @@ impl Server {
                 attachment: req.attachment,
                 run: req.run,
                 next: 0,
-                last: Instant::now(),
+                expires: Deadline::after(IDLE),
                 terminal,
             });
         }
@@ -183,7 +179,7 @@ impl Server {
             })
             .ok_or(Interrupted)?;
         lease.next += 1;
-        lease.last = Instant::now();
+        lease.expires = Deadline::after(IDLE);
         let mut bytes = Vec::new();
         let mut append = |data: Vec<u8>| {
             if data.is_empty() || data.len() + 4 + bytes.len() > MAX_BINARY {

@@ -8,7 +8,30 @@ mod viewer;
 pub mod wire;
 pub use control::*;
 use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant, SystemTime};
 use uuid::Uuid;
+
+/// Local deadline for short-lived user actions. A monotonic clock can pause
+/// during sleep. A wall clock change must never extend the authorization.
+pub struct Deadline {
+    monotonic: Instant,
+    wall: SystemTime,
+    limit: Duration,
+}
+impl Deadline {
+    pub fn after(limit: Duration) -> Self {
+        Self {
+            monotonic: Instant::now(),
+            wall: SystemTime::now(),
+            limit,
+        }
+    }
+
+    pub fn expired(&self) -> bool {
+        self.monotonic.elapsed() >= self.limit
+            || self.wall.elapsed().map_or(true, |age| age >= self.limit)
+    }
+}
 pub use viewer::{Outbox, Phase, Viewing};
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]

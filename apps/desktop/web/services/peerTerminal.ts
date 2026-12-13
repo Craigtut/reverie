@@ -66,6 +66,11 @@ export function openPeerTerminal(
   let busy = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let queuedBytes = 0;
+  let lastExchange = Date.now();
+  const expired = () => {
+    const age = Date.now() - lastExchange;
+    return age < 0 || age >= 6000;
+  };
 
   function send(action: Action) {
     return invoke<ArrayBuffer>('peer_terminal', {
@@ -102,9 +107,11 @@ export function openPeerTerminal(
     const action: Action =
       item?.action ?? (sequence === 0 ? { kind: 'attach', cols, rows } : { kind: 'poll' });
     try {
-      if (item && performance.now() - item.added > 3000) throw new Error(interrupted);
+      if (expired() || (item && performance.now() - item.added > 3000))
+        throw new Error(interrupted);
       const bytes = await send(action);
-      if (closed) throw new Error(interrupted);
+      if (closed || expired()) throw new Error(interrupted);
+      lastExchange = Date.now();
       // A newer measurement may have arrived while this request was in
       // flight. Only its resize reply or a later poll can arm that grid.
       const superseded = pending.some(next => next.action.kind === 'resize');

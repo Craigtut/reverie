@@ -1,8 +1,9 @@
 //! One unsent request tied to the current connection. Once taken for
 //! transmission, only its receipt can be queried, even after an I/O error.
 use super::{Phase, Viewing};
+use crate::Deadline;
 use crate::{Action, Command, MAX_PROMPT_BYTES, Receipt, Status, Workspace, wire::Request};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use uuid::Uuid;
 
 const STALE: &str = "The remote selection changed. Check it and try again.";
@@ -11,7 +12,7 @@ const QUEUE_LIMIT: Duration = Duration::from_secs(3);
 #[derive(Default)]
 pub struct Outbox {
     pub view: Viewing,
-    queued: Option<(Instant, Command)>,
+    queued: Option<(Deadline, Command)>,
 }
 
 impl Outbox {
@@ -39,7 +40,7 @@ impl Outbox {
             terminal_id: None,
             message: None,
         });
-        self.queued = Some((Instant::now(), request));
+        self.queued = Some((Deadline::after(QUEUE_LIMIT), request));
         Ok(())
     }
 
@@ -120,7 +121,7 @@ impl Outbox {
         if self
             .queued
             .as_ref()
-            .is_some_and(|(at, request)| at.elapsed() > QUEUE_LIMIT || !self.offered(request))
+            .is_some_and(|(at, request)| at.expired() || !self.offered(request))
         {
             self.queued = None;
             self.reject_unsent();
@@ -156,7 +157,7 @@ impl Outbox {
 
     pub fn next(&mut self) -> Request {
         if let Some((at, request)) = self.queued.take() {
-            if at.elapsed() <= QUEUE_LIMIT && self.offered(&request) {
+            if !at.expired() && self.offered(&request) {
                 return Request::Command { request };
             }
             self.reject_unsent();
@@ -284,7 +285,7 @@ mod tests {
         state.connected(workspace.clone());
         assert!(matches!(state.next(), Request::Observe {}));
         state.enqueue(command.clone()).unwrap();
-        state.queued.as_mut().unwrap().0 -= QUEUE_LIMIT;
+        state.queued.as_mut().unwrap().0 = Deadline::after(Duration::ZERO);
         assert!(matches!(state.next(), Request::Observe {}));
         assert!(state.view.operation.as_ref().unwrap().status == Status::Rejected);
         state.enqueue(command.clone()).unwrap();

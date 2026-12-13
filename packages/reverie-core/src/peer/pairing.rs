@@ -24,7 +24,7 @@ pub(super) struct Pending {
     pub token: Uuid,
     pub setup: Setup,
     pub route: Option<Route>,
-    deadline: Instant,
+    deadline: reverie_peer::Deadline,
     claimed: bool,
 }
 impl Pending {
@@ -38,12 +38,12 @@ impl Pending {
             token: Uuid::new_v4(),
             route,
             setup,
-            deadline: Instant::now() + Duration::from_secs(300),
+            deadline: reverie_peer::Deadline::after(Duration::from_secs(300)),
             claimed: false,
         }
     }
     pub fn expired(&self) -> bool {
-        Instant::now() >= self.deadline
+        self.deadline.expired()
     }
     pub fn dial(&mut self) -> Option<(Uuid, Route)> {
         let route = self.route.clone()?;

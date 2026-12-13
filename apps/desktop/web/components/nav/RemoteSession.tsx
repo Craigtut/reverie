@@ -57,8 +57,16 @@ export function RemoteDialog({
   useLayoutEffect(() => {
     // Closing to the tray leaves this WebView mounted. Release control of
     // the remote terminal, including any intent to reattach after a drop.
-    const unlisten = listen('main_window_hidden', () => setIntent(null));
+    const release = () => setIntent(null);
+    const visibility = () => {
+      if (document.hidden) release();
+    };
+    const unlisten = listen('main_window_hidden', release);
+    document.addEventListener('visibilitychange', visibility);
+    window.addEventListener('pagehide', release);
     return () => {
+      document.removeEventListener('visibilitychange', visibility);
+      window.removeEventListener('pagehide', release);
       void unlisten.then(stop => stop());
     };
   }, []);

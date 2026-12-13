@@ -89,6 +89,7 @@ impl Hub {
         let mut projected = None;
         let mut force = true;
         loop {
+            let turn = reverie_peer::Deadline::after(Duration::from_secs(15));
             if !first || dialer {
                 let mut workspace = None;
                 if force
@@ -135,6 +136,11 @@ impl Hub {
             } else {
                 Vec::new()
             };
+            // A suspended owner can wake with an old approval or input already
+            // in the pipe. Reconnect and reconcile receipts before executing more.
+            if turn.expired() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
             if first && update.workspace.is_none() {
                 return Err(io::ErrorKind::InvalidData.into());
             }

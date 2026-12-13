@@ -38,3 +38,39 @@ it('delivers binary frames in order and abandons queued keystrokes on transport 
     { sequence: 2, action: { kind: 'release' } },
   ]);
 });
+
+it('drops input waiting behind a poll when the computer wakes after the lease expired', async () => {
+  const calls = vi.mocked(invoke);
+  calls.mockReset();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+  try {
+    let wake = () => {};
+    calls
+      .mockImplementationOnce(
+        () =>
+          new Promise<ArrayBuffer>(resolve => {
+            wake = () => resolve(new ArrayBuffer(0));
+          }),
+      )
+      .mockResolvedValue(new ArrayBuffer(0));
+    const failed = vi.fn();
+    const viewer = openPeerTerminal(
+      { owner: 'owner', connection: 'link', sessionId: 'session', terminalId: 'terminal' },
+      80,
+      24,
+      vi.fn(),
+      failed,
+    );
+    const queued = viewer.input('before sleep');
+    clock.mockReturnValue(31000);
+    wake();
+    await expect(queued).rejects.toThrow();
+    expect(failed).toHaveBeenCalledWith(expect.any(String), 'stopped');
+    expect(calls.mock.calls.map(([, args]) => args?.request)).toMatchObject([
+      { action: { kind: 'attach' } },
+      { action: { kind: 'release' } },
+    ]);
+  } finally {
+    clock.mockRestore();
+  }
+});
