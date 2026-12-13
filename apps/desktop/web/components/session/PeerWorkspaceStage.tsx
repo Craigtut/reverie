@@ -15,13 +15,17 @@ import {
   peerAgentKind,
   remoteCell,
   remoteTerminalTarget,
+  type RemoteRoute,
   type RemoteSelection,
   type RemoteSession,
   type DeviceTree,
 } from '../../store/peerNavigation';
-import { archiveRemote } from '../../store/peerSessionEdits';
+import { peerDevices } from '../../store/peerDevices';
+import { archiveRemote, changeRemote } from '../../store/peerSessionEdits';
 import { Typography } from '../primitives/Typography';
+import { PeerTopicComposer } from '../creation/PeerTopicComposer';
 import { PeerSessionComposer } from '../creation/PeerSessionComposer';
+import { SessionLaunchPolicy } from './SessionLaunchPolicy';
 import { SessionTabStrip } from './SessionTabsBar';
 import { SessionLaunchCard } from './SessionLaunchOverlay';
 import { ApprovalButtons } from './ApprovalActions';
@@ -33,7 +37,40 @@ type Commands = {
   send: (action: PeerAction) => Promise<boolean>;
 };
 
-export function PeerWorkspaceStage({ selection }: { selection: RemoteSelection }) {
+function resumeAction({ sessionId, revision }: NonNullable<RemoteSession['resume']>): PeerAction {
+  return { kind: 'resume', sessionId, revision };
+}
+
+function autoResumeOffer(selection: RemoteSelection, session?: RemoteSession) {
+  if (
+    selection.autoStart === false ||
+    selection.terminalId ||
+    !session?.resume ||
+    selection.sessionId !== session.resume.sessionId ||
+    session.status === 'Running' ||
+    session.status === 'Restore failed'
+  )
+    return;
+  return session.resume;
+}
+
+// Opening the composer and cancelling returns the same selection. Consume its
+// launch intent even for a live or unavailable session, so a later exit,
+// reconnect or StrictMode remount can never turn it into another launch.
+const opened = new WeakSet<RemoteSelection>();
+
+export function takePeerResume(
+  selection: RemoteSelection,
+  session: RemoteSession | undefined,
+  ready: boolean,
+): PeerAction | undefined {
+  if (opened.has(selection)) return;
+  opened.add(selection);
+  const offer = ready && autoResumeOffer(selection, session);
+  if (offer) return resumeAction(offer);
+}
+
+export function PeerWorkspaceStage({ selection }: { selection: RemoteRoute }) {
   const peers = usePeerState();
   const tree = useDeviceTrees().find(t => t.device.id === selection.deviceId);
   // Offline peers stay in the roster. Only a successful read that no longer
@@ -44,6 +81,16 @@ export function PeerWorkspaceStage({ selection }: { selection: RemoteSelection }
     if (removed && navigation.remoteSelection === selection) navigation.setSurfaceMode('dashboard');
   }, [removed, selection]);
   if (removed) return null;
+  if (selection.newTopicProjectId != null) {
+    return (
+      <PeerTopicComposer
+        key={selection.newTopicProjectId}
+        projectId={selection.newTopicProjectId}
+        tree={tree}
+        peers={peers}
+      />
+    );
+  }
   return <PeerStage selection={selection} peers={peers} tree={tree} />;
 }
 
@@ -66,15 +113,20 @@ export function PeerStage({
   const session = topic?.sessions.find(s => s.id === selection.sessionId);
   const terminal = remoteTerminalTarget(tree, session);
   const viewerEpoch = peers.state?.viewerEpoch;
-  const [intent, setIntent] = useState<string | null>(() =>
-    typeof document !== 'undefined' && document.hidden
-      ? null
-      : (selection.terminalId ?? terminal?.run.terminalId ?? null),
-  );
+  const [intent, setIntent] = useState<string | { connection: string } | null>(() => {
+    if (typeof document !== 'undefined' && document.hidden) return null;
+    const id = selection.terminalId ?? terminal?.run.terminalId;
+    if (id) return id;
+    // A Running row can arrive one snapshot ahead of its terminal offer.
+    return control && session?.status === 'Running' && !session.unavailableReason
+      ? { connection: control.connection }
+      : null;
+  });
   const [failure, setFailure] = useState<{ message: string; connection?: string }>();
   const [sent, setSent] = useState<{
     id: string;
     epoch: number;
+    resuming: boolean;
     decision?: { requestId: string; allow: boolean; updatedAt?: string | null };
   }>();
   const operation = device?.operation;
@@ -83,6 +135,22 @@ export function PeerStage({
       ? operation
       : undefined;
   const pending = peers.busy || operation?.status === 'pending';
+  const resume = session?.resume;
+  const [visited, setVisited] = useState<RemoteSelection>();
+  const canOpen = !pending && !(typeof document !== 'undefined' && document.hidden);
+  useEffect(() => {
+    if (visited === selection || !selection.sessionId) return;
+    setVisited(selection);
+    const action = takePeerResume(
+      selection,
+      session,
+      canOpen &&
+        !document.hidden &&
+        useNavigationStore.getState().remoteSelection === selection &&
+        peerDevices.getState().state === peers.state,
+    );
+    if (action) void send(action);
+  });
   const select = (s: RemoteSession) =>
     open({ deviceId: selection.deviceId, topicId: s.topicId, sessionId: s.id });
   const cancel = () => (selection.backTo ? open(selection.backTo) : home('dashboard'));
@@ -95,6 +163,17 @@ export function PeerStage({
   // A native suspension also changes the snapshot. This covers missed
   // events and late launch receipts when the WebView itself was paused.
   const [activeEpoch, setActiveEpoch] = useState(viewerEpoch);
+  useLayoutEffect(() => {
+    if (!intent || typeof intent === 'string') return;
+    if (
+      control?.connection !== intent.connection ||
+      activeEpoch !== viewerEpoch ||
+      session?.status !== 'Running' ||
+      session.unavailableReason
+    )
+      setIntent(null);
+    else if (terminal) setIntent(terminal.run.terminalId);
+  }, [intent, control, activeEpoch, viewerEpoch, session, terminal]);
   useLayoutEffect(() => {
     const release = () => {
       // Unmount the canvas and close the input queue before a pending poll
@@ -150,6 +229,7 @@ export function PeerStage({
     setSent({
       id,
       epoch: viewerEpoch,
+      resuming: action.kind === 'resume',
       decision:
         action.kind === 'decide'
           ? { requestId: action.requestId, allow: action.allow, updatedAt: session?.updatedAt }
@@ -224,8 +304,11 @@ export function PeerStage({
     failure && (!failure.connection || failure.connection === control.connection)
       ? failure.message
       : null;
-  const resume = session?.resume;
-  const released = activeEpoch !== viewerEpoch || !intent;
+  const opening =
+    (visited !== selection && canOpen && autoResumeOffer(selection, session)) ||
+    (sent?.resuming &&
+      (own?.status === 'pending' || own?.status === 'started' || (!own && peers.busy)));
+  const released = activeEpoch !== viewerEpoch || typeof intent !== 'string';
   const approval = released ? undefined : session?.approval;
   // The decision receipt can arrive one snapshot before the activity change.
   const answered =
@@ -255,7 +338,7 @@ export function PeerStage({
           event.stopPropagation();
           archiveRemote(device.id, tab);
         }}
-        canCreate={topic.canCreate && !pending}
+        canCreate={!pending}
         onCreateSession={() => open({ deviceId: device.id, topicId: topic.id, backTo: selection })}
       >
         <Typography
@@ -267,6 +350,18 @@ export function PeerStage({
           <Desktop size={14} />
           <bdi>{device.name}</bdi>
         </Typography>
+        {session && (
+          <SessionLaunchPolicy
+            key={session.id}
+            value={session.launchPolicyOverride ?? {}}
+            inherited={topic.launchPolicy ?? {}}
+            live={!!terminal}
+            locked={pending || !!opening || session.status === 'Running'}
+            onApply={policy =>
+              changeRemote(device.id, session, { kind: 'setLaunchPolicy', policy })
+            }
+          />
+        )}
         {terminal && (
           <StopRun
             key={JSON.stringify([viewerEpoch, terminal.runKey])}
@@ -287,7 +382,13 @@ export function PeerStage({
           send={send}
         />
       )}
-      {session && terminal ? (
+      {session && opening ? (
+        <div className={center} role="status">
+          <Typography variant="smallBody">
+            {session.status === 'Not started' ? 'Starting' : 'Resuming'} {session.title}…
+          </Typography>
+        </div>
+      ) : session && terminal ? (
         !released && intent === terminal.run.terminalId && !failed ? (
           <RemoteTerminal
             key={JSON.stringify([terminal.runKey, control.connection])}
@@ -317,13 +418,16 @@ export function PeerStage({
         <SessionLaunchCard
           title={session.title}
           detail={`${session.agent} · ${topic.label}`}
-          label="Resume session"
+          label={session.status === 'Not started' ? 'Start session' : 'Resume session'}
           disabled={pending}
-          onLaunch={() => void send({ kind: 'resume', ...resume })}
+          onLaunch={() => void send(resumeAction(resume))}
         />
       ) : (
         <Typography role="status" variant="smallBody" tone="muted" className={center}>
-          {session ? 'This session has no available terminal.' : 'Session unavailable.'}
+          {session?.unavailableReason ??
+            (session?.status === 'Running'
+              ? `Waiting for the terminal on ${device.name}…`
+              : `Open this session on ${device.name} to check its status.`)}
         </Typography>
       )}
       {notice ||
@@ -412,6 +516,7 @@ const outcomes = {
   started: 'Remote session started.',
   answered: 'Permission decision sent.',
   edited: 'Session updated.',
+  topicCreated: 'Topic created.',
   startFailed: 'The remote session failed to start.',
   stopped: 'Remote run stopped.',
   stopFailed: 'Could not stop the remote run.',

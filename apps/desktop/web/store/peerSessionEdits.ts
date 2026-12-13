@@ -120,7 +120,13 @@ async function editSession(
       candidate =>
         candidate && remaining.some(s => s.id === candidate.id && s.topicId === session.topicId),
     );
-    if (next) nav.openRemote({ deviceId: device.id, topicId: next.topicId, sessionId: next.id });
+    if (next)
+      nav.openRemote({
+        deviceId: device.id,
+        topicId: next.topicId,
+        sessionId: next.id,
+        autoStart: false,
+      });
     else nav.setSurfaceMode('dashboard');
   }
 }

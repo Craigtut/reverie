@@ -16,7 +16,7 @@ export function deviceEntries(local: PaletteEntry[], name: string, trees: Device
       };
       const online = device.phase === 'online';
       // Topic routes without a session open the composer. Jump to existing
-      // work when possible, and offer empty topics only if they can launch.
+      // work when possible. Empty online topics also explain blocked launches.
       const latest = topic.sessions
         .slice()
         .sort(
@@ -24,7 +24,7 @@ export function deviceEntries(local: PaletteEntry[], name: string, trees: Device
             Number(b.status === 'Running') - Number(a.status === 'Running') ||
             (Date.parse(b.updatedAt ?? '') || 0) - (Date.parse(a.updatedAt ?? '') || 0),
         )[0];
-      if (latest || topic.canCreate)
+      if (latest || (online && device.workspace?.control))
         entries.push({
           ...base,
           title: topic.title,

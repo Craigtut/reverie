@@ -1,5 +1,7 @@
 import { useState } from 'react';
 
+import type { LaunchPolicy } from '../../domain';
+import { LaunchPolicyFields } from '../primitives/LaunchPolicyFields';
 import type { PeerAction, PeerTarget } from '../../store/peerDevices';
 import { peerAgentKind, type RemoteTopic } from '../../store/peerNavigation';
 import { css } from '../../styled-system/css';
@@ -30,6 +32,7 @@ export function PeerSessionComposer({
   onCancel: () => void;
   send: (action: PeerAction) => Promise<boolean>;
 }) {
+  const [policy, setPolicy] = useState<LaunchPolicy>({});
   const [prompt, setPrompt] = useState('');
   const tooLong = new TextEncoder().encode(prompt).length > 8192;
   const hasPromptField = targets.some(target => target.supportsInitialPrompt) || prompt.length > 0;
@@ -45,6 +48,7 @@ export function PeerSessionComposer({
       topicId: topic.id,
       agent: target.agent,
       policyRevision: target.policyRevision,
+      ...(policy.permission || policy.sandbox ? { launchPolicyOverride: policy } : {}),
       prompt,
     });
   }
@@ -71,7 +75,9 @@ export function PeerSessionComposer({
           Start a session
         </Typography>
         <Typography as="p" variant="smallBody" tone="faint" className={leadClass}>
-          Pick an agent. It opens in {topic.title} on {deviceName}.
+          {targets.length
+            ? `Pick an agent. It opens in ${topic.title} on ${deviceName}.`
+            : `No agents are available for this topic on ${deviceName}.`}
         </Typography>
         {targets.length ? (
           <AgentTiles
@@ -89,9 +95,20 @@ export function PeerSessionComposer({
             busy={pending}
           />
         ) : (
-          <Typography role="status" variant="caption" tone="faint">
-            No agents are available for this topic on {deviceName}.
+          <Typography role="status" variant="smallBody" tone="muted">
+            {topic.unavailableReason ??
+              (topic.projectId
+                ? 'Check that the project folder exists and an agent is enabled on that device.'
+                : 'Check that an agent is installed and enabled on that device.')}
           </Typography>
+        )}
+        {targets.length > 0 && (
+          <LaunchPolicyFields
+            value={policy}
+            inherited={topic.launchPolicy ?? {}}
+            onChange={setPolicy}
+            disabled={pending}
+          />
         )}
         <details className={detailsClass} hidden={!hasPromptField}>
           <summary>

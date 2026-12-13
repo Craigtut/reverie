@@ -640,7 +640,7 @@ export const heroFieldClass = css({
   _placeholder: { color: 'var(--text-4)' },
 });
 
-const heroInputClass = `${heroFieldClass} ${css({
+export const heroInputClass = `${heroFieldClass} ${css({
   height: '46px',
   padding: '0 14px',
   color: 'var(--text)',

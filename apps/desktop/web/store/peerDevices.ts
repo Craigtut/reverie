@@ -1,3 +1,4 @@
+import type { LaunchPolicy } from '../domain';
 import { createStore } from 'zustand/vanilla';
 import { appRuntimeMode, invoke } from '../services/runtime';
 
@@ -13,6 +14,7 @@ export interface PeerControl {
   targets: PeerTarget[];
   runs: { sessionId: string; terminalId: string }[];
   resumes: { sessionId: string; revision: string }[];
+  unavailable?: { topicId?: string; sessionId?: string; reason: string }[];
   approvals: {
     sessionId: string;
     terminalId: string;
@@ -26,15 +28,19 @@ export type SessionEdit =
   | { kind: 'rename'; title: string }
   | { kind: 'followUp'; marked: boolean }
   | { kind: 'setAside' }
+  | { kind: 'setLaunchPolicy'; policy: LaunchPolicy }
   | { kind: 'archive'; terminalId: string | null };
 
 export type PeerAction =
+  | { kind: 'createTopic'; projectId: string; title: string }
   | { kind: 'edit'; topicId: string; sessionId: string; change: SessionEdit }
-  | ({ kind: 'create'; projectId: string | null; prompt: string } & Omit<
-      PeerTarget,
-      'supportsInitialPrompt'
-    >)
-  | ({ kind: 'resume' } & PeerControl['resumes'][number])
+  | ({
+      kind: 'create';
+      projectId: string | null;
+      prompt: string;
+      launchPolicyOverride?: LaunchPolicy;
+    } & Omit<PeerTarget, 'supportsInitialPrompt'>)
+  | { kind: 'resume'; sessionId: string; revision: string }
   | ({
       kind: 'decide';
       requestId: string;
@@ -44,8 +50,10 @@ export type PeerAction =
 
 export interface PeerOperation {
   operationId: string;
+  topicId?: string | null;
   status:
     | 'pending'
+    | 'topicCreated'
     | 'started'
     | 'startFailed'
     | 'stopped'
@@ -63,7 +71,7 @@ export interface PeerWorkspace {
   control?: PeerControl | null;
   machineId: string;
   projects: { id: string; name: string }[];
-  topics: { id: string; projectId: string | null; title: string }[];
+  topics: { id: string; projectId: string | null; title: string; launchPolicy?: LaunchPolicy }[];
   sessions: {
     id: string;
     topicId: string;
@@ -72,6 +80,7 @@ export interface PeerWorkspace {
     status: string;
     activity?: string;
     updatedAt?: string | null;
+    launchPolicyOverride?: LaunchPolicy;
     customTitle?: boolean;
     workingSince?: string | null;
     restingSince?: string | null;

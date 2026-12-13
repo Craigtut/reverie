@@ -1,4 +1,4 @@
-import type { RemoteSelection } from './peerNavigation';
+import type { RemoteRoute } from './peerNavigation';
 import { create } from 'zustand';
 
 import type { CreationMode, ProjectFilter, SurfaceMode } from '../domain';
@@ -12,8 +12,8 @@ import { resolveSetStateAction, type SetStateAction } from './setter';
 // store directly in the component-breakout phase.
 
 interface NavigationState {
-  remoteSelection: RemoteSelection | null;
-  openRemote: (selection: RemoteSelection) => void;
+  remoteSelection: RemoteRoute | null;
+  openRemote: (selection: RemoteRoute) => void;
   selectedProjectId: ProjectFilter;
   selectedFocusId: string | null;
   selectedSessionId: string | null;

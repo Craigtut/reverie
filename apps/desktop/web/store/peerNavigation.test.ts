@@ -1,8 +1,8 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { PeerStage } from '../components/session/PeerWorkspaceStage';
-import { RemoteRow } from '../components/nav/DeviceProjects';
+import { PeerStage, takePeerResume } from '../components/session/PeerWorkspaceStage';
+import { RemoteProjects, RemoteRow } from '../components/nav/DeviceProjects';
 import { deviceEntries } from '../components/palette/deviceEntries';
 import { markPeerViewed, peerViews, retainPeerViews, visibleCompletion } from './peerViews';
 import { filterPalette, type NowRun, type ShellSession } from '../domain';
@@ -86,6 +86,23 @@ function device(id: string, phase: PeerDevice['phase'] = 'online'): PeerDevice {
 }
 
 describe('cross-device sidebar', () => {
+  it('keeps project and General creation visible even without eligible agents', () => {
+    const peer = device('Office');
+    if (!peer.workspace?.control) throw Error('Missing fixture');
+    peer.workspace.control.targets = [];
+    peer.workspace.sessions = [];
+    const renderTree = () =>
+      renderToStaticMarkup(
+        createElement(RemoteProjects, {
+          tree: deviceTree(peer),
+          open: vi.fn(),
+        }),
+      );
+    expect(renderTree()).toContain('New topic in Garden');
+    expect(renderTree()).toContain('New session in General');
+    peer.phase = 'offline';
+    expect(renderTree()).not.toMatch(/remote-add-(topic|session)/);
+  });
   it('interleaves live sessions by activity with independent keys for matching IDs', () => {
     const local: NowRun = {
       key: 'g',
@@ -288,11 +305,11 @@ describe('paired navigation', () => {
 });
 
 describe('remote session controls', () => {
-  function render(peer: PeerDevice, sessionId: string) {
+  function render(peer: PeerDevice, sessionId?: string, topicId = 't') {
     const run = vi.fn();
     const markup = renderToStaticMarkup(
       createElement(PeerStage, {
-        selection: { deviceId: peer.id, topicId: 't', sessionId },
+        selection: { deviceId: peer.id, topicId, sessionId },
         tree: deviceTree(peer),
         peers: {
           native: true,
@@ -307,6 +324,75 @@ describe('remote session controls', () => {
     expect(run).not.toHaveBeenCalled();
     return markup;
   }
+
+  it('keeps New session accessible when only other topics offer agents', () => {
+    const peer = device('Office');
+    const control = peer.workspace?.control;
+    if (!control) throw Error('Missing control fixture');
+    control.targets[0].topicId = 'g';
+    expect(render(peer, 's')).toMatch(/data-testid="create-session-button" title="New session"/);
+    const unavailable = render(peer);
+    expect(unavailable).toContain('Garden / Herbs');
+    expect(unavailable).toContain('project folder');
+    expect(unavailable).toContain('cancel-creation');
+    expect(unavailable).not.toMatch(/cli-choice|Pick an agent/);
+    const general = render(peer, undefined, 'g');
+    expect(general).toContain('Start Codex CLI on Office');
+    expect(general).not.toContain('project folder');
+  });
+
+  it('consumes a remote open once and never restarts a stopped or disconnected selection', () => {
+    const peer = device('Office');
+    const session = deviceTree(peer).projects[0].topics[0].sessions[1];
+    const selection = { deviceId: peer.id, topicId: 't', sessionId: session.id };
+    const action = { kind: 'resume', sessionId: session.id, revision: 'previous' };
+    expect(takePeerResume(selection, session, true)).toEqual(action);
+    expect(takePeerResume(selection, session, true)).toBeUndefined();
+    const disconnected = { ...selection };
+    expect(takePeerResume(disconnected, session, false)).toBeUndefined();
+    expect(takePeerResume(disconnected, session, true)).toBeUndefined();
+    const live = { ...selection };
+    expect(
+      takePeerResume(live, { ...session, status: 'Running', resume: undefined }, true),
+    ).toBeUndefined();
+    expect(takePeerResume(live, session, true)).toBeUndefined();
+    expect(takePeerResume({ ...selection, autoStart: false }, session, true)).toBeUndefined();
+    expect(takePeerResume({ ...selection, terminalId: 'stopped' }, session, true)).toBeUndefined();
+    expect(takePeerResume({ ...selection }, session, true)).toEqual(action);
+  });
+
+  it('shows inherited Bypass and session overrides while resuming by revision', () => {
+    const peer = device('Office');
+    const workspace = peer.workspace;
+    if (!workspace?.control) throw Error('Missing control fixture');
+    workspace.topics[0].launchPolicy = { permission: 'bypass' };
+    expect(render(peer)).toContain('Inherit (Bypass)');
+    expect(render(peer, 's')).toContain('Session launch settings (Bypass)');
+    expect(render(peer, 'finished')).toContain('Session launch settings (Bypass)');
+    workspace.sessions[0].launchPolicyOverride = { permission: 'ask' };
+    expect(render(peer, 's')).toContain('Session launch settings (Ask)');
+    const session = deviceTree(peer).projects[0].topics[0].sessions[1];
+    const selection = { deviceId: peer.id, topicId: 't', sessionId: session.id };
+    expect(takePeerResume(selection, session, true)).toEqual({
+      kind: 'resume',
+      sessionId: session.id,
+      revision: 'previous',
+    });
+    workspace.sessions[1].status = 'Not started';
+    expect(render(peer, 'finished')).toContain('Starting Previous');
+    workspace.sessions[1].status = 'Restore failed';
+    expect(render(peer, 'finished')).toContain('Resume session');
+    workspace.control.resumes = [];
+    workspace.control.unavailable = [
+      { sessionId: workspace.sessions[1].id, reason: 'Agent disabled.' },
+    ];
+    expect(render(peer, 'finished')).toContain('Agent disabled.');
+    workspace.control.targets = [];
+    workspace.control.unavailable = [
+      { topicId: workspace.topics[0].id, reason: 'Folder missing.' },
+    ];
+    expect(render(peer)).toContain('Folder missing.');
+  });
 
   it('requires a deliberate return when the remote session mounts after the page was hidden', () => {
     vi.stubGlobal('document', { hidden: true });
@@ -329,7 +415,8 @@ describe('remote session controls', () => {
     const live = render(peer, 's');
     expect(live).toMatch(/session-tabs.*Read.*notes.md.*Deny.*Approve.*live-terminal/);
     expect(live).not.toMatch(/<dialog|Open terminal|Detach|data-drop-zone/);
-    expect(render(peer, 'finished')).toContain('Resume session');
+    expect(render(peer, 'finished')).toContain('Resuming Previous');
+    expect(render(peer, 'finished')).not.toContain('Resume session');
     expect(render(peer, 'finished')).not.toMatch(/Approve|notes.md/);
     peer.operation = { operationId: 'busy', status: 'pending' };
     const busy = render(peer, 's');

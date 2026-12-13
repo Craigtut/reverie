@@ -1,5 +1,5 @@
 import { CaretRight, Desktop, Folder, FolderOpen, Laptop, Plus } from '@phosphor-icons/react';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { css } from '../../styled-system/css';
 import type { PeerDevice } from '../../hooks/usePeerState';
 import { Typography } from '../primitives/Typography';
@@ -19,12 +19,12 @@ import { ProjectGroup } from './ProjectGroup';
 import { caretIconClass, rowAddClass, rowLabelClass } from './navStyles';
 import type {
   DeviceTree,
-  RemoteSelection,
+  RemoteRoute,
   RemoteSession,
   RemoteTopic,
 } from '../../store/peerNavigation';
 
-type OpenRemote = (selection: RemoteSelection) => void;
+type OpenRemote = (selection: RemoteRoute) => void;
 
 export function DeviceGroup({
   name,
@@ -61,7 +61,16 @@ export function DeviceGroup({
 }
 
 export function RemoteProjects({ tree, open }: { tree: DeviceTree; open: OpenRemote }) {
-  const { device, projects, general } = tree;
+  const { device, projects, general, control } = tree;
+  const online = !!control;
+  const selected = useNavigationStore(s => s.remoteSelection);
+  const projectId =
+    selected?.deviceId === device.id
+      ? (selected.newTopicProjectId ?? tree.topics.get(selected.topicId)?.projectId)
+      : undefined;
+  function addTopic(projectId: string) {
+    open({ deviceId: device.id, newTopicProjectId: projectId });
+  }
   function topicRow(topic: RemoteTopic) {
     return <Topic key={topic.id} topic={topic} device={device} open={open} />;
   }
@@ -69,7 +78,13 @@ export function RemoteProjects({ tree, open }: { tree: DeviceTree; open: OpenRem
     <DeviceGroup name={device.name} phase={device.phase}>
       {general.map(topicRow)}
       {projects.map(project => (
-        <RemoteProject key={project.id} project={project} online={device.phase === 'online'}>
+        <RemoteProject
+          key={project.id}
+          project={project}
+          selected={project.id === projectId}
+          online={online}
+          onAdd={() => addTopic(project.id)}
+        >
           {project.topics.map(topicRow)}
         </RemoteProject>
       ))}
@@ -89,18 +104,35 @@ export function RemoteProjects({ tree, open }: { tree: DeviceTree; open: OpenRem
 
 function RemoteProject({
   project,
+  selected,
+  onAdd,
   online,
   children,
 }: {
   project: DeviceTree['projects'][number];
+  selected: boolean;
+  onAdd: () => void;
   online: boolean;
   children: ReactNode;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(selected);
+  useEffect(() => {
+    if (selected) setExpanded(true);
+  }, [selected]);
   const sessions = project.topics.flatMap(t => t.sessions);
   return (
     <ProjectGroup
       title={project.name}
+      onAdd={
+        online
+          ? () => {
+              setExpanded(true);
+              onAdd();
+            }
+          : undefined
+      }
+      addTitle={`New topic in ${project.name}`}
+      addTestId="remote-add-topic"
       expanded={expanded}
       icon={expanded ? <FolderOpen size={15} /> : <Folder size={15} />}
       count={sessions.length}
@@ -112,6 +144,13 @@ function RemoteProject({
     >
       {project.topics.length ? (
         children
+      ) : online ? (
+        <button type="button" className={rowAddClass} onClick={onAdd}>
+          <Plus size={13} />
+          <Typography variant="smallBody" tone="inherit">
+            New topic
+          </Typography>
+        </button>
       ) : (
         <Typography variant="caption" tone="faint" className={hint}>
           No topics yet.
@@ -130,16 +169,26 @@ function Topic({
   device: PeerDevice;
   open: OpenRemote;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const selected = useNavigationStore(
+    s => s.remoteSelection?.deviceId === device.id && s.remoteSelection.topicId === topic.id,
+  );
+  const [expanded, setExpanded] = useState(selected);
+  useEffect(() => {
+    if (selected) setExpanded(true);
+  }, [selected]);
   const selection = { deviceId: device.id, topicId: topic.id };
-  const create = () => open(selection);
+  const online = device.phase === 'online' && !!device.workspace?.control;
+  const create = () => {
+    setExpanded(true);
+    open(selection);
+  };
   return (
     <ProjectGroup
       title={topic.title}
       expanded={expanded}
       count={topic.sessions.length}
       onToggle={() => setExpanded(!expanded)}
-      onAdd={topic.canCreate && topic.sessions.length ? create : undefined}
+      onAdd={online ? create : undefined}
       addTitle={`New session in ${topic.title}`}
       addTestId="remote-add-session"
     >
@@ -153,7 +202,7 @@ function Topic({
         />
       ))}
       {!topic.sessions.length &&
-        (topic.canCreate ? (
+        (online ? (
           <button type="button" className={rowAddClass} onClick={create}>
             <Plus size={12} />
             <Typography variant="smallBody" tone="inherit">

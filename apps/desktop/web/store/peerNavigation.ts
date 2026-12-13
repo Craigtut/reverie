@@ -15,6 +15,7 @@ import {
 import type { PeerControl, PeerDevice, PeerWorkspace } from './peerDevices';
 
 export type RemoteSession = PeerWorkspace['sessions'][number] & {
+  unavailableReason?: string;
   viewerSeenMs?: number;
   approval?: PeerControl['approvals'][number];
   resume?: PeerControl['resumes'][number];
@@ -23,14 +24,26 @@ export type RemoteTopic = PeerWorkspace['topics'][number] & {
   label: string;
   sessions: RemoteSession[];
   canCreate: boolean;
+  unavailableReason?: string;
 };
 
+export type RemoteRoute =
+  | RemoteSelection
+  | {
+      deviceId: string;
+      newTopicProjectId: string;
+      topicId?: never;
+      sessionId?: never;
+      terminalId?: never;
+    };
 export type RemoteSelection = {
+  newTopicProjectId?: never;
   deviceId: string;
   topicId: string;
   sessionId?: string;
   terminalId?: string;
   backTo?: RemoteSelection;
+  autoStart?: false;
 };
 
 // A disconnected snapshot can be useful for browsing, but must never contribute
@@ -39,6 +52,12 @@ export function deviceTree(device: PeerDevice, seen?: ReadonlyMap<string, number
   const workspace = device.workspace;
   const control = device.phase === 'online' ? workspace?.control : null;
   const targets = new Set(control?.targets.map(target => target.topicId));
+  const topicReasons = new Map<string, string>();
+  const sessionReasons = new Map<string, string>();
+  for (const issue of control?.unavailable ?? []) {
+    if (issue.topicId) topicReasons.set(issue.topicId, issue.reason);
+    if (issue.sessionId) sessionReasons.set(issue.sessionId, issue.reason);
+  }
   const projects = (workspace?.projects ?? []).map(project => ({
     ...project,
     topics: [] as RemoteTopic[],
@@ -54,6 +73,7 @@ export function deviceTree(device: PeerDevice, seen?: ReadonlyMap<string, number
       label: project ? `${project.name} / ${topic.title}` : topic.title,
       sessions: [],
       canCreate: targets.has(topic.id),
+      unavailableReason: topicReasons.get(topic.id),
     };
     topics.set(topic.id, entry);
     (project?.topics ?? general).push(entry);
@@ -68,6 +88,7 @@ export function deviceTree(device: PeerDevice, seen?: ReadonlyMap<string, number
     const approval = approvals.get(session.id);
     topics.get(session.topicId)?.sessions.push({
       ...session,
+      unavailableReason: sessionReasons.get(session.id),
       viewerSeenMs: seen?.get(viewKey(device.id, session.id)),
       approval: running && approval?.terminalId === runs.get(session.id) ? approval : undefined,
       resume: !running && !runs.has(session.id) ? resumes.get(session.id) : undefined,
