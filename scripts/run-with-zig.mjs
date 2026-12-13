@@ -76,6 +76,12 @@ if (binDir === null) {
 
 const env = { ...process.env };
 if (binDir) env.PATH = `${binDir}${delimiter}${env.PATH ?? ''}`;
+// On Windows the Zig Debug DLL from libghostty-vt-sys 0.2.0 faults in
+// simdutf on the first printable byte. Use the same DLL mode as production
+// while keeping Rust debug assertions and the dev channel intact.
+if (process.platform === 'win32') {
+  env.LIBGHOSTTY_VT_SYS_OPTIMIZE ??= 'ReleaseFast';
+}
 
 const [cmd, ...rest] = command;
 const result = spawnSync(cmd, rest, { stdio: 'inherit', env });
