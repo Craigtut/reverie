@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use std::{
     collections::HashSet,
     io::Cursor,
-    path::{Path, PathBuf},
+    path::{Component, Path},
 };
 
 const HELPERS: [&str; 4] = [
@@ -17,15 +17,32 @@ const HELPERS: [&str; 4] = [
 pub(super) fn inspect(bytes: &[u8], identifier: &str, version: &str) -> Result<Option<u64>> {
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
     let mut info = None;
+    let mut root = None;
+    let mut destinations = HashSet::new();
     let mut executables = HashSet::new();
     let mut ghostty = false;
     for entry in archive.entries()? {
         let mut entry = entry?;
-        if !entry.header().entry_type().is_file() || entry.size() == 0 {
+        // Tauri strips the first component. Inspect exactly one app so
+        // another entry can't replace a file we already checked.
+        let full = entry.path()?;
+        let mut parts = full.components();
+        let Some(Component::Normal(app)) = parts.next() else {
+            anyhow::bail!("Invalid update bundle path.");
+        };
+        let path = parts.as_path().to_owned();
+        let kind = entry.header().entry_type();
+        ensure!(
+            root.get_or_insert_with(|| app.to_owned()) == app
+                && Path::new(app).extension().is_some_and(|ext| ext == "app")
+                && parts.all(|c| matches!(c, Component::Normal(_)))
+                && (kind.is_dir() || (kind.is_file() && !path.as_os_str().is_empty()))
+                && destinations.insert(path.as_os_str().to_ascii_lowercase()),
+            "Unexpected or repeated path in the update bundle."
+        );
+        if kind.is_dir() || entry.size() == 0 {
             continue;
         }
-        // Tauri's installer strips the first component of the app archive.
-        let path: PathBuf = entry.path()?.iter().skip(1).collect();
         if path == Path::new("Contents/Info.plist") {
             ensure!(
                 info.is_none() && entry.size() <= 1_048_576,
@@ -52,7 +69,11 @@ pub(super) fn inspect(bytes: &[u8], identifier: &str, version: &str) -> Result<O
             && text("CFBundleShortVersionString") == Some(version),
         "The downloaded app does not match this installation or the announced version."
     );
-    let main = text("CFBundleExecutable").context("The update has no main executable.")?;
+    let main = "reverie-desktop";
+    ensure!(
+        text("CFBundleExecutable") == Some(main),
+        "Unexpected main executable in the update."
+    );
     for name in HELPERS.into_iter().chain([main]) {
         ensure!(
             executables.contains(&Path::new("Contents/MacOS").join(name)),
@@ -63,4 +84,30 @@ pub(super) fn inspect(bytes: &[u8], identifier: &str, version: &str) -> Result<O
     Ok(dict
         .get("ReverieSessionHostProtocol")
         .and_then(plist::Value::as_unsigned_integer))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::{Compression, write::GzEncoder};
+
+    #[test]
+    fn reject_ambiguous_install_destinations() {
+        let first = "Reverie.app/Contents/MacOS/reverie-peer";
+        for second in [
+            "Other.app/Contents/MacOS/reverie-bridge",
+            "Reverie.app/Contents/MacOS/Reverie-Peer",
+        ] {
+            let mut archive = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+            for name in [first, second] {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(1);
+                header.set_mode(0o755);
+                archive.append_data(&mut header, name, &b"x"[..]).unwrap();
+            }
+            let bytes = archive.into_inner().unwrap().finish().unwrap();
+            let error = inspect(&bytes, "trial", "0.0.1").unwrap_err();
+            assert!(error.to_string().contains("repeated path"));
+        }
+    }
 }
