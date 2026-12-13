@@ -94,6 +94,7 @@ export function SessionTabsBar({
       selectedSessionId={selectedSessionId}
       onSelect={onSelectSession}
       onClose={onCloseSession}
+      acceptsFileDrops
       dropTargetSessionId={dropTargetSessionId}
       onCreateSession={onCreateSession}
       canCreate={!busy && canUseAppServices && canCreateSession}
@@ -120,12 +121,13 @@ interface SessionTab<T> {
   value: T;
 }
 
-// Only local sessions can be file-drop targets or archived by a tab close.
+// Only local tabs can accept local paths.
 export function SessionTabStrip<T>({
   tabs,
   selectedSessionId,
   onSelect,
   onClose,
+  acceptsFileDrops = false,
   onCreateSession,
   canCreate,
   dropTargetSessionId,
@@ -134,6 +136,7 @@ export function SessionTabStrip<T>({
   tabs: SessionTab<T>[];
   selectedSessionId: string | null;
   onSelect: (session: T) => void;
+  acceptsFileDrops?: boolean;
   onClose?: (event: { stopPropagation: () => void }, session: T) => void;
   onCreateSession: () => void;
   canCreate: boolean;
@@ -173,8 +176,8 @@ export function SessionTabStrip<T>({
                 className={tabClass({ active, iconOnly })}
                 type="button"
                 data-testid="session-tab"
-                data-drop-zone={onClose ? TERMINAL_TAB_DROP_ZONE : undefined}
-                data-drop-id={onClose ? session.id : undefined}
+                data-drop-zone={acceptsFileDrops ? TERMINAL_TAB_DROP_ZONE : undefined}
+                data-drop-id={acceptsFileDrops ? session.id : undefined}
                 data-session-id={session.id}
                 data-active={active ? 'true' : 'false'}
                 data-drop-armed={session.id === dropTargetSessionId ? 'true' : 'false'}

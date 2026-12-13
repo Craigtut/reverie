@@ -90,6 +90,27 @@ impl Outbox {
                     && a.terminal_id == *terminal_id
                     && a.request_id == *request_id
             }),
+            Action::Edit {
+                session_id,
+                topic_id,
+                change,
+            } => {
+                let Some(session) = workspace
+                    .sessions
+                    .iter()
+                    .find(|s| s.id == *session_id && s.topic_id == *topic_id)
+                else {
+                    return false;
+                };
+                match change {
+                    crate::SessionEdit::Archive { terminal_id } => {
+                        let current = control.runs.iter().find(|r| r.session_id == *session_id);
+                        current.map(|r| r.terminal_id) == *terminal_id
+                            && (session.status == "Running") == terminal_id.is_some()
+                    }
+                    _ => true,
+                }
+            }
             Action::Stop {
                 session_id,
                 terminal_id,
@@ -297,6 +318,33 @@ mod tests {
         state.connected(workspace);
         assert!(state.view.operation.is_none());
         assert!(state.enqueue(command).is_err());
+    }
+
+    #[test]
+    fn archive_cannot_stop_a_replacement_run() {
+        let (mut workspace, mut command) = fixture();
+        let run = workspace.control.as_ref().unwrap().runs[0];
+        let topic_id = workspace.topics[0].id;
+        workspace.sessions.push(
+            serde_json::from_value(serde_json::json!({
+                "id":run.session_id, "topicId":topic_id, "title":"Active", "agent":"agent",
+                "status":"Running", "customTitle":false
+            }))
+            .unwrap(),
+        );
+        let mut state = Outbox::default();
+        state.connected(workspace);
+        for terminal_id in [None, Some(Uuid::new_v4()), Some(run.terminal_id)] {
+            command.action = Action::Edit {
+                session_id: run.session_id,
+                topic_id,
+                change: crate::SessionEdit::Archive { terminal_id },
+            };
+            assert_eq!(
+                state.enqueue(command.clone()).is_ok(),
+                terminal_id == Some(run.terminal_id)
+            );
+        }
     }
 
     #[test]

@@ -3,17 +3,20 @@ import { useState, type ReactNode } from 'react';
 import { css } from '../../styled-system/css';
 import type { PeerDevice } from '../../hooks/usePeerState';
 import { Typography } from '../primitives/Typography';
-import { AgentGlyph, StateCell } from '../glyphs';
+import { isInPlayState } from '../../domain';
+import { archiveRemote, changeRemote } from '../../store/peerSessionEdits';
+import { SessionRow } from './SessionRow';
+import { buildSessionMenuItems } from './sessionMenu';
+import { NavContextMenu, type NavMenuModel } from './NavContextMenu';
 import { useNavigationStore } from '../../store/navigationStore';
-import { peerAgentKind, remoteCell } from '../../store/peerNavigation';
-import { ProjectGroup } from './ProjectGroup';
 import {
-  caretIconClass,
-  rowAddClass,
-  rowLabelClass,
-  rowPrimaryClass,
-  rowShellClass,
-} from './navStyles';
+  peerAgentKind,
+  remoteCell,
+  remoteFollowingUp,
+  remoteState,
+} from '../../store/peerNavigation';
+import { ProjectGroup } from './ProjectGroup';
+import { caretIconClass, rowAddClass, rowLabelClass } from './navStyles';
 import type {
   DeviceTree,
   RemoteSelection,
@@ -167,6 +170,7 @@ function Topic({
 }
 
 export function RemoteRow({
+  inNow = false,
   deviceId,
   session,
   online,
@@ -176,6 +180,7 @@ export function RemoteRow({
   session: RemoteSession;
   online: boolean;
   onOpen: () => void;
+  inNow?: boolean;
 }) {
   const state = online ? remoteCell(session) : 'idle';
   const agent = peerAgentKind(session.agent);
@@ -187,28 +192,62 @@ export function RemoteRow({
     (session.approval ||
       (session.status === 'Running' && session.activity === 'awaiting_permission'));
   const status = permission ? 'Needs permission' : online ? session.status : 'Offline';
+  const [renaming, setRenaming] = useState(false);
+  const [menu, setMenu] = useState<NavMenuModel | null>(null);
+  const followingUp = remoteFollowingUp(session);
+  const inPlay = isInPlayState(remoteState(session));
+  const label = {
+    id: session.id,
+    title: session.title,
+    customTitle: session.customTitle ? session.title : undefined,
+    agentKind: agent,
+  };
+  const rename = (title: string) => {
+    setRenaming(false);
+    changeRemote(deviceId, session, { kind: 'rename', title });
+  };
+  const archive = () => archiveRemote(deviceId, session);
+  const aside = () => changeRemote(deviceId, session, { kind: 'setAside' });
   return (
-    <div className={rowShellClass} data-active={active}>
-      <button
-        type="button"
-        className={rowPrimaryClass}
-        onClick={onOpen}
-        data-testid="remote-session-row"
-        aria-current={active ? 'page' : undefined}
-        title={`${session.agent} · ${status}`}
-      >
-        <AgentGlyph kind={agent} state={state} />
-        <Typography variant="smallBody" tone="inherit" className={rowLabelClass}>
-          {session.title}
-        </Typography>
-        {permission && (
-          <Typography variant="tiny" tone="warn">
-            Permission
-          </Typography>
-        )}
-        <StateCell state={state} size={24} />
-      </button>
-    </div>
+    <>
+      <SessionRow
+        testId="remote-session-row"
+        session={label}
+        active={active}
+        statusTitle={`${session.agent} · ${status}`}
+        cellState={state}
+        followUp={followingUp}
+        readOnly={!online}
+        renaming={online && renaming}
+        onOpen={onOpen}
+        onClose={archive}
+        onSetAside={inNow && inPlay ? aside : undefined}
+        onStartRename={() => setRenaming(true)}
+        onCommitRename={rename}
+        onCancelRename={() => setRenaming(false)}
+        onContextMenu={event => {
+          event.preventDefault();
+          event.stopPropagation();
+          setMenu({
+            x: event.clientX,
+            y: event.clientY,
+            items: buildSessionMenuItems(
+              label,
+              { followingUp, inPlay },
+              {
+                onRename: () => setRenaming(true),
+                onUseAutomaticName: () => rename(''),
+                onToggleFollowUp: () =>
+                  changeRemote(deviceId, session, { kind: 'followUp', marked: !followingUp }),
+                onSetAside: aside,
+                onArchive: archive,
+              },
+            ),
+          });
+        }}
+      />
+      {online && menu && <NavContextMenu model={menu} onClose={() => setMenu(null)} />}
+    </>
   );
 }
 

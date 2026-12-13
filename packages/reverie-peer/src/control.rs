@@ -81,6 +81,11 @@ pub enum Action {
         request_id: String,
         allow: bool,
     },
+    Edit {
+        topic_id: Uuid,
+        session_id: Uuid,
+        change: SessionEdit,
+    },
     Stop {
         session_id: Uuid,
         terminal_id: Uuid,
@@ -104,8 +109,24 @@ pub enum Status {
     Started,
     StartFailed,
     Answered,
+    Edited,
     Stopped,
     StopFailed,
     Rejected,
     Unknown,
+}
+
+/// An archive of a running session is also a stop of one exact run.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum SessionEdit {
+    Rename { title: String },
+    FollowUp { marked: bool },
+    SetAside,
+    Archive { terminal_id: Option<Uuid> },
 }

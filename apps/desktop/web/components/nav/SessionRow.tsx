@@ -28,6 +28,8 @@ import {
 // right-click -> Rename) swaps the label for an inline editor.
 export function SessionRow({
   session,
+  statusTitle,
+  readOnly = false,
   active,
   cellState,
   followUp,
@@ -42,7 +44,9 @@ export function SessionRow({
   onCancelRename,
   onContextMenu,
 }: {
-  session: ShellSession;
+  session: Pick<ShellSession, 'title' | 'customTitle' | 'agentKind' | 'id'>;
+  statusTitle?: string;
+  readOnly?: boolean;
   active: boolean;
   cellState: CellSessionState;
   // Whether the user has flagged this session for follow-up: shows a quiet
@@ -73,8 +77,8 @@ export function SessionRow({
     <div
       className={cx(rowShellClass, active && sessionShellRevealedClass)}
       data-active={active ? 'true' : 'false'}
-      onContextMenu={onContextMenu}
-      onDoubleClick={renaming ? undefined : onStartRename}
+      onContextMenu={readOnly ? undefined : onContextMenu}
+      onDoubleClick={readOnly || renaming ? undefined : onStartRename}
     >
       {active ? <span className={rowAccentClass} aria-hidden="true" /> : null}
       {renaming ? (
@@ -104,6 +108,8 @@ export function SessionRow({
           className={cx(rowPrimaryClass, sessionPrimaryClass)}
           type="button"
           onClick={onOpen}
+          title={statusTitle}
+          aria-current={active ? 'page' : undefined}
           data-testid={testId}
           data-session-id={session.id}
           data-session-state={cellState}
@@ -136,7 +142,7 @@ export function SessionRow({
                 variant="caption"
                 tone="ghost"
                 className={rowMetaClass}
-                data-row-meta="true"
+                data-row-meta={readOnly ? undefined : 'true'}
                 data-testid="nav-session-age"
                 title="Since its last turn"
               >
@@ -147,7 +153,7 @@ export function SessionRow({
                 <StateCell state={cellState} size={24} />
               </span>
             )}
-            {onSetAside ? (
+            {readOnly ? null : onSetAside ? (
               <button
                 className={rowActionClass}
                 type="button"

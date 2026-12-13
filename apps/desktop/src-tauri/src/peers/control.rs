@@ -1,5 +1,6 @@
 //! The desktop owns the transaction boundary between a persisted session
 //! and its independent process. The wire can request a launch, never a spec.
+mod edits;
 use reverie_core::{
     Session, WorkspaceRepository, WorkspaceSnapshot,
     peer::{Controller, LaunchGrant, Permit, Terminal},
@@ -12,6 +13,7 @@ use uuid::Uuid;
 
 pub(super) trait RunHost: Send + Sync {
     fn provision_general(&self) -> anyhow::Result<std::path::PathBuf>;
+    fn changed(&self);
     fn lifecycle(&self) -> &Mutex<()>;
     fn available(&self) -> bool;
     fn live(&self, session: Uuid, terminal: Uuid) -> bool;
@@ -66,9 +68,18 @@ impl<H: RunHost> OwnerControl<H> {
             .map_err(|_| anyhow::anyhow!("Unavailable"))?;
         anyhow::ensure!(self.host.available(), "Shutting down");
         let (mut record, launch) = {
+            if let Action::Edit {
+                session_id,
+                topic_id,
+                change,
+            } = action
+            {
+                return self.edit(permit, key, digest, topic_id, session_id, change);
+            }
             let _writer = self.repo.begin_write()?;
             let snapshot = self.repo.load_snapshot()?;
             let (record, session, launch) = match action {
+                Action::Edit { .. } => unreachable!("edits handled before run operations"),
                 Action::Create { .. } => {
                     let (session, launch) = self.grant.prepare(&snapshot, &action, || {
                         permit
@@ -285,6 +296,7 @@ fn unknown(operation_id: Uuid) -> Receipt {
 
 fn receipt(operation_id: Uuid, record: &PeerRecord) -> Receipt {
     let (status, message) = match record.status {
+        PeerStatus::Edited => (Status::Edited, None),
         PeerStatus::Started => (Status::Started, None),
         PeerStatus::Stopped => (Status::Stopped, None),
         PeerStatus::StartFailed => (
@@ -303,7 +315,7 @@ fn receipt(operation_id: Uuid, record: &PeerRecord) -> Receipt {
         operation_id,
         status,
         session_id: Some(record.session),
-        terminal_id: Some(record.terminal),
+        terminal_id: (!record.terminal.is_nil()).then_some(record.terminal),
         message: message.map(str::to_owned),
     }
 }

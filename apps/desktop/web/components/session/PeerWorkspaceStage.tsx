@@ -18,6 +18,7 @@ import {
   type RemoteSession,
   type DeviceTree,
 } from '../../store/peerNavigation';
+import { archiveRemote } from '../../store/peerSessionEdits';
 import { Typography } from '../primitives/Typography';
 import { PeerSessionComposer } from '../creation/PeerSessionComposer';
 import { SessionTabStrip } from './SessionTabsBar';
@@ -234,6 +235,10 @@ export function PeerStage({
         }))}
         selectedSessionId={selection.sessionId}
         onSelect={select}
+        onClose={(event, tab) => {
+          event.stopPropagation();
+          archiveRemote(device.id, tab);
+        }}
         canCreate={topic.canCreate && !pending}
         onCreateSession={() => open({ deviceId: device.id, topicId: topic.id, backTo: selection })}
       >
@@ -385,6 +390,7 @@ const outcomes = {
   pending: 'Waiting for the remote device…',
   started: 'Remote session started.',
   answered: 'Permission decision sent.',
+  edited: 'Session updated.',
   startFailed: 'The remote session failed to start.',
   stopped: 'Remote run stopped.',
   stopFailed: 'Could not stop the remote run.',

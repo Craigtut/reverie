@@ -588,13 +588,7 @@ impl WorkspaceService {
         session_id: SessionId,
         set_aside_at: Option<String>,
     ) -> Result<WorkspaceSnapshot> {
-        self.update_session(session_id, |session| {
-            if let Some(at) = &set_aside_at {
-                session.flagged_at = None;
-                session.last_viewed_at = Some(at.clone());
-            }
-            session.set_aside_at = set_aside_at;
-        })
+        self.update_session(session_id, |session| session.set_aside(set_aside_at))
     }
 
     pub fn set_workspace_default_launch_policy(
@@ -1012,10 +1006,7 @@ impl WorkspaceService {
         session_id: SessionId,
         title: String,
     ) -> Result<WorkspaceSnapshot> {
-        let custom_title = optional_text(title);
-        self.update_session(session_id, |session| {
-            session.custom_title = custom_title;
-        })
+        self.update_session(session_id, |session| session.rename(title))
     }
 
     /// Persist a generated title and its adapter-specific generation metadata in

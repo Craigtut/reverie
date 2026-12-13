@@ -306,6 +306,9 @@ struct DesktopHost {
 }
 
 impl control::RunHost for DesktopHost {
+    fn changed(&self) {
+        let _ = self.app.emit("session_record_changed", ());
+    }
     fn provision_general(&self) -> anyhow::Result<std::path::PathBuf> {
         // Leave the CLI's folder trust decision to the interactive session.
         crate::commands::provision_general_workspace(&self.app).map_err(anyhow::Error::msg)

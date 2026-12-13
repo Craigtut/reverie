@@ -22,7 +22,14 @@ export interface PeerControl {
   }[];
 }
 
+export type SessionEdit =
+  | { kind: 'rename'; title: string }
+  | { kind: 'followUp'; marked: boolean }
+  | { kind: 'setAside' }
+  | { kind: 'archive'; terminalId: string | null };
+
 export type PeerAction =
+  | { kind: 'edit'; topicId: string; sessionId: string; change: SessionEdit }
   | ({ kind: 'create'; projectId: string | null; prompt: string } & Omit<
       PeerTarget,
       'supportsInitialPrompt'
@@ -40,6 +47,7 @@ export interface PeerOperation {
     | 'stopped'
     | 'stopFailed'
     | 'answered'
+    | 'edited'
     | 'rejected'
     | 'unknown';
   sessionId?: string | null;

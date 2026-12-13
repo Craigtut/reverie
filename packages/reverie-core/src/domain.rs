@@ -632,6 +632,19 @@ impl SessionStateTimeline {
 }
 
 impl Session {
+    pub fn rename(&mut self, title: String) {
+        let title = title.trim();
+        self.custom_title = (!title.is_empty()).then(|| title.to_owned());
+    }
+
+    pub fn set_aside(&mut self, at: Option<String>) {
+        if let Some(time) = &at {
+            self.flagged_at = None;
+            self.last_viewed_at = Some(time.clone());
+        }
+        self.set_aside_at = at;
+    }
+
     pub fn new(
         focus_id: FocusId,
         title: impl Into<String>,

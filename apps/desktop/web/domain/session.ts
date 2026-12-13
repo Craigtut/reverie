@@ -185,7 +185,7 @@ export function wheelRowsPerReport(agentKind: string | null | undefined): number
   return agentKind === 'codex_cli' ? 3 : 1;
 }
 
-export function agentTabLabel(session: ShellSession) {
+export function agentTabLabel(session: Pick<ShellSession, 'title' | 'customTitle' | 'agentKind'>) {
   // The display name everywhere a session is shown (sidebar, tabs, dashboard
   // cards, launch overlay). Precedence: the user's pinned custom name, then the
   // automatic OSC-derived title, then a per-CLI fallback. The agent kind travels
@@ -204,7 +204,7 @@ export function agentTabLabel(session: ShellSession) {
 
 // Whether this session currently shows a user-pinned name (vs. its automatic
 // OSC-derived title). Drives the "Use automatic name" context-menu item.
-export function hasCustomTitle(session: ShellSession): boolean {
+export function hasCustomTitle(session: Pick<ShellSession, 'customTitle'>): boolean {
   return Boolean(session.customTitle?.trim());
 }
 

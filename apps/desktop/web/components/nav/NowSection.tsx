@@ -63,6 +63,7 @@ export function NowSection({
                 deviceId={entry.deviceId}
                 session={entry.session}
                 online
+                inNow={mixed !== mixedEarlier}
                 onOpen={() =>
                   open({
                     deviceId: entry.deviceId,

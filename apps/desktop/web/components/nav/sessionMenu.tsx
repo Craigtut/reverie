@@ -45,7 +45,7 @@ export interface SessionMenuState {
 // Reverie, so it is the one removal the menu offers; permanent deletion lives only
 // in the deliberate, gated places (Settings, the archived lists), never here.
 export function buildSessionMenuItems(
-  session: ShellSession,
+  session: Pick<ShellSession, 'customTitle'>,
   state: SessionMenuState,
   handlers: SessionMenuHandlers,
 ): NavMenuItem[] {
