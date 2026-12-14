@@ -29,7 +29,7 @@ import { ConnectionPolicySection } from './ConnectionPolicySection';
 import { ShortcutsPanel } from './ShortcutsPanel';
 import { SoftwareUpdateSection } from './SoftwareUpdateSection';
 
-type SettingsTab = 'general' | 'agents' | 'devices' | 'archived' | 'shortcuts';
+type SettingsTab = 'general' | 'agents' | 'notifications' | 'devices' | 'archived' | 'shortcuts';
 
 // The settings surface: appearance (theme) + default new-session preferences.
 // Theme and the new-session defaults are all persisted workspace settings now:
@@ -129,6 +129,7 @@ export function SettingsSurface({
     () => [
       { id: 'general', label: 'General' },
       { id: 'agents', label: 'Agents' },
+      { id: 'notifications', label: 'Notifications' },
       { id: 'devices', label: 'Devices' },
       ...(hasArchivedProjects ? [{ id: 'archived' as const, label: 'Archived' }] : []),
       { id: 'shortcuts', label: 'Shortcuts' },
@@ -382,8 +383,6 @@ export function SettingsSurface({
               </section>
             ) : null}
 
-            <NotificationsSection />
-
             {voice ? <VoiceSection /> : null}
 
             <DispatchSection
@@ -522,6 +521,15 @@ export function SettingsSurface({
               </Typography>
             ) : null}
             <ConnectionPolicySection />
+          </div>
+        ) : activeTab === 'notifications' ? (
+          <div
+            role="tabpanel"
+            id="settings-panel-notifications"
+            aria-labelledby="settings-tab-notifications"
+            className={settingsPanelClass}
+          >
+            <NotificationsSection />
           </div>
         ) : activeTab === 'devices' ? (
           <div

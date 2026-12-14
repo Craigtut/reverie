@@ -39,7 +39,7 @@ Rules shared by all kinds:
 - The same kind for the same session is not repeated within 20 seconds.
 - One notification per session in the OS tray. A newer one replaces it; viewing the session or dismissing its wave withdraws it.
 
-Settings has a master switch, one toggle per kind, a sound toggle and **Send a test notification** (which also triggers the macOS permission prompt).
+The Notifications tab in Settings has a master switch, one toggle per kind, a sound toggle and **Send a test notification** (which also triggers the macOS permission prompt).
 
 ## Architecture
 
