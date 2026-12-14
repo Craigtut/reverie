@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+    <title>Link probe</title>
+    <link rel="stylesheet" href="probe.css">
+    <script src="probe.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <h1>Link probe</h1>
+      <p id="state">Start with a disposable identity. Discovery begins after pairing.</p>
+      <button id="start">Start probe</button>
+      <section id="join" hidden>
+        <label for="invite">Desktop invitation</label>
+        <textarea id="invite" rows="4" maxlength="1024" autocomplete="off" spellcheck="false" autocapitalize="none"></textarea>
+        <button id="submit">Join</button>
+      </section>
+      <section id="review" hidden>
+        <p>Desktop probe can return echo counters only. Compare all six digits on the desktop.</p>
+        <output id="digits"></output>
+        <button id="approve">Numbers match</button>
+      </section>
+      <button id="cancel" hidden>Cancel pairing</button>
+      <button id="ping" hidden>Send echo</button>
+      <p id="result" role="status"></p>
+      <p id="error" role="alert"></p>
+    </main>
+  </body>
+</html>

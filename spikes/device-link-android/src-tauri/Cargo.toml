@@ -1,0 +1,30 @@
+[package]
+name = "link-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+name = "link_probe"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+device-link = { path = "../../../packages/device-link", features = ["discovery"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+tauri = { version = "=2.12.7", features = [] }
+jni = "0.21"
+serde = { version = "1", features = ["derive"] }
+zeroize = "1"
+
+[build-dependencies]
+tauri-build = { version = "=2.7.6", features = [] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+tokio = { version = "1", features = ["signal"] }
+
+[dev-dependencies]
+device-link = { path = "../../../packages/device-link", features = ["test-loopback"] }

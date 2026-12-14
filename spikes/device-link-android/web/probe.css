@@ -1,0 +1,27 @@
+:root {
+  font:
+    18px / 1.5 system-ui,
+    sans-serif;
+  color-scheme: light dark;
+}
+main {
+  margin: max(3rem, env(safe-area-inset-top)) auto 4rem;
+  padding: 0 1rem;
+  max-width: 25rem;
+}
+button,
+textarea {
+  box-sizing: border-box;
+  font: inherit;
+  width: 100%;
+  margin-top: 1rem;
+  padding: 0.75rem;
+  border-radius: 0.5rem;
+  border: 1px solid;
+}
+output {
+  display: block;
+  text-align: center;
+  font: 2.25rem monospace;
+  letter-spacing: 0.2em;
+}
