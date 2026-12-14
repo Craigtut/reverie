@@ -81,6 +81,7 @@ Reverie side, all behind the `device-link` feature:
 | `packages/reverie-peer/src/link/` | Stream kinds, frame codecs, the application preface. No I/O. |
 | `packages/reverie-peer/src/viewer/` | The async viewer driver over a `Link`. Must build without `reverie-core`, because the mobile app uses it. |
 | `packages/reverie-core/src/peer/link/` | Owner-side stream handlers. They call the existing projection, launch, resume and control code. |
+| `packages/device-link-bonjour/` | Private Apple DNS-SD binding for viewer discovery. Only names for known keys are resolved. The device-link driver owns the browser lifetime and address policy. |
 | `apps/desktop/src-tauri/src/peers/` | Identity source over the vault, trust store over a file, the Reverie secret, the enrollment validator, Tauri commands. |
 | `apps/desktop/src-tauri/src/terminal/runtime/remote.rs` | The bounded terminal command queue and lease. |
 | `apps/desktop/web/` | Stream-based `peerTerminal.ts`, Add a device dialog, Devices panel states. |
@@ -248,6 +249,8 @@ Starting values. WP0 and WP1 replace them with measured ones. Each is a named co
 | Device name | 64 bytes of UTF-8, no control characters |
 | Enrollment data and application preface | 256 bytes each |
 | Route candidates per peer | 16, expiring after 10 minutes unverified |
+| Address reports | 354 bytes, 16 addresses, one reader and coalescing writer per admitted connection |
+| Reconnect | 4 staggered native attempts per batch, one admission, existing driver caps |
 | Streams per link | 1 control, 1 projection and 1 agents per direction as specified, 8 terminal, 4 history in flight |
 | Bytes buffered for a connection before admission | 4 KiB |
 

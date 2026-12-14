@@ -20,7 +20,7 @@ Earlier SSH pairings do not migrate. Pair again. Reverie leaves the old credenti
 
 Anyone controlling a paired device can see workspace names and statuses, read and control eligible live terminals, and run agents that can change files on the other. This applies to future projects too. Pair only devices you trust at that level.
 
-Each installation saves the last address it successfully dialed for a pairing. If that address still works, reopening the app can reconnect without local discovery. When the address changes and discovery is unavailable, import a new invitation from the same computer to refresh the address. A version warning means both devices need the same app version.
+Either paired device can reconnect. Both remember the last address that worked and the addresses the other device reported after connecting. A phone or tablet can receive a connection while running and still only acts as a viewer. Nearby devices can find a computer at a changed address through local discovery. Every connection must prove the saved identity. If all saved paths have changed and discovery is unavailable, import a fresh invitation from the same computer to refresh its addresses. A version warning means both devices need the same app version.
 
 ### Recover saved devices
 

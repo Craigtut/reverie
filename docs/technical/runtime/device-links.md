@@ -36,7 +36,7 @@ Where they differ, the lower number wins. [Audit record](#audit-record) lists wh
 | D8 | A lost or stolen device is handled by removing it from the other device's list. No further layers. See D23 for the limit of that claim. | Owner |
 | D9 | Peers must run the exact same app version. Version negotiation is deferred. | Owner |
 | D10 | Push notifications are an open gap. Not designed here. | Owner |
-| D11 | Android ships first, as an APK attached to GitHub releases. iOS follows. | Owner |
+| D11 | Android ships first, as an APK attached to GitHub releases. iOS follows. Desktop releases ship independently. | Owner |
 | D12 | The Iroh layer is a standalone reusable crate, `device-link`, in `packages/device-link/`. | Owner |
 | D13 | Post-quantum hybrid key exchange is required, not only preferred. The negotiated group is checked on every connection. | Verified by probe |
 | D14 | No Noise layer. Iroh's TLS handshake authenticates both device keys. | Design |
@@ -154,9 +154,9 @@ All of this lives in the driver's private factory. The final application's unifi
 | Datagrams and unused protocols | Off. | Nothing uses them. |
 | Key log | Always off. Iroh's tracing is filtered so addresses do not reach diagnostics. | Secrets and addresses must not land on disk. |
 | ALPNs | One for pairing and one for links, both carrying the application, channel and wire version. | Dev and production never talk to each other. A pairing connection can never become a link. |
-| Sockets | Clear the default transports and bind one address per family on a fixed port per channel. On address-in-use, retry with port zero and advertise the real port. No socket is bound until the user has a paired device or opens Add a device. | Saved routes stay valid. An unused install listens on nothing. |
+| Sockets | Clear the default transports and bind one address per family on a fixed port per channel. On address-in-use, retry with port zero and advertise the real port. Device Link binds only while a pairing attempt is open or a paired device is active. With neither, it closes its sockets and stops discovery. | Saved routes stay valid. Separate desktop services use loopback for local communication. |
 | Idle timeout and keepalive | Proposal: keepalive 5 s, idle timeout 15 s. Measure before fixing. | Detects a dead path. It is not the viewer lease. |
-| Mobile role | Dial and browse only. | A phone accepts no connections and never announces. |
+| Mobile role | Either paired device can reconnect. A viewer browses without announcing. | A phone can receive a link from a paired computer without hosting invitations or serving a workspace. |
 | iOS | Deployment target 15.0. | The link fails with mixed targets. |
 
 ### Identity, secrets and the trust list
@@ -174,7 +174,7 @@ A missing key with a non-empty trust list fails closed, as today.
 
 A trust list entry holds the local identity it belongs to, the peer ID, the pairing ID, the approved transcript digest, the application binding and its uniqueness key, the state and a deadline while incomplete. States are pending, committed, active. Only active authorizes anything. Every transition is one revision-checked transaction through a single writer. Routing hints and last-seen times are stored separately, so a late hint write can never recreate a removed entry.
 
-The trust list stays out of ordinary backups. On a detected restore, a missing identity or a mismatch between identity and list, old trust is disabled and the user pairs again. A rollback restored together with its own backup cannot be detected. Protection against that is out of scope.
+The trust list must stay out of ordinary backups. [Desktop exclusion is still open](device-links-delivery-audit.md#missing-implementation). On a detected restore, a missing identity or a mismatch between identity and list, old trust is disabled and the user pairs again. A rollback restored together with its own backup cannot be detected. Protection against that is out of scope.
 
 Two Reverie-specific points sit above the crate:
 
@@ -185,9 +185,9 @@ Two Reverie-specific points sit above the crate:
 
 One address policy applies to every source of addresses: invitations, resolved host names, mDNS, saved routes, addresses learned from a peer, and binds. It normalizes IPv4-mapped addresses, validates ports and scopes, removes duplicates, caps the count and expires old entries. Loopback is excluded outside tests.
 
-1. **Last successful route.** Reverie keeps the observed address of an admitted outgoing link in `link-routes.v1`, separate from the trust list and keyed by pairing ID. An incoming source port need not accept dials. A restarted desktop or phone offers each current grant’s saved address as an untrusted hint on startup, wake and network change. The tracker offers it again every ten minutes so a long absence does not strand a peer. Each offer passes the current network and grant checks. Normal dial limits, backoff and admission still apply. Removal drops the hint. A stable Tailscale address usually suffices without multicast.
-2. **Hints from the peer.** After admission, a peer may report a bounded list of its current addresses and its port. The current wire has no peer address message. Reconnect uses the local observation, discovery or a fresh invitation.
-3. **mDNS (optional).** A desktop announces only while it has at least one active paired device. A phone browses and never announces. The adapter is `iroh-mdns-address-lookup` with a namespaced service name, pending a mobile interoperability check. For each paired device, use the most recent advertised address set in the matching application and release channel. Normalize and deduplicate the addresses, cap the candidates, and withdraw omitted multicast hints. Preserve independently supplied hints and the last successful route. Expire unverified hints after ten minutes. When the OS reports a network change, invalidate the old network generation and restart discovery even if the addresses look the same. The [stock subscriber](device-links-wp3-followup.md#address-withdrawal-follow-up) does not identify the receiving interface.
+1. **Saved routes.** Desktop and mobile use the same tracker in `reverie-link`. It saves the observed address of an admitted outgoing link and the latest address set supplied by the paired device. An incoming source port need not accept dials. The private file `link-routes.v1` is keyed by pairing ID, separate from the trust list. Its second format reads the first format as one observed route per grant. On startup, wake, network change and at ten-minute intervals, the tracker offers the saved set as untrusted hints for current grants only. Removal drops the set. Every dial pins the expected public key and requires full fresh admission even when the IP is unchanged.
+2. **Hints from the peer.** A listening peer reports up to 16 current policy-allowed addresses after admission and sends a replacement when they change. The report carries the recipient’s fresh receive value and connection ID on the private negotiation stream. An empty set withdraws earlier peer claims. A report cannot change trust or withdraw an independent observation. The active list holds at most 16 candidates per peer. A reconnect tries up to four native handshakes staggered by 250 ms with one candidate proceeding to admission. The first candidate rotates on failure.
+3. **mDNS (optional).** A desktop announces only while it has at least one active paired device. A phone browses and never announces. Desktop and Android use stock `iroh-mdns-address-lookup`. Apple viewers use the system Bonjour browser for the same namespaced service. Desktop publishes a constant TXT value so Bonjour can resolve its SRV record. The viewer resolves only paired installation IDs. See the [Apple local network guidance](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy). For each paired device, use the most recent advertised address set in the matching application and release channel. Normalize and deduplicate the addresses, cap the candidates, and withdraw omitted multicast hints. Preserve independently supplied hints and the last successful route. Expire unverified hints after ten minutes. When the OS reports a network change, invalidate the old network generation and restart discovery even if the addresses look the same. The [stock subscriber](device-links-wp3-followup.md#address-withdrawal-follow-up) does not identify the receiving interface.
 4. **Route refresh.** A device holding only a stale route on a network without multicast imports a fresh invitation from the same host. If the peer ID is already trusted, this updates routes and never changes the grant.
 
 Discovery supplies candidates for a known peer ID only. It never writes trust, never replaces a saved ID, never starts pairing and never triggers unbounded redials. A false address can only send a dial to the wrong place, where the key check fails. Packets can therefore reach an attacker-supplied address before authentication.
@@ -207,12 +207,12 @@ For an exact grant and valid machine binding, the listener returns its own prefa
 
 Handshake and preface time is limited. Trust is rechecked on every connection. An incompatible wire version fails at the ALPN, before any greeting, so the UI must explain that case without a remote version string. A closed connection by itself says nothing about removal.
 
-The transcript encodings, labels and challenge handling need test vectors and an independent review before real identities are used.
+The [wire document](device-links-wire.md) contains the vectors. The [Gate B evidence](device-links-evidence.md#gate-b-closed) records the review and the boundaries of its verification.
 
 ### Supervision
 
-- A phone always dials. Between two desktops either side may dial. Late close events from a losing connection are ignored.
-- Redial with backoff and jitter. A discovery sighting or a wake event triggers one prompt attempt, not a loop.
+- Either side can dial an existing pairing, including a desktop reconnecting to a running phone or tablet. This does not wake a suspended app. The owner approved separating connection direction from viewer permissions on 2026-12-14. Late close events from a losing connection are ignored.
+- Redial with backoff and jitter. For automatic reconnects between two listeners the larger key gives the smaller key a two-second head start. Either can still dial. An explicit retry skips the delay. A discovery sighting or a wake event triggers one prompt attempt, not a loop.
 - A phone that the OS suspends stops answering. The desktop sees the path die at the idle timeout. The agent keeps running.
 
 ### Removing a device
@@ -351,11 +351,11 @@ The [mobile apps plan](../mobile-apps.md) covers the apps, platform setup and re
 - **One frontend.** The mobile app serves the same web build as the desktop. A device reporting the viewer role mounts the viewer shell, which composes the same components, stores and terminal renderer. See [M2](../mobile-apps.md#decisions).
 - **First release.** Paired desktops, their sessions by state, and the terminal canvas with direct control. Taking control resizes the terminal to the phone's grid under the existing control rules. Flows are drawn in `Mobile Design.pen`.
 - **Conversation view (D18).** Not part of the transport work. It needs an allowlisted paged view, per-adapter reply capability, run binding and uncertain-delivery rules. See the [structured session views](../structured-session-views.md) research.
-- **What a phone cannot do.** Run agents, hold a workspace database, use speech input, exchange agent messages, host a pairing, or accept connections.
+- **What a phone cannot do.** Run agents, hold a workspace database, use speech input, exchange agent messages, host a pairing, or serve owner requests.
 - **Lifecycle.** The OS suspends a backgrounded app within seconds and the connection dies. On return the app redials, takes a fresh projection and reattaches. No missed-frame replay.
 - **Android.** Apps targeting API 37 and later need the local network permission, including for raw UDP. Multicast receive depends on the platform version and on whether discovery runs in Rust or through the system service.
 - **iOS, later.** Local network access needs a usage description. Raw multicast needs Apple's multicast entitlement.
-- **Distribution.** APK on GitHub releases (D11). Tauri's updater does not cover mobile, so updates are manual. With D9, a desktop that auto-updates stops talking to the phone until the matching APK is installed. Release gate: a signed matching APK and a trusted release link exist before the desktop update ships.
+- **Distribution.** APK on GitHub releases (D11). Tauri's updater does not cover mobile, so updates are manual. With D9, a desktop that auto-updates stops talking to the phone until the matching APK is installed. Desktop updates can ship before the matching Android download is available (owner decision, 2026-12-14).
 
 Guardrails still apply on mobile: terminal cells are never React DOM, all text goes through Typography, and the app stays local-first with no account.
 
@@ -396,7 +396,7 @@ A device on the same LAN or tailnet, an attacker on the network path, a remote i
 | T12 | Defect in Iroh, its QUIC fork, rustls or ML-KEM | Memory-safe Rust, no socket until devices are enabled, minimal features, one private endpoint factory, locked dependency graph, advisory checks in CI, a named maintainer for upstream advisories | The stack is younger than OpenSSH and we ship and patch it ourselves. This is the main cost of the change. |
 | T13 | Identity key copied from a phone | Keystore-wrapped key in app-private storage, excluded from backup and transfer | A rooted or compromised phone. Accepted under the trust assumptions. |
 | T14 | One paired device reaches another through a desktop | The protocol never forwards one peer's workspace or agents to another | See the trust assumptions. |
-| T15 | A compromised desktop attacks a phone | The phone accepts no connections, runs no owner handlers and only renders bounded content | Renderer and decoder defects. See T11. |
+| T15 | A compromised desktop attacks a phone | The phone accepts links only for active pairings, runs no owner handlers and only renders bounded content | Renderer and decoder defects. See T11. |
 | T16 | Lost or stolen device | Removal through the gate. Queued work is fenced, connections close, the key is refused. | Access continues until the owner removes it (D8). Delivered data cannot be recalled. An unconfirmed write may not survive restart (D23). |
 | T17 | False discovery answers | Candidates only for known peer IDs, the key check, bounded redials, network generation | Packets sent to a false address before authentication. Delay. |
 | T18 | Presence leak | mDNS shows that a device with a given public ID exists on the LAN. No relay or lookup service sees anything. | Accepted (D4). |
@@ -447,7 +447,7 @@ Still to be proven or decided:
 - Real LAN and Tailscale packet captures, and firewall prompts on macOS and Windows.
 - The fixed ports and the numeric budgets.
 - Loss and rotation behavior of the separate Reverie secret.
-- A named maintainer for Iroh, Noq, rustls, mDNS and crypto advisories, and a rehearsed coordinated desktop and mobile patch release.
+- A named maintainer for Iroh, Noq, rustls, mDNS and crypto advisories, and rehearsed patch procedures for each supported platform.
 
 ## Audit record
 
