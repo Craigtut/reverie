@@ -48,6 +48,7 @@ The CLIs are not symmetric, and Reverie will keep adding more. So features that 
 - **[completions-and-reentry.md](completions-and-reentry.md)** — the shared completion surface (CLI-reuse, no new auth) and the re-entry header that kills the reorientation tax on return.
 - **[dispatch.md](dispatch.md)** — a global shortcut, anywhere on the machine, that turns a spoken request into a routed, dispatched agent session.
 - **[voice-input.md](voice-input.md)** — the on-device speech-to-text primitive (Parakeet V3) and the floating voice button that fills a TUI's own input field.
+- **[attention-and-notifications.md](attention-and-notifications.md)**: the agent `attention` tool (an agent waves at you without stopping) and system notifications for sessions that need you, built so a mobile push channel is one more sink.
 
 ## Two shared primitives
 
@@ -74,7 +75,7 @@ The gaps are narrower than they look: the **UI surfaces**, the **decision round-
 2. **Completion surface → re-entry header.** The primitive dispatch also needs; lowest-risk way to prove the no-new-auth LLM path.
 3. **Approval cards.** Wire the existing approval data plus the decision round-trip; verify the dead hook code. The goal is to bring all three CLIs up to the "answer from card" tier; until that round-trip lands they stay at "signpost and jump."
 4. **Dispatch.** Global shortcut + STT + classification routed into the existing launch machinery.
-5. **Voice input + notifications.** The floating button and the three-tier system notifications/badge.
+5. **Voice input + notifications.** The floating button, and system notifications (built; see [attention-and-notifications.md](attention-and-notifications.md)). The Dock badge is still open.
 
 ## What changed from the initial exploration
 
