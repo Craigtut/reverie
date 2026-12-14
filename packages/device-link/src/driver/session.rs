@@ -43,6 +43,11 @@ pub(super) struct Access {
 }
 
 impl Access {
+    pub(super) fn admitted(&self) -> bool {
+        self.authority
+            .read()
+            .is_ok_and(|state| matches!(*state, Authority::Selected(_)))
+    }
     fn deadline(&self) -> Instant {
         *self.until.read().unwrap()
     }

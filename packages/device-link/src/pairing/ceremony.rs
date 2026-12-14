@@ -142,7 +142,8 @@ impl Engine {
         let profile = Enrollment::decode(&bytes)?;
         if matches!(
             (control.direction, profile.role),
-            (Direction::Dial, Role::DialOnly) | (Direction::Accept, Role::AcceptOnly)
+            (Direction::Dial, Role::DialOnly | Role::Viewer)
+                | (Direction::Accept, Role::AcceptOnly)
         ) {
             return Err(Error::Policy);
         }

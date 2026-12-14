@@ -422,3 +422,29 @@ async fn i5_saved_route_is_available_after_the_host_is_offline_for_ten_minutes()
     node.shutdown().await.unwrap();
     task.await.unwrap();
 }
+
+#[test]
+fn i4_i10_pre_viewer_v1_phone_binding_reopens_without_changing_approved_identity() {
+    let local = Identity::disposable().unwrap().peer();
+    let peer = Identity::disposable().unwrap().peer();
+    let machine = Uuid::new_v4();
+    let grant = Uuid::new_v4();
+    let mut binding = vec![2u8];
+    binding.extend_from_slice(machine.as_bytes());
+    // Historical records store device kind, never a transport role code.
+    let legacy = serde_json::json!({"version":1,"local":local.as_bytes(),"revision":9,"retired":[],"entries":[{
+        "peer":peer.as_bytes(),"attempt":Uuid::new_v4(),"pairing":grant,"digest":vec![7u8;32],"binding":binding,
+        "name":"Pocket","state":"Active","deadline":null,"peer_confirmed":true
+    }]});
+    let list = decode(local, &serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let row = &list.entries[0];
+    assert_eq!(row.role, Role::Viewer);
+    assert_eq!(row.peer, peer);
+    assert_eq!(Machine::approved(&row.binding).unwrap().0.id, machine);
+    assert_eq!(row.pairing.as_bytes(), grant.as_bytes());
+    assert_eq!(row.digest, [7; 32]);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&encode(local, &list).unwrap()).unwrap(),
+        legacy
+    );
+}

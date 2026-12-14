@@ -1285,6 +1285,7 @@ name = "device-link"
 version = "0.1.0"
 dependencies = [
  "base64ct",
+ "device-link-bonjour",
  "getrandom 0.4.2",
  "hmac",
  "iroh",
@@ -1297,6 +1298,14 @@ dependencies = [
  "tokio-stream",
  "tokio-util",
  "zeroize",
+]
+
+[[package]]
+name = "device-link-bonjour"
+version = "0.1.0"
+dependencies = [
+ "data-encoding",
+ "libc",
 ]
 
 [[package]]

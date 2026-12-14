@@ -23,7 +23,32 @@ mod enabled {
         retry: Option<Instant>,
     }
 
+    #[cfg(test)]
+    #[tokio::test(start_paused = true)]
+    async fn i9_closed_browser_preserves_backoff_until_network_change() {
+        let mut task = DiscoveryTask::new(Discovery::Local, Network::Direct);
+        task.generation = Some(42);
+        task.failed().await.unwrap();
+        assert_eq!(task.generation, Some(42));
+        assert!(
+            task.retry
+                .is_some_and(|when| when >= Instant::now() + Duration::from_secs(60))
+        );
+        task.reset().await.unwrap();
+        assert!(task.retry.is_none());
+    }
+
     impl DiscoveryTask {
+        pub(crate) async fn failed(&mut self) -> Result<()> {
+            // Preserve the binding generation. Otherwise sync treats the
+            // next tick as a new network and clears this retry deadline.
+            if let Some(browser) = self.browser.take() {
+                browser.shutdown().await?;
+            }
+            self.retry = Some(Instant::now() + Duration::from_secs(60));
+            Ok(())
+        }
+
         pub(crate) fn new(policy: Discovery, network: Network) -> Self {
             Self {
                 policy,
@@ -107,6 +132,9 @@ pub(super) struct DiscoveryTask;
 
 #[cfg(not(feature = "discovery"))]
 impl DiscoveryTask {
+    pub(super) async fn failed(&mut self) -> Result<()> {
+        Ok(())
+    }
     pub(super) fn new(_: Discovery, _: Network) -> Self {
         Self
     }

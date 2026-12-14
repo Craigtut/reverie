@@ -2,6 +2,7 @@
 members = [
     "apps/reverie-bridge",
     "packages/device-link",
+    "packages/device-link-bonjour",
     "packages/reverie-core",
     "packages/reverie-peer",
     "packages/reverie-persistence",

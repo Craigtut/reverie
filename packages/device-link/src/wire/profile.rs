@@ -27,6 +27,7 @@ impl Enrollment {
             Role::Both => 0,
             Role::DialOnly => 1,
             Role::AcceptOnly => 2,
+            Role::Viewer => 3,
         };
         Ok(concat(&[
             &[role, self.name.len() as u8],
@@ -42,6 +43,7 @@ impl Enrollment {
             0 => Role::Both,
             1 => Role::DialOnly,
             2 => Role::AcceptOnly,
+            3 => Role::Viewer,
             _ => return Err(Error::Protocol),
         };
         let name = std::str::from_utf8(input.short(NAME)?).map_err(|_| Error::Malformed)?;

@@ -12,7 +12,7 @@ use crate::{
 use std::{collections::HashMap, net::SocketAddr, time::Duration};
 use tokio::time::Instant;
 
-pub(super) const MAX_ROUTES: usize = 16;
+pub(super) const MAX_ROUTES: usize = crate::wire::routes::MAX;
 const TTL: Duration = Duration::from_secs(600);
 
 /// An exact pairing and the network on which hint collection began.
@@ -31,10 +31,29 @@ pub(super) struct InvitationRoutes {
     pub(super) addresses: Vec<SocketAddr>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Manual,
+    Discovery,
+    Saved,
+    Peer,
+}
+
+struct Hint {
+    addr: SocketAddr,
+    until: [Option<Instant>; 4],
+}
+impl Hint {
+    fn current(&self, now: Instant) -> bool {
+        self.until.iter().flatten().any(|end| *end > now)
+    }
+}
+
 #[derive(Default)]
 struct Candidates {
     successful: Option<SocketAddr>,
-    hints: Vec<(SocketAddr, Instant, bool)>,
+    reported: Option<Vec<SocketAddr>>,
+    hints: Vec<Hint>,
 }
 
 pub(crate) struct Routes {
@@ -114,7 +133,7 @@ impl Routes {
         target: &Target,
         routes: &[SocketAddr],
     ) -> Result<()> {
-        self.update(trust, target, routes, false)
+        self.update(trust, target, routes, Source::Manual)
     }
 
     /// Each instance update replaces its previous multicast hints. Identical
@@ -125,7 +144,7 @@ impl Routes {
         target: &Target,
         routes: &[SocketAddr],
     ) -> Result<()> {
-        self.update(trust, target, routes, true)
+        self.update(trust, target, routes, Source::Discovery)
     }
 
     fn update(
@@ -133,7 +152,7 @@ impl Routes {
         trust: &Trust,
         target: &Target,
         routes: &[SocketAddr],
-        discovered: bool,
+        source: Source,
     ) -> Result<()> {
         self.check(trust, target)?;
         if routes.len() > MAX_ROUTES
@@ -147,22 +166,92 @@ impl Routes {
             .collect::<Result<Vec<_>>>()?;
         let entry = self.entries.entry(target.pairing).or_default();
         let now = Instant::now();
-        entry
-            .hints
-            .retain(|(_, expiry, mdns)| *expiry > now && !(discovered && *mdns));
+        // A withdrawal must only remove its own evidence for an address.
+        entry.hints.retain_mut(|hint| {
+            if source != Source::Manual {
+                hint.until[source as usize] = None;
+            }
+            hint.current(now)
+        });
         for route in normalized {
-            if entry.successful == Some(route)
-                || (discovered && entry.hints.iter().any(|(old, _, _)| *old == route))
-            {
+            if entry.successful == Some(route) {
                 continue;
             }
-            entry.hints.retain(|(old, _, _)| *old != route);
-            if entry.hints.len() + usize::from(entry.successful.is_some()) == MAX_ROUTES {
-                entry.hints.remove(0);
+            if let Some(hint) = entry.hints.iter_mut().find(|h| h.addr == route) {
+                hint.until[source as usize] = Some(now + TTL);
+                continue;
             }
-            entry.hints.push((route, now + TTL, discovered));
+            if entry.hints.len() + usize::from(entry.successful.is_some()) == MAX_ROUTES {
+                let oldest = entry
+                    .hints
+                    .iter()
+                    .position(|hint| {
+                        hint.until[Source::Saved as usize].is_none_or(|end| end <= now)
+                    })
+                    .unwrap_or(0);
+                entry.hints.remove(oldest);
+            }
+            let mut hint = Hint {
+                addr: route,
+                until: [None; 4],
+            };
+            hint.until[source as usize] = Some(now + TTL);
+            entry.hints.push(hint);
         }
         Ok(())
+    }
+
+    pub(super) fn report(
+        &mut self,
+        trust: &Trust,
+        target: &Target,
+        addresses: Vec<SocketAddr>,
+    ) -> Result<()> {
+        self.update(trust, target, &addresses, Source::Peer)?;
+        self.entries.get_mut(&target.pairing).unwrap().reported = Some(addresses);
+        Ok(())
+    }
+
+    pub(super) fn restore(
+        &mut self,
+        trust: &Trust,
+        target: &Target,
+        saved: super::node::LearnedRoutes,
+    ) -> Result<()> {
+        self.check(trust, target)?;
+        // A current report always supersedes an earlier disk snapshot.
+        let reported = self
+            .entries
+            .get(&target.pairing)
+            .and_then(|entry| entry.reported.clone())
+            .or(saved.reported);
+        if let Some(mut routes) = reported {
+            routes.retain(|addr| self.network.route(*addr).is_ok());
+            self.update(trust, target, &routes, Source::Peer)?;
+        }
+        if let Some(addr) = saved
+            .successful
+            .and_then(|addr| self.network.route(addr).ok())
+        {
+            self.update(trust, target, &[addr], Source::Saved)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn learned(&self) -> HashMap<PairingId, super::node::LearnedRoutes> {
+        self.entries
+            .iter()
+            .filter(|(_, r)| r.successful.is_some() || r.reported.is_some())
+            .map(|(id, r)| {
+                (
+                    *id,
+                    super::node::LearnedRoutes {
+                        successful: r.successful,
+                        reported: r.reported.clone(),
+                    },
+                )
+            })
+            .collect()
     }
 
     pub(crate) fn succeeded(
@@ -174,7 +263,7 @@ impl Routes {
         self.add(trust, target, &[route])?;
         let route = self.network.route(route)?;
         let entry = self.entries.get_mut(&target.pairing).unwrap();
-        entry.hints.retain(|(a, _, _)| *a != route);
+        entry.hints.retain(|h| h.addr != route);
         entry.successful = Some(route);
         Ok(())
     }
@@ -199,7 +288,7 @@ impl Routes {
                     .hints
                     .iter()
                     .rev()
-                    .filter_map(|&(a, expiry, _)| (expiry > now).then_some(a)),
+                    .filter_map(|h| h.current(now).then_some(h.addr)),
             )
             .collect())
     }

@@ -254,7 +254,7 @@ impl ViewerSession {
 
     /// A phone never registers an owner, directory or incoming command handler.
     pub async fn run_phone(&self) -> Result<(), Error> {
-        if self.link.local_role() != Role::DialOnly {
+        if self.link.local_role() != Role::Viewer {
             return Err(Error::Direction);
         }
         let context = self.link.context();

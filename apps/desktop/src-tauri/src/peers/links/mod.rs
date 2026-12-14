@@ -372,8 +372,8 @@ impl DesktopLinks {
                 let decision = Uuid::new_v4();
                 let kind = match review.enrollment.role {
                     Role::Both => "desktop",
-                    Role::DialOnly => "phone",
-                    Role::AcceptOnly => return Err(Error::Policy),
+                    Role::Viewer => "phone",
+                    Role::AcceptOnly | Role::DialOnly => return Err(Error::Policy),
                 };
                 let reply = Reply::Review {
                     decision,

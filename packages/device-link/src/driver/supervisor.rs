@@ -113,6 +113,10 @@ impl Driver {
         self.stop.cancel();
     }
 
+    pub(crate) fn addresses(&self) -> watch::Receiver<Option<Binding>> {
+        self.binding.clone()
+    }
+
     pub(crate) fn binding(&self) -> Option<Binding> {
         self.binding.borrow().clone()
     }

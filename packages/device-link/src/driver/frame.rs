@@ -13,6 +13,7 @@ use super::{
     Error, Result,
     budget::{Budget, Charge, MAX_FRAME},
     factory::WINDOW,
+    gate::Epoch,
     session::Access,
 };
 use crate::PeerId;
@@ -70,7 +71,11 @@ enum Write {
     Finish,
 }
 type WriteRequest = (Write, oneshot::Sender<Sent>);
-type ReadRequest = (usize, oneshot::Sender<Result<Frame>>);
+type ReadRequest = (
+    usize,
+    Option<tokio::sync::watch::Receiver<Epoch>>,
+    oneshot::Sender<Result<(Frame, Option<Epoch>)>>,
+);
 
 pub(crate) struct Writer {
     limits: Limits,
@@ -130,10 +135,20 @@ impl Writer {
 
 impl Reader {
     pub(crate) async fn read(&mut self, max: usize) -> Result<Frame> {
+        self.read_in(max, None).await.map(|(frame, _)| frame)
+    }
+
+    /// If requested, stamp the network generation at the first byte. A
+    /// partial report cannot carry an address across a path change.
+    pub(crate) async fn read_in(
+        &mut self,
+        max: usize,
+        network: Option<tokio::sync::watch::Receiver<Epoch>>,
+    ) -> Result<(Frame, Option<Epoch>)> {
         self.access.check()?;
         let (reply, done) = oneshot::channel();
         self.tx
-            .try_send((max.min(MAX_FRAME), reply))
+            .try_send((max.min(MAX_FRAME), network, reply))
             .map_err(|_| Error::Retired)?;
         let frame = done.await.map_err(|_| Error::Offline)??;
         self.access.check()?;
@@ -226,7 +241,7 @@ impl NativeWriter {
                     return;
                 }
             };
-            if limits.control {
+            if limits.control && !limits.access.admitted() {
                 let Some(left) = remaining.checked_sub(4 + frame.data.len()) else {
                     let _ = reply.send(Err(Delivery::Unsent(Error::Limit)));
                     return;
@@ -269,7 +284,7 @@ async fn receive(
     if len == 0 || len > max {
         return Err(Error::Limit);
     }
-    if limits.control {
+    if limits.control && !limits.access.admitted() {
         *remaining = remaining.checked_sub(len + 4).ok_or(Error::Limit)?;
     }
     limits.access.check()?;
@@ -284,7 +299,7 @@ async fn receive(
 
 async fn read_loop(mut stream: RecvStream, limits: &Limits, mut rx: mpsc::Receiver<ReadRequest>) {
     let mut remaining = WINDOW as usize;
-    while let Some((max, mut reply)) = rx.recv().await {
+    while let Some((max, network, mut reply)) = rx.recv().await {
         // Waiting for local review or a quiet admitted peer is not a
         // partial frame. The session still owns the negotiation deadline.
         let mut header = [0; 4];
@@ -298,6 +313,7 @@ async fn read_loop(mut stream: RecvStream, limits: &Limits, mut rx: mpsc::Receiv
                 }
             }
         }
+        let generation = network.map(|rx| rx.borrow().clone());
         let result = tokio::select! {
             biased;
             _ = reply.closed() => break,
@@ -305,7 +321,7 @@ async fn read_loop(mut stream: RecvStream, limits: &Limits, mut rx: mpsc::Receiv
                 r.unwrap_or(Err(Error::Timeout)),
         };
         let failed = result.is_err();
-        if reply.send(result).is_err() || failed {
+        if reply.send(result.map(|frame| (frame, generation))).is_err() || failed {
             break;
         }
     }

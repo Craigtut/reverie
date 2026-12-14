@@ -36,13 +36,15 @@ pub enum Role {
     Both,
     DialOnly,
     AcceptOnly,
+    /// Both link directions, viewer streams only. Cannot host invitations.
+    Viewer,
 }
 
 impl Role {
     pub(crate) fn permits(self, direction: Direction) -> bool {
         matches!(
             (self, direction),
-            (Role::Both, _)
+            (Role::Both | Role::Viewer, _)
                 | (Role::DialOnly, Direction::Dial)
                 | (Role::AcceptOnly, Direction::Accept)
         )
@@ -156,7 +158,9 @@ impl Protocols {
     }
 
     pub(super) fn accepted(&self) -> Vec<Vec<u8>> {
-        if self.role.permits(Direction::Accept) {
+        if self.role == Role::Viewer {
+            vec![self.link.clone()]
+        } else if self.role.permits(Direction::Accept) {
             vec![self.pair.clone(), self.link.clone()]
         } else {
             Vec::new()

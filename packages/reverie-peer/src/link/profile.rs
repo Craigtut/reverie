@@ -11,7 +11,7 @@ impl DeviceKind {
     pub fn role(self) -> Role {
         match self {
             Self::Desktop => Role::Both,
-            Self::Phone => Role::DialOnly,
+            Self::Phone => Role::Viewer,
         }
     }
 }
@@ -230,4 +230,9 @@ mod tests {
         enroll.data[0] = 3;
         assert!(owner.enroll(peer, &enroll).is_err());
     }
+}
+
+#[test]
+fn i10_viewer_can_receive_links_without_becoming_an_owner() {
+    assert_eq!(DeviceKind::Phone.role(), Role::Viewer);
 }

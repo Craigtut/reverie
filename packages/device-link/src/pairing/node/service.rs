@@ -23,8 +23,7 @@ use crate::{
     Link, Network, Outcome, PairingId,
     driver::{
         Error, Result,
-        policy::{Direction, Pairing, Protocols, Purpose, Registration},
-        screen::Dial,
+        policy::{Direction, Pairing, Protocols, Registration},
         session::Candidate,
         supervisor::Driver,
     },
@@ -58,6 +57,7 @@ pub(super) struct Service {
     tasks: JoinSet<Completion>,
     network: Network,
     routes: Routes,
+    reports: super::reports::Reports,
     reconnect: Reconnect,
     discovery: DiscoveryTask,
     publish: watch::Sender<Snapshot>,
@@ -85,6 +85,7 @@ impl Service {
             attempt: *attempts.status().borrow(),
             trust: trust.status().borrow().clone(),
             connected: 0,
+            learned: Arc::default(),
             online: Arc::default(),
             incompatible: Arc::default(),
             listening: false,
@@ -111,6 +112,7 @@ impl Service {
             links,
             tasks: JoinSet::new(),
             routes: Routes::new(cfg.network),
+            reports: super::reports::Reports::new(),
             network: cfg.network,
             reconnect: Reconnect::default(),
             discovery: DiscoveryTask::new(cfg.discovery, cfg.network),
@@ -130,9 +132,11 @@ impl Service {
         let connected = self.reconnect.connected();
         let incompatible = self.reconnect.incompatible();
         let discovering = self.discovery.active();
+        let learned = self.routes.learned();
         self.publish.send_if_modified(|snapshot| {
             if snapshot.attempt.revision == attempt.revision
                 && snapshot.trust.sequence == trust.sequence
+                && snapshot.learned.as_ref() == &learned
                 && snapshot.online.as_ref() == connected.as_slice()
                 && snapshot.incompatible.as_ref() == incompatible.as_slice()
                 && snapshot.listening == listening
@@ -147,6 +151,7 @@ impl Service {
                 attempt,
                 trust,
                 connected: connected.len(),
+                learned: Arc::new(learned),
                 online: connected.into(),
                 incompatible: incompatible.into(),
                 listening,
@@ -169,7 +174,11 @@ impl Service {
             Ok(attempt) => Pairing::Join(attempt.host),
             Err(_) => Pairing::Closed,
         };
-        self.reconnect.synchronize(&self.engine.trust);
+        self.reconnect.synchronize(
+            &self.engine.trust,
+            self.engine.local,
+            self.engine.protocols.role,
+        );
         let registry = self.registry(pairing)?;
         self.driver.configure(registry).await?;
         self.discovery
@@ -180,7 +189,8 @@ impl Service {
     }
 
     async fn host(&mut self) -> Result<Invitation> {
-        if !self.engine.protocols.role.permits(Direction::Accept)
+        if self.engine.protocols.role == crate::Role::Viewer
+            || !self.engine.protocols.role.permits(Direction::Accept)
             || self.engine.attempts.current().is_ok()
         {
             return Err(Error::Policy);
@@ -333,6 +343,13 @@ impl Service {
                     });
                 let _ = reply.send(result);
             }
+            Command::Restore(target, saved, reply) => {
+                let result = self
+                    .routes
+                    .restore(&self.engine.trust, &target, saved)
+                    .and_then(|_| self.reconnect.prompt(target.peer, false));
+                let _ = reply.send(result);
+            }
             Command::Refresh(target, addresses, reply) => {
                 let _ = reply.send(self.hint(target, &addresses));
             }
@@ -368,6 +385,7 @@ impl Service {
 
     async fn change_network(&mut self, reply: Option<super::Reply<()>>) -> Result<()> {
         self.routes.change_network();
+        self.reports.network_changed();
         self.engine.attempts.network_changed();
         self.reconnect.invalidate();
         self.discovery.reset().await?;
@@ -413,21 +431,10 @@ impl Service {
         let driver = self.driver.clone();
         let engine = self.engine.clone();
         self.tasks.spawn(async move {
-            let dial = Dial {
-                id: request.request,
-                peer: request.target.peer,
-                purpose: Purpose::Link,
-                address: request.route,
-                cancelled: request.cancel.clone(),
-            };
-            let response = driver.dial(dial).await;
-            request.deferred = matches!(response.result, Err(Error::Deferred));
-            let result = match response.result {
-                Ok(_) if request.cancel.is_cancelled() => Err(Error::Cancelled),
-                Ok(Candidate::Link(link)) if response.id == request.request => {
-                    engine.admit(link).await.map(Box::new)
-                }
-                Ok(_) => Err(Error::Protocol),
+            let response = super::join::reconnect(&driver, &request).await;
+            request.deferred = matches!(response, Err(Error::Deferred));
+            let result = match response {
+                Ok(link) => engine.admit(link).await.map(Box::new),
                 Err(e) => Err(e),
             };
             Completion::Link(result, Origin::Outgoing(request))
@@ -441,7 +448,7 @@ impl Service {
                 match (result, routes) {
                     (Ok(id), Some((_, routes))) => {
                         if let Some(peer) = self.routes.paired(&self.engine.trust, id, routes)? {
-                            self.reconnect.prompt(peer, false)?;
+                            self.reconnect.prompt(peer, true)?;
                         }
                     }
                     (Err(e), Some((attempt, _)))
@@ -460,7 +467,7 @@ impl Service {
                     Origin::Outgoing(_) => return Ok(()),
                 };
                 match result {
-                    Ok(link) => {
+                    Ok(mut link) => {
                         link.reserve(|| ())?;
                         if let Origin::Outgoing(dial) = origin
                             && let Some(route) = link.live.observed_route
@@ -469,7 +476,10 @@ impl Service {
                                 .succeeded(&self.engine.trust, &dial.target, route)?;
                         }
                         let context = link.context();
-                        self.links.try_send(*link).map_err(|_| Error::Deferred)?;
+                        let permit = self.links.try_reserve().map_err(|_| Error::Deferred)?;
+                        self.reports
+                            .start(&mut link, self.network, self.driver.addresses())?;
+                        permit.send(*link);
                         self.reconnect.delivered(context);
                         self.error = None;
                     }
@@ -522,6 +532,15 @@ impl Service {
                 _=network.notified()=>self.change_network(None).await?,
                 status=attempts.changed()=>{status.map_err(|_|Error::Offline)?; self.configure().await?;}
                 status=trust.changed()=>{status.map_err(|_|Error::Store)?;self.configure().await?;}
+                report = self.reports.next() => {
+                    let report = report?;
+                    let context = report.context;
+                    if self.reports.current(&report.epoch) && context.try_reserve(||()).is_ok()
+                        && let Ok(target)=self.routes.target(&self.engine.trust,context.peer())
+                        && target.pairing==context.pairing() {
+                        let _=self.routes.report(&self.engine.trust,&target,report.routes);
+                    }
+                }
                 event=self.discovery.next()=>match event{
                     Some((peer,routes))=>{
                         if let Ok(target) = self.routes.target(&self.engine.trust, peer)
@@ -531,7 +550,7 @@ impl Service {
                             let _ = self.reconnect.prompt(peer, false);
                         }
                     }
-                    None=>self.discovery.reset().await?,
+                    None=>self.discovery.failed().await?,
                 },
                 command=commands.recv()=>match command{Some(cmd)=>self.command(cmd).await?,None=>break},
                 candidate=self.incoming.recv()=>match candidate{Some(c)=>self.incoming(c),None=>return Err(Error::Offline)},
@@ -549,6 +568,7 @@ impl Service {
         self.engine.attempts.network_changed();
         self.driver.stop();
         let mut failed = self.discovery.reset().await.is_err();
+        failed |= !self.reports.shutdown().await;
         while let Some(result) = self.tasks.join_next().await {
             failed |= result.is_err();
         }

@@ -79,7 +79,7 @@ async fn i5_i9_last_hint_survives_capacity_deferral_and_duplicate_sightings() {
     let mut routes = Routes::new(Network::Direct);
     let target = routes.target(&trust, peer).unwrap();
     let mut reconnect = Reconnect::default();
-    reconnect.synchronize(&trust);
+    reconnect.synchronize(&trust, PeerId([1; 32]), Role::DialOnly);
     let hints = (1..=16)
         .map(|port| SocketAddr::from(([192, 168, 0, 1], port)))
         .collect::<Vec<_>>();
@@ -120,6 +120,10 @@ async fn i5_i9_last_hint_survives_capacity_deferral_and_duplicate_sightings() {
         .succeeded(&trust, &retry.target, retry.route)
         .unwrap();
     tokio::time::sleep_until(started + Duration::from_secs(600)).await;
+    // Multicast has an independent lifetime. At this point the manual
+    // offers must all be expired, even those seen again on multicast.
+    assert_eq!(routes.candidates(&trust, peer).unwrap().len(), 16);
+    routes.discovered(&trust, &target, &[]).unwrap();
     assert_eq!(routes.candidates(&trust, peer).unwrap(), [retry.route]);
     assert_eq!(trust.status().borrow().revision, 7);
     assert!(trust.grant(peer).unwrap().record.pairing == target.pairing);
@@ -133,7 +137,7 @@ async fn i5_i9_busy_source_yields_and_withdrawn_hints_cannot_retry() {
     let mut routes = Routes::new(Network::Direct);
     let target = routes.target(&trust, peer).unwrap();
     let mut reconnect = Reconnect::default();
-    reconnect.synchronize(&trust);
+    reconnect.synchronize(&trust, PeerId([1; 32]), Role::DialOnly);
     let busy = SocketAddr::from(([192, 168, 0, 1], 1));
     let other = SocketAddr::from(([192, 168, 0, 2], 2));
     routes.discovered(&trust, &target, &[other, busy]).unwrap();
@@ -167,7 +171,7 @@ async fn i5_discovery_cannot_replace_a_grant_or_bypass_backoff_after_refusal() {
     let mut routes = Routes::new(Network::Direct);
     let grant = trust.grant(peer).unwrap();
     let mut reconnect = Reconnect::default();
-    reconnect.synchronize(&trust);
+    reconnect.synchronize(&trust, PeerId([1; 32]), Role::DialOnly);
     let unknown = PeerId([3; 32]);
     assert!(matches!(
         routes.target(&trust, unknown),
@@ -212,7 +216,7 @@ async fn i5_i9_resume_prompts_once_preserves_backoff_and_cannot_restore_a_route(
     let address = SocketAddr::from(([192, 168, 1, 1], 3));
     routes.add(&trust, &target, &[address]).unwrap();
     let mut plans = Reconnect::default();
-    plans.synchronize(&trust);
+    plans.synchronize(&trust, PeerId([1; 32]), Role::DialOnly);
     plans.prompt(peer, false).unwrap();
     let first = plans.due(Role::DialOnly, &trust, &routes).unwrap();
     assert!(plans.finished(&first));
@@ -231,6 +235,42 @@ async fn i5_i9_resume_prompts_once_preserves_backoff_and_cannot_restore_a_route(
     plans.wake();
     assert!(plans.due(Role::DialOnly, &trust, &routes).is_none());
     assert_eq!(trust.status().borrow().revision, 7);
+    drop(trust);
+    writer.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn i5_i9_disk_observation_survives_churn_but_does_not_count_as_new_success() {
+    let (trust, writer, peer) = saved_peer().await;
+    let mut routes = Routes::new(Network::Direct);
+    let target = routes.target(&trust, peer).unwrap();
+    let prior = "100.64.1.1:54682".parse().unwrap();
+    let hints = (1..=16)
+        .map(|p| SocketAddr::from(([192, 168, 1, 4], p)))
+        .collect::<Vec<_>>();
+    routes
+        .restore(
+            &trust,
+            &target,
+            crate::LearnedRoutes {
+                successful: Some(prior),
+                reported: None,
+            },
+        )
+        .unwrap();
+    routes.discovered(&trust, &target, &hints).unwrap();
+    let remaining = routes.candidates(&trust, peer).unwrap();
+    assert_eq!(remaining.len(), 16);
+    assert!(remaining.contains(&prior));
+    assert_eq!(routes.successful(&trust, peer).unwrap(), None);
+    routes.discovered(&trust, &target, &[]).unwrap();
+    routes.add(&trust, &target, &hints[..1]).unwrap();
+    tokio::time::advance(Duration::from_secs(599)).await;
+    routes.discovered(&trust, &target, &hints[..1]).unwrap();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(routes.candidates(&trust, peer).unwrap(), hints[..1]);
+    routes.discovered(&trust, &target, &[]).unwrap();
+    assert!(routes.candidates(&trust, peer).unwrap().is_empty());
     drop(trust);
     writer.await.unwrap();
 }

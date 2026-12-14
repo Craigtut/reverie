@@ -56,7 +56,7 @@ A must verify 03 before sending 04. D must verify 04 before proceeding. Until th
 
 Only a local action opens a host or join attempt. Only one exists at a time. Any number of bounded freshness exchanges may race while the host is open. Serialize proof processing against the exact open attempt. The first valid proof claims it. A wrong proof for the current fresh exchange ends it. Erase the invitation secret on proof creation or claim and on all exits. Another claimant cannot replace the winner.
 
-An enrollment B is `role:u8 s8(name) s16(data)`. Roles are 0 for both directions, 1 for dial only and 2 for accept only. A joiner cannot be accept only and a host cannot be dial only. Name is 1 to 64 bytes of valid UTF-8 with no Unicode control characters. Data is 0 to 256 opaque bytes. Parse exact bytes without normalization. Each side validates the other enrollment against the authenticated context, including allowed role. Reject self and application uniqueness collisions before display and again at the pending write. Store the validated binding and uniqueness key together with the approved entry.
+An enrollment B is `role:u8 s8(name) s16(data)`. Roles are 0 for both directions, 1 for dial only, 2 for accept only and 3 for a viewer that may establish links in both directions. A joiner cannot be accept only. Neither a dial-only device nor a viewer can host. The role byte remains part of the approved transcript. Older decoders reject unknown roles. Upgrade both builds before pairing. Name is 1 to 64 bytes of valid UTF-8 with no Unicode control characters. Data is 0 to 256 opaque bytes. Parse exact bytes without normalization. Each side validates the other enrollment against the authenticated context, including allowed role. Reject self and application uniqueness collisions before display and again at the pending write. Store the validated binding and uniqueness key together with the approved entry.
 
 ```text
 P = M(secret, "invitation/2" E C Bd)
@@ -135,13 +135,25 @@ Direction is 0 for D opening to A and 1 for A opening to D. No duplicate control
 
 An early opener is judged by the bytes available to the receiver. Native stream creation time alone is not an admission signal. Buffering a stream or reading a partial frame authorizes nothing. Validate the complete opener against the current admission before passing any stream to a handler. A prefix of a frame must never invoke an application callback.
 
-The v1 link profile fixes the opening roles, direction and counts locally. The codes are 1 control, 2 projection, 3 terminal, 4 history and 5 agents. Allow one control and one projection per viewer direction, eight terminals and four history requests per link, and one agents stream between desktop peers opened by the smaller key. Viewers open control, terminal and history. Owners open projection. A dial-only viewer cannot own or exchange agents. All streams together, including negotiation, fit within 32 concurrent stream tasks. Maximum payload is 8 MiB with 16 MiB per peer and 64 MiB total. Applications may impose smaller caps.
+The v1 link profile fixes the opening roles, direction and counts locally. The codes are 1 control, 2 projection, 3 terminal, 4 history and 5 agents. Allow one control and one projection per viewer direction, eight terminals and four history requests per link, and one agents stream between desktop peers opened by the smaller key. Viewers open control, terminal and history. Owners open projection. Roles 1 and 3 cannot own or exchange agents, even when a viewer accepts the connection. All streams together, including negotiation, fit within 32 concurrent stream tasks. Maximum payload is 8 MiB with 16 MiB per peer and 64 MiB total. Applications may impose smaller caps.
+
+### Optional address reports
+
+After the link wins admission, each side that accepts links sends its listening addresses on the original negotiation stream and sends replacements as its endpoint changes. The report uses the ordinary frame prefix. The payload is
+
+```text
+14 recipient_receive_value:b32 connection:b16 count:u8 route[count]
+```
+
+Use the invitation route encoding, order and address policy with 0 to 16 distinct addresses. At most 354 payload bytes. Zero withdraws previous reports. Check the tag, fresh value in constant time, connection ID, count and exact payload before use. The receiver accepts updates only for the current link, grant and local network generation. Reports replace earlier peer claims without changing trust. A malformed frame ends report processing. A silent peer is valid. Never wait for a report before delivering an admitted link. Older link implementations leave this stream idle after admission. Pairing, acceptance and application openers keep their existing bytes.
+
+### Removal
 
 Removal is local. Fence the exact generation under its reservation gate immediately. Serialize the durable removal, then finish session cleanup. Report cleanup failure separately from durability. Report committed, definitely failed or unknown. Either failure keeps access suspended until process exit and warns that restart can restore it. Unknown also blocks later writes until inspection and durable recovery. No wire message can reverse this decision.
 
 ## Test vectors
 
-Hex bytes, without frame prefixes. The synthetic fixture fixes the TLS exporter output E to isolate application calculations. For the invitation set the clock to 1,799,999,880 Unix seconds. Its sole route is 192.168.1.2 on UDP 54682. All role and direction fields refer to D as the dialer. The prefaces are literal ASCII. Recompute tags with the indicated label and the bytes below.
+Hex bytes, without frame prefixes. The synthetic fixture fixes the TLS exporter output E to isolate application calculations. For the invitation set the clock to 1,799,999,880 Unix seconds. Its sole route is 192.168.1.2 on UDP 54682. A reports that address and fd00::2 on the same port. All role and direction fields refer to D as the dialer. The prefaces are literal ASCII. Recompute tags with the indicated label and the bytes below.
 
 ```text
 Kd = d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
@@ -192,8 +204,10 @@ Fa = rx
 L = 8c0394de79399b8f71e8768e8d0cf2ca3b15c23af81465a68fbc5251824e1034
 11/d = 119574306f7554c0b3e9fe25532214882882994bfc8a743fe21242fd68d33f875a
 11/a = 1195efb2364ce504e137ef681747a6388f35ed81db2146407b45bbe1a16160b70a
+12/d = 12606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f
 12/a = 12808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f
 13/d = 13808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa13d2ca844160d58351240f188e57ac40100
+14/a = 14606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7fa13d2ca844160d58351240f188e57ac40204c0a80102d59a06fd000000000000000000000000000002d59a
 ```
 
 Negative cases include replacing one byte in either key, ID, challenge, enrollment or preface, swapping D and A, crossing purposes, reusing the wrong receive value, changing the direction byte, appending a byte to any fixed message and using a length one past a cap. A changed input must fail the original authentication or exact decoding. A fresh valid message at the wrong step must not advance state.

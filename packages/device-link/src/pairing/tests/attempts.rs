@@ -341,6 +341,16 @@ async fn i5_i9_multicast_replacement_expiry_and_route_budget() {
     routes.succeeded(&trust, &target, verified).unwrap();
     routes.add(&trust, &target, &[manual]).unwrap();
     let [lan, overlay] = ["192.168.0.3:1234", "100.64.0.3:1234"].map(|s| s.parse().unwrap());
+    routes
+        .report(&trust, &target, vec![manual, overlay])
+        .unwrap();
+    routes.report(&trust, &target, vec![lan]).unwrap();
+    assert_eq!(
+        routes.candidates(&trust, peer).unwrap(),
+        [verified, lan, manual]
+    );
+    routes.report(&trust, &target, vec![]).unwrap();
+    assert_eq!(routes.candidates(&trust, peer).unwrap(), [verified, manual]);
     for published in [vec![lan, overlay], vec![lan], vec![overlay], vec![]] {
         routes.discovered(&trust, &target, &published).unwrap();
         let remaining = routes.candidates(&trust, peer).unwrap();

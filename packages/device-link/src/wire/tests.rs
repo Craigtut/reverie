@@ -144,6 +144,19 @@ fn i1_i2_i4_i10_transcripts_match_the_standalone_vectors() {
             compare(section, "L", &digest);
             compare(section, "11/d", &tx.accept(Dial, &digest));
             compare(section, "11/a", &tx.accept(Accept, &digest));
+            let recipient = vector(section, "12/d");
+            let addresses = ["192.168.1.2:54682", "[fd00::2]:54682"].map(|a| a.parse().unwrap());
+            compare(
+                section,
+                "14/a",
+                &routes::report(
+                    recipient[1..].try_into().unwrap(),
+                    tx.connection,
+                    &addresses,
+                    Network::Direct,
+                )
+                .unwrap(),
+            );
             let value = vector(section, "12/a");
             compare(
                 section,
@@ -336,4 +349,41 @@ fn i3_an_invitation_copy_and_a_different_invitation_bind_separate_reviews() {
         assert!(a.finish(&nd).is_err());
         assert!(d.finish(&na).is_err());
     }
+}
+
+#[test]
+fn i1_i5_i9_reports_are_bounded_distinct_and_bound_to_the_admitted_connection() {
+    let value = [7; 32];
+    let id = crate::ConnectionId([8; 16]);
+    let direct = Network::Direct;
+    let a = "192.168.0.1:54682".parse().unwrap();
+    let b = "[fd00::1]:54682".parse().unwrap();
+    let encoded = routes::report(&value, id, &[a, b], direct).unwrap();
+    let read = |bytes: &[u8]| routes::parse(bytes, &value, id, direct);
+    assert_eq!(read(&encoded).unwrap(), [a, b]);
+    for end in 0..encoded.len() {
+        assert!(read(&encoded[..end]).is_err());
+    }
+    for offset in 0..49 {
+        let mut changed = encoded.clone();
+        changed[offset] ^= 1;
+        assert!(read(&changed).is_err());
+    }
+    let mut extra = encoded.clone();
+    extra.push(0);
+    assert!(read(&extra).is_err());
+    assert!(routes::report(&value, id, &[a, a], direct).is_err());
+    assert!(routes::report(&value, id, &[a; 17], direct).is_err());
+    assert!(routes::report(&value, id, &["127.0.0.1:1234".parse().unwrap()], direct).is_err());
+    let all: Vec<_> = (1..=16)
+        .map(|port| std::net::SocketAddr::new(b.ip(), port))
+        .collect();
+    let full = routes::report(&value, id, &all, direct).unwrap();
+    assert_eq!(full.len(), routes::FRAME);
+    assert_eq!(read(&full).unwrap(), all);
+    assert!(
+        read(&routes::report(&value, id, &[], direct).unwrap())
+            .unwrap()
+            .is_empty()
+    );
 }

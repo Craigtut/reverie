@@ -693,3 +693,113 @@ async fn i3_i14_cancel_drains_staggered_dials_before_shutdown() {
     assert_eq!(phone.store.writes.load(SeqCst), 0);
     b.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn i5_listener_learns_a_dialable_route_only_after_admission() {
+    let (a, mut left) = Device::new("first", Role::Viewer)
+        .launch(Network::Loopback, Discovery::Off)
+        .await;
+    let (b, mut right) = Device::new("second", Role::Both)
+        .launch(Network::Loopback, Discovery::Off)
+        .await;
+    approve(&a, &b).await;
+    let (x, y) = connected(&mut left, &mut right).await;
+    let id = x.context().pairing();
+    timeout(Duration::from_secs(2), async {
+        while b.reconnect(a.peer()).await == Err(Error::Route) {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("no listener address received from admitted peer");
+    assert_eq!(b.last_route(a.peer()).await, Ok(None));
+    a.network_changed().await.unwrap();
+    y.context().disconnect();
+    b.reconnect(a.peer()).await.unwrap();
+    let (x, y) = connected(&mut left, &mut right).await;
+    assert!(x.context().pairing() == id && y.context().pairing() == id);
+    assert!(b.last_route(a.peer()).await.unwrap().is_some());
+    assert!(matches!(a.host().await, Err(Error::Policy)));
+    assert!(matches!(x.open(Kind::Agents).await, Err(Error::Direction)));
+    assert!(matches!(y.open(Kind::Control).await, Err(Error::Direction)));
+    assert!(x.open(Kind::Control).await.is_ok());
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn i5_reconnect_tries_a_live_alternate_while_the_first_address_is_silent() {
+    let viewer = Device::new("viewer", Role::DialOnly);
+    let (a, mut left) = viewer.launch(Network::Loopback, Discovery::Off).await;
+    let (b, mut right) = Device::new("host", Role::Both)
+        .launch(Network::Loopback, Discovery::Off)
+        .await;
+    approve(&a, &b).await;
+    let (x, _y) = connected(&mut left, &mut right).await;
+    let grant = x.context().pairing();
+    let good = a.last_route(b.peer()).await.unwrap().unwrap();
+    let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    drop(x);
+    a.shutdown().await.unwrap();
+    let (a, mut left) = viewer.launch(Network::Loopback, Discovery::Off).await;
+    let target = a.route_target(b.peer(), grant).await.unwrap();
+    a.hint(target, &[good, silent.local_addr().unwrap()])
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(2), silent.readable())
+        .await
+        .unwrap()
+        .unwrap();
+    let (next, _) = timeout(Duration::from_secs(4), connected(&mut left, &mut right))
+        .await
+        .expect("first route blocked a working alternate");
+    assert!(next.context().pairing() == grant);
+    assert_eq!(a.last_route(b.peer()).await, Ok(Some(good)));
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn i1_i5_simultaneous_restores_deliver_one_stable_link() {
+    let (a, mut left) = Device::new("one", Role::Both)
+        .launch(Network::Loopback, Discovery::Off)
+        .await;
+    let (b, mut right) = Device::new("two", Role::Both)
+        .launch(Network::Loopback, Discovery::Off)
+        .await;
+    approve(&a, &b).await;
+    let (x, y) = connected(&mut left, &mut right).await;
+    let id = x.context().pairing();
+    let known = |status: Snapshot| {
+        status
+            .learned_routes(id)
+            .is_some_and(|r| r.reported.as_ref().is_some_and(|routes| !routes.is_empty()))
+    };
+    tokio::join!(wait(&a, known), wait(&b, known));
+    let ha = a.status().snapshot().learned_routes(id).unwrap().clone();
+    let hb = b.status().snapshot().learned_routes(id).unwrap().clone();
+    a.network_changed().await.unwrap();
+    b.network_changed().await.unwrap();
+    let ta = a.route_target(b.peer(), id).await.unwrap();
+    let tb = b.route_target(a.peer(), id).await.unwrap();
+    x.context().disconnect();
+    y.context().disconnect();
+    let (one, two) = tokio::join!(a.restore_hints(ta, ha), b.restore_hints(tb, hb));
+    one.unwrap();
+    two.unwrap();
+    let (x, y) = connected(&mut left, &mut right).await;
+    assert!(x.context().pairing() == id);
+    assert_eq!(
+        a.last_route(b.peer()).await.unwrap().is_some(),
+        a.peer() < b.peer()
+    );
+    assert_eq!(
+        b.last_route(a.peer()).await.unwrap().is_some(),
+        b.peer() < a.peer()
+    );
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    assert!(x.context().try_reserve(|| ()).is_ok() && y.context().try_reserve(|| ()).is_ok());
+    assert!(left.0.try_recv().is_err() && right.0.try_recv().is_err());
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
+}

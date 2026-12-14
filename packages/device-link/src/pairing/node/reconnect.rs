@@ -21,6 +21,9 @@ pub(super) struct Reconnect {
 
 #[derive(Default)]
 struct Plan {
+    // Let the preferred dial arrive before starting the opposite dial.
+    // No role depends on this delay. Admission still arbitrates collisions.
+    grace: Duration,
     active: Option<LinkContext>,
     incompatible: Option<PairingId>,
     pending: Option<(u64, CancellationToken)>,
@@ -89,15 +92,26 @@ pub(super) struct Outbound {
     pub(super) request: u64,
     pub(super) target: Target,
     pub(super) route: SocketAddr,
+    pub(super) batch: Vec<SocketAddr>,
     pub(super) deferred: bool,
     pub(super) cancel: CancellationToken,
 }
 
 impl Reconnect {
-    pub(super) fn synchronize(&mut self, trust: &Trust) {
+    pub(super) fn synchronize(&mut self, trust: &Trust, local: PeerId, role: Role) {
         self.peers.retain(|peer, _| trust.grant(*peer).is_ok());
-        for (peer, _) in trust.pins() {
-            self.peers.entry(peer).or_default();
+        for (peer, remote) in trust.pins() {
+            let plan = self.peers.entry(peer).or_default();
+            plan.grace = if peer < local
+                && role.permits(Direction::Accept)
+                && remote.permits(Direction::Dial)
+            {
+                // Leave room for the first native retransmission, as the
+                // peer may just have finished pairing on this source.
+                Duration::from_secs(2)
+            } else {
+                Duration::ZERO
+            };
         }
     }
 
@@ -135,7 +149,7 @@ impl Reconnect {
         let now = Instant::now();
         for plan in self.peers.values_mut() {
             if !plan.connected() && plan.pending.is_none() {
-                plan.due = Some(now);
+                plan.due = Some(now + plan.grace);
             }
         }
     }
@@ -155,6 +169,12 @@ impl Reconnect {
 
     pub(super) fn delivered(&mut self, context: LinkContext) {
         if let Some(plan) = self.peers.get_mut(&context.peer()) {
+            // Stop outstanding native dials when a reverse connection is
+            // already usable. A candidate already in admission must finish
+            // through the winner gate, which orders simultaneous links.
+            if let Some((_, cancel)) = &plan.pending {
+                cancel.cancel();
+            }
             plan.active = Some(context);
             plan.incompatible = None;
             plan.due = None;
@@ -167,7 +187,7 @@ impl Reconnect {
     pub(super) fn prompt(&mut self, peer: PeerId, explicit: bool) -> Result<()> {
         let plan = self.peers.get_mut(&peer).ok_or(Error::UnknownPeer)?;
         if !plan.connected() && plan.pending.is_none() && (plan.due.is_none() || explicit) {
-            plan.due = Some(Instant::now());
+            plan.due = Some(Instant::now() + if explicit { Duration::ZERO } else { plan.grace });
         }
         Ok(())
     }
@@ -183,6 +203,7 @@ impl Reconnect {
             }
             if plan.active.take().is_some() && plan.due.is_none() {
                 plan.schedule();
+                plan.due = plan.due.map(|when| when + plan.grace);
             }
             if !plan.due.is_some_and(|deadline| deadline <= now) {
                 continue;
@@ -210,6 +231,14 @@ impl Reconnect {
                 request: self.id,
                 target,
                 route,
+                // Rotate the first candidate across attempts even if the driver is busy.
+                batch: addresses
+                    .iter()
+                    .copied()
+                    .cycle()
+                    .skip_while(|a| *a != route)
+                    .take(addresses.len().min(super::join::PARALLEL))
+                    .collect(),
                 deferred: false,
                 cancel,
             });

@@ -39,7 +39,7 @@ pub(crate) struct Interests {
 
 impl Interests {
     fn published(&self, role: Role, network: Network) -> BTreeSet<SocketAddr> {
-        if role == Role::DialOnly || self.peers.is_empty() {
+        if matches!(role, Role::DialOnly | Role::Viewer) || self.peers.is_empty() {
             return BTreeSet::new();
         }
         self.routes
@@ -96,9 +96,15 @@ impl Browser {
         let (ready, started) = oneshot::channel();
         let (done, stopped) = oneshot::channel();
         std::thread::Builder::new().name("device-link-mdns".into()).spawn(move || {
+            #[cfg(target_vendor="apple")]
+            if role==Role::Viewer {
+                apple::browse(name,network,changes,output,ready);
+                let _=done.send(());
+                return;
+            }
             if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 runtime.block_on(async move {
-                    let Ok(lookup) = MdnsAddressLookup::builder().advertise(role != Role::DialOnly)
+                    let Ok(lookup) = MdnsAddressLookup::builder().advertise(!matches!(role, Role::DialOnly|Role::Viewer))
                         .service_name(name).build(id) else {return};
                     let Ok(mut events) = timeout(Duration::from_secs(2), lookup.subscribe()).await else {return};
                     if ready.send(()).is_err() {return;}
@@ -106,7 +112,10 @@ impl Browser {
                     loop {
                         let next = changes.borrow_and_update().published(role, network);
                         if next != advertised {
-                            lookup.publish(&EndpointData::from(next.clone()));
+                            // Apple's resolver waits for both SRV and TXT. Stock discovery
+                            // omits TXT unless given metadata. Publish only a constant.
+                            let data=EndpointData::from(next.clone()).with_user_data("1".parse().unwrap());
+                            lookup.publish(&data);
                             advertised = next;
                         }
                         loop {
@@ -190,6 +199,11 @@ mod tests {
         interests.peers.push(peer);
         assert!(
             interests
+                .published(Role::Viewer, Network::Direct)
+                .is_empty()
+        );
+        assert!(
+            interests
                 .filter(expired(), Network::Direct)
                 .unwrap()
                 .routes
@@ -207,6 +221,15 @@ mod tests {
     }
 
     #[test]
+    fn i12_mobile_declares_both_scoped_bonjour_types() {
+        let plist = include_str!("../../../../apps/mobile/src-tauri/Info.ios.plist");
+        for channel in [Channel::Development, Channel::Production] {
+            let name = service_name(&Protocols::new("reverie", channel, Role::Viewer).unwrap());
+            assert!(plist.contains(&format!("<string>_{name}._udp</string>")));
+        }
+    }
+
+    #[test]
     fn i12_discovery_names_are_scoped_and_legal_dns_sd_labels() {
         let name = |app, channel| service_name(&Protocols::new(app, channel, Role::Both).unwrap());
         let dev = name("example", Channel::Development);
@@ -216,6 +239,9 @@ mod tests {
         assert!(dev.bytes().all(|c| c.is_ascii_alphanumeric()));
     }
 }
+
+#[cfg(target_vendor = "apple")]
+mod apple;
 
 #[cfg(test)]
 mod live;

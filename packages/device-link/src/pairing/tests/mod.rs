@@ -117,7 +117,7 @@ impl crate::IdentitySource for CountedSource {
     }
 }
 
-struct Node {
+pub(super) struct Node {
     identity_reads: Arc<AtomicUsize>,
     source: Arc<dyn crate::IdentitySource>,
     engine: Engine,
@@ -261,7 +261,7 @@ impl Node {
         .unwrap()
     }
 
-    async fn close(mut self) {
+    pub(super) async fn close(mut self) {
         self.driver.shutdown().await.unwrap();
         drop(self.engine);
         self.writer.await.unwrap();
@@ -318,7 +318,7 @@ async fn ceremony(a: &Node, b: &mut Node) -> (Result<PairingId>, Result<PairingI
     .expect("pairing stalled")
 }
 
-async fn paired(roles: (Role, Role)) -> (Node, Node, PairingId) {
+pub(super) async fn paired(roles: (Role, Role)) -> (Node, Node, PairingId) {
     let a = Node::new(roles.0, "camera").await;
     let mut b = Node::new(roles.1, "receiver").await;
     let (x, y) = ceremony(&a, &mut b).await;
@@ -329,7 +329,7 @@ async fn paired(roles: (Role, Role)) -> (Node, Node, PairingId) {
     (a, b, id)
 }
 
-async fn admit(a: &Node, b: &mut Node) -> (Result<Link>, Result<Link>) {
+pub(super) async fn admit(a: &Node, b: &mut Node) -> (Result<Link>, Result<Link>) {
     let (Candidate::Link(client), Candidate::Link(server)) = a.candidates(b, Purpose::Link).await
     else {
         panic!()

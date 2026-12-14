@@ -60,6 +60,7 @@ impl<'a> Decoder<'a> {
 
 pub(crate) mod invite;
 pub(crate) mod profile;
+pub(crate) mod routes;
 pub(crate) mod transcript;
 
 pub(crate) fn opener(

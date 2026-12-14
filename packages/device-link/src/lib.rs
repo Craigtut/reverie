@@ -53,8 +53,8 @@ pub use pairing::{
     attempt::{AttemptProgress, Phase, Review, Status as AttemptStatus},
     link::{Link, LinkContext},
     node::{
-        Config, Discovery, Identity, Invitation, Join, LinkReceiver, PairedNode, Removal, Snapshot,
-        Status,
+        Config, Discovery, Identity, Invitation, Join, LearnedRoutes, LinkReceiver, PairedNode,
+        Removal, Snapshot, Status,
     },
     routes::Target as RouteTarget,
     streams::{Channel, Kind, ReceiveHalf, SendHalf},

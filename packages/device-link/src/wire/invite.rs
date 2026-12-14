@@ -1,4 +1,4 @@
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 
 use base64ct::{Base64UrlUnpadded as Base64, Encoding};
 use zeroize::Zeroizing;
@@ -39,26 +39,7 @@ impl Invitation {
         out.extend_from_slice(&self.attempt.0);
         out.extend_from_slice(&*self.secret);
         out.extend_from_slice(&self.expires.to_be_bytes());
-        out.push(self.routes.len() as u8);
-        let mut seen = Vec::with_capacity(self.routes.len());
-        for address in &self.routes {
-            let route = network.route(*address)?;
-            if seen.contains(&route) {
-                return Err(Error::Route);
-            }
-            seen.push(route);
-            match route.ip() {
-                IpAddr::V4(ip) => {
-                    out.push(4);
-                    out.extend_from_slice(&ip.octets());
-                }
-                IpAddr::V6(ip) => {
-                    out.push(6);
-                    out.extend_from_slice(&ip.octets());
-                }
-            }
-            out.extend_from_slice(&route.port().to_be_bytes());
-        }
+        super::routes::append(&mut out, &self.routes, network)?;
         Ok(out)
     }
 
@@ -112,24 +93,7 @@ impl Invitation {
         if !(1..=LIFETIME).contains(&expires.saturating_sub(now)) {
             return Err(Error::Timeout);
         }
-        let count = input.byte()? as usize;
-        if !(1..=MAX_ROUTES).contains(&count) {
-            return Err(Error::Limit);
-        }
-        let mut routes = Vec::with_capacity(count);
-        for _ in 0..count {
-            let ip = match input.byte()? {
-                4 => IpAddr::from(input.fixed::<4>()?),
-                6 => IpAddr::from(input.fixed::<16>()?),
-                _ => return Err(Error::Route),
-            };
-            let route = network.route(SocketAddr::new(ip, u16::from_be_bytes(input.fixed()?)))?;
-            if route.ip() != ip || routes.contains(&route) {
-                return Err(Error::Route);
-            }
-            routes.push(route);
-        }
-        input.end()?;
+        let routes = super::routes::read(input, network, 1..=MAX_ROUTES)?;
         Ok(Self {
             host,
             attempt,

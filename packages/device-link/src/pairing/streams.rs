@@ -162,9 +162,11 @@ impl Link {
         };
         let allowed = match kind {
             Kind::Control | Kind::Terminal | Kind::History => {
-                sender != Role::AcceptOnly && receiver != Role::DialOnly
+                sender != Role::AcceptOnly && matches!(receiver, Role::Both | Role::AcceptOnly)
             }
-            Kind::Projection => sender != Role::DialOnly && receiver != Role::AcceptOnly,
+            Kind::Projection => {
+                matches!(sender, Role::Both | Role::AcceptOnly) && receiver != Role::AcceptOnly
+            }
             Kind::Agents => sender == Role::Both && receiver == Role::Both && smaller,
         };
         if !allowed {

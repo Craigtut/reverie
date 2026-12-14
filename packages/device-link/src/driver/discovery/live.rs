@@ -155,3 +155,35 @@ async fn i5_i12_live_address_withdrawal_and_channel_isolation() {
     dev.stop().await;
     prod.stop().await;
 }
+
+#[cfg(target_vendor = "apple")]
+#[tokio::test]
+#[ignore = "uses native Bonjour and a disposable stock publisher on the LAN"]
+async fn i5_native_bonjour_observes_a_known_desktop() {
+    let viewer = disposable_source().0;
+    let publisher = Publisher::start(Channel::Development, viewer).await;
+    let mut browser = Browser::start(
+        viewer,
+        &Protocols::new(APP, Channel::Development, Role::Viewer).unwrap(),
+        Network::Direct,
+        Interests {
+            peers: vec![publisher.peer],
+            routes: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    let result = timeout(Duration::from_secs(20), async {
+        loop {
+            let event = browser.next().await.expect("native browser stopped");
+            assert!(event.peer == publisher.peer);
+            if event.routes.contains(&publisher.lan) {
+                return;
+            }
+        }
+    })
+    .await;
+    browser.shutdown().await.unwrap();
+    publisher.stop().await;
+    result.expect("Bonjour did not resolve the desktop LAN address");
+}

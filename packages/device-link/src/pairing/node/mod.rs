@@ -16,6 +16,7 @@ use crate::{
 };
 mod join;
 mod reconnect;
+mod reports;
 mod service;
 
 pub struct Identity {
@@ -117,6 +118,7 @@ pub struct Snapshot {
     pub attempt: AttemptStatus,
     pub trust: TrustStatus,
     pub connected: usize,
+    pub(super) learned: Arc<std::collections::HashMap<PairingId, LearnedRoutes>>,
     online: Arc<[PairingId]>,
     incompatible: Arc<[PairingId]>,
     pub listening: bool,
@@ -124,7 +126,19 @@ pub struct Snapshot {
     pub last_error: Option<Error>,
 }
 
+/// Direct observations and peer statements are deliberately distinguishable.
+/// Neither can establish trust or authorize a connection.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct LearnedRoutes {
+    pub successful: Option<SocketAddr>,
+    pub reported: Option<Vec<SocketAddr>>,
+}
+
 impl Snapshot {
+    pub fn learned_routes(&self, id: PairingId) -> Option<&LearnedRoutes> {
+        self.learned.get(&id)
+    }
+
     /// Display only. A link can close again before the caller uses it.
     pub fn is_connected(&self, pairing: PairingId) -> bool {
         self.online.contains(&pairing)
@@ -175,6 +189,7 @@ enum Command {
     Cancel(AttemptId, Reply<AttemptProgress>),
     Remove(PairingId, Reply<Removal>),
     RouteTarget(PeerId, PairingId, Reply<crate::RouteTarget>),
+    Restore(crate::RouteTarget, LearnedRoutes, Reply<()>),
     Refresh(crate::RouteTarget, Vec<SocketAddr>, Reply<()>),
     Connect(PeerId, Reply<()>),
     LastRoute(PeerId, Reply<Option<SocketAddr>>),
@@ -328,6 +343,22 @@ impl PairedNode {
         }
         self.call(|r| Command::Refresh(target, addresses.to_vec(), r))
             .await
+    }
+    /// Restore hints from disk. The observed address is still unverified on
+    /// this network. Fresh reports replace older peer assertions.
+    pub async fn restore_hints(
+        &self,
+        target: crate::RouteTarget,
+        saved: LearnedRoutes,
+    ) -> Result<()> {
+        if saved
+            .reported
+            .as_ref()
+            .is_some_and(|r| r.len() > super::routes::MAX_ROUTES)
+        {
+            return Err(Error::Limit);
+        }
+        self.call(|r| Command::Restore(target, saved, r)).await
     }
     /// The address of the last successful outgoing connection to this peer
     /// on the current network, for an application to keep across restarts

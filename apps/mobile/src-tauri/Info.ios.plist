@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_dldcf0216a907af._udp</string>
+		<string>_dlp080c12ed145c._udp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Reverie connects directly to the computers you pair with on your local network.</string>
+</dict>
+</plist>

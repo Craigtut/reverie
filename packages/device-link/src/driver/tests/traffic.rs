@@ -385,3 +385,54 @@ fn i9_max_frame_with_delayed_io_turns() {
             tokio::join!(a.shutdown(), b.shutdown());
         });
 }
+
+#[tokio::test]
+async fn i5_report_split_across_a_network_change_keeps_its_original_generation() {
+    use super::super::gate::Epoch;
+    let key = Identity::disposable();
+    let f = factory();
+    let client = f.bind(&key, None).await.unwrap();
+    let mut host = Node::new(Role::Both);
+    host.pin(key.peer(), Role::Both).await;
+    let target = EndpointAddr::new(iroh::EndpointId::from_bytes(host.id.as_bytes()).unwrap())
+        .with_ip_addr(host.address().await);
+    let conn = client
+        .connect(target, f.protocols.alpn(Purpose::Link))
+        .await
+        .unwrap();
+    let Candidate::Link(mut server) = host.next().await else {
+        panic!()
+    };
+    let (mut tx, _) = conn.open_bi().await.unwrap();
+
+    let before = Epoch::default();
+    let after = Epoch::default();
+    let (network, watch) = tokio::sync::watch::channel(before.clone());
+    let report =
+        crate::wire::routes::report(&[1; 32], ConnectionId([2; 16]), &[], Network::Loopback)
+            .unwrap();
+    tx.write_all(&(report.len() as u32).to_be_bytes())
+        .await
+        .unwrap();
+    tx.write_all(&report[..1]).await.unwrap();
+    let mut control = server.control().await.unwrap();
+    // The charge proves the reader consumed the header. Only then switch
+    // networks and complete the payload of the original frame.
+    let finish = async {
+        timeout(Duration::from_secs(2), async {
+            while host.driver.counts().buffered != report.len() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        network.send_replace(after.clone());
+        tx.write_all(&report[1..]).await.unwrap();
+    };
+    let (read, ()) = tokio::join!(control.reader.read_in(report.len(), Some(watch)), finish);
+    let (frame, generation) = read.unwrap();
+    assert_eq!(frame.bytes(), report.as_slice());
+    assert!(generation.as_ref().unwrap().same(&before));
+    assert!(!generation.unwrap().same(&after));
+    tokio::join!(client.close(), host.shutdown());
+}

@@ -97,6 +97,12 @@ def examples():
         "L": admission,
         "11/d": b"\x11" + mac(e, b"accept/d" + admission),
         "11/a": b"\x11" + mac(e, b"accept/a" + admission),
+        "12/d": bytes([0x12]) + bytes(range(0x60, 0x80)),
+        "14/a": (
+            bytes([0x14]) + bytes(range(0x60, 0x80)) + link["connection"]
+            + bytes([2, 4, 192, 168, 1, 2]) + (54682).to_bytes(2, "big")
+            + bytes([6, 0xFD]) + bytes(14) + bytes([2]) + (54682).to_bytes(2, "big")
+        ),
         "12/a": b"\x12" + receive,
         "13/d": b"\x13" + receive + link["connection"] + bytes([1, 0]),
     })
