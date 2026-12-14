@@ -2,7 +2,7 @@
 //! an independent stream value after checking the other side's acceptance.
 use std::{sync::Arc, time::Duration};
 
-use tokio::time::timeout;
+use tokio::time::timeout_at;
 use zeroize::Zeroizing;
 
 use super::{Engine, exchange::Control, streams::Streams, trust::Grant};
@@ -63,6 +63,8 @@ impl Engine {
         let preferred = (self.local < peer) == (direction == Direction::Dial);
         session.contend(&grant.gate, pairing, preferred)?;
         let lost = session.cancellation();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let mut rejected = None;
         let handshake = async {
             let mut control = Control::begin(
                 &mut session,
@@ -78,7 +80,13 @@ impl Engine {
             }
 
             self.trust.recheck(&grant)?;
-            let digest = self.prefaces(&mut control, &grant).await?;
+            let digest = match self.prefaces(&mut control, &grant).await {
+                Err(Error::VersionMismatch) => {
+                    rejected = Some(control.stream);
+                    return Err(Error::VersionMismatch);
+                }
+                result => result?,
+            };
             self.trust.recheck(&grant)?;
             control
                 .exchange(
@@ -92,12 +100,23 @@ impl Engine {
             self.trust.recheck(&grant)?;
             Ok((control.tx.connection, send, receive, control.stream))
         };
-        let (id, send, receive, control) = tokio::select! {
+        let result = tokio::select! {
             biased;
             _=grant.gate.retired()=>return Err(Error::Retired),
             _=lost.cancelled()=>return Err(Error::Offline),
-            result=timeout(Duration::from_secs(10),handshake)=>result.map_err(|_|Error::Timeout)??,
+            result=timeout_at(deadline, handshake)=>result.map_err(|_|Error::Timeout)?,
         };
+        if let Some(mut stream) = rejected {
+            // A queued preface can be lost on immediate close. End our write
+            // half and let the peer finish reading within the same deadline.
+            // No received bytes can change the local rejection.
+            let _ = timeout_at(deadline, async {
+                let _ = stream.writer.finish().await;
+                let _ = stream.reader.read(33).await;
+            })
+            .await;
+        }
+        let (id, send, receive, control) = result?;
         let live = session.admit(id).await?;
         self.trust.recheck(&grant)?;
         Ok(Link {
@@ -127,15 +146,21 @@ impl Engine {
         let validator = self.validators.clone();
         let record = grant.record.clone();
         let bytes = received.to_vec();
-        self.callbacks
+        let validation = self
+            .callbacks
             .run(move || validator.preface(record.peer, &record.binding, &bytes))
-            .await?;
+            .await;
         self.trust.recheck(grant)?;
+        // Reply on an explicit version mismatch so the dialer can check
+        // its own version. Other policy failures still get no preface.
+        if c.direction == Direction::Accept
+            && matches!(validation, Ok(()) | Err(Error::VersionMismatch))
+        {
+            c.send(&message).await?;
+        }
+        validation?;
         match c.direction {
-            Direction::Accept => {
-                c.send(&message).await?;
-                Ok(c.tx.link_digest(received, &self.preface))
-            }
+            Direction::Accept => Ok(c.tx.link_digest(received, &self.preface)),
             Direction::Dial => Ok(c.tx.link_digest(&self.preface, received)),
         }
     }

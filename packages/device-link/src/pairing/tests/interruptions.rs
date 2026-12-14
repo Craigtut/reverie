@@ -226,3 +226,18 @@ async fn i4_failed_confirmation_leaves_known_activation_unconfirmed() {
 }
 
 mod recovery;
+
+#[tokio::test]
+async fn i6_retry_only_a_definitely_failed_removal_without_reopening_access() {
+    let (a, mut b, id) = paired((Role::Both, Role::Both)).await;
+    let link = admit(&a, &mut b).await.0.unwrap();
+    *a.memory.fail.lock().unwrap() = Some((4, Outcome::Failed, false));
+    assert_eq!(a.engine.trust.remove(id).await, Ok(Outcome::Failed));
+    assert!(link.reserve(|| ()).is_err());
+    assert_eq!(a.engine.trust.remove(id).await, Ok(Outcome::Committed));
+    assert!(a.engine.trust.pins().is_empty());
+    assert!(link.reserve(|| ()).is_err());
+    assert!(a.memory.load().unwrap().retired.contains(&id));
+    assert_eq!(a.engine.trust.remove(id).await, Err(Error::Retired));
+    tokio::join!(a.close(), b.close());
+}

@@ -298,8 +298,8 @@ async fn exercise_recovery() {
     approve(&first, &owner).await;
     let (one, remote_one) = connected(&mut outgoing, &mut incoming).await;
     let id = one.context().pairing();
-    // Both applications would reject a different version. The listener
-    // checks first, so only it can report the reason for the closed link.
+    // Both applications explicitly reject the version. Neither side
+    // should lose its warning or assign it to the other grant.
     for device in [&hub, &other] {
         device.store.incompatible.store(true, SeqCst);
     }
@@ -309,7 +309,7 @@ async fn exercise_recovery() {
     let current = status.snapshot();
     let other_id = current.incompatible[0];
     assert!(id != other_id && current.is_connected(id) && !current.is_connected(other_id));
-    assert!(!second.status().snapshot().version_mismatch(other_id));
+    wait(&second, |s| s.version_mismatch(other_id)).await;
     assert_eq!(current.connected, 1);
     let revision = current.trust.revision;
     // A successful version check must clear the old warning and leave
@@ -323,6 +323,10 @@ async fn exercise_recovery() {
     let current = status.snapshot();
     assert!(two.context().pairing() == other_id && current.is_connected(other_id));
     assert!(!current.version_mismatch(other_id) && current.is_connected(id));
+    wait(&second, |s| {
+        s.is_connected(other_id) && !s.version_mismatch(other_id)
+    })
+    .await;
     assert_eq!(current.trust.revision, revision);
     first.shutdown().await.unwrap();
     wait(&owner, |s| s.connected == 1).await;

@@ -315,6 +315,32 @@ async fn i5_i14_restart_with_stale_route_refresh_keeps_the_grant() {
     refresh_without_sightings(Network::Loopback, Discovery::Off).await;
 }
 
+#[tokio::test]
+async fn i5_i14_a_saved_route_reconnects_a_restarted_dialer_without_an_invitation() {
+    let camera = Device::new("camera", Role::DialOnly);
+    let (a, mut left) = camera.launch(Network::Loopback, Discovery::Off).await;
+    let (b, mut right) = Device::new("receiver", Role::AcceptOnly)
+        .launch(Network::Loopback, Discovery::Off)
+        .await;
+    approve(&a, &b).await;
+    let (x, _y) = connected(&mut left, &mut right).await;
+    let pairing = x.context().pairing();
+    let saved = a.last_route(b.peer()).await.unwrap().expect("dialed route");
+    drop(x);
+    a.shutdown().await.unwrap();
+
+    let (a, mut left) = camera.launch(Network::Loopback, Discovery::Off).await;
+    assert_eq!(a.last_route(b.peer()).await, Ok(None));
+    assert_eq!(a.reconnect(b.peer()).await, Err(Error::Route));
+    let target = a.route_target(b.peer(), pairing).await.unwrap();
+    a.hint(target, &[saved]).await.unwrap();
+    let (x, _) = connected(&mut left, &mut right).await;
+    assert!(x.context().pairing() == pairing);
+    assert_eq!(a.last_route(b.peer()).await, Ok(Some(saved)));
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
+}
+
 #[cfg(feature = "discovery")]
 #[tokio::test]
 #[ignore = "browses multicast on private interfaces without a publisher"]
@@ -554,4 +580,116 @@ async fn i3_i7_retained_invitation_can_only_display_while_its_attempt_is_open() 
     host.shutdown().await.unwrap();
     closed(&last);
     viewer.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn i1_dial_only_peer_sees_exact_version_mismatch_without_admission() {
+    let phone = Device::new("phone", Role::DialOnly);
+    let host = Device::new("host", Role::AcceptOnly);
+    for device in [&phone, &host] {
+        device.store.incompatible.store(true, SeqCst);
+    }
+    let (a, mut left) = phone.launch(Network::Loopback, Discovery::Off).await;
+    let (b, mut right) = host.launch(Network::Loopback, Discovery::Off).await;
+    approve(&a, &b).await;
+    wait(&b, |s| {
+        s.trust.grants.iter().any(|g| s.version_mismatch(g.pairing))
+    })
+    .await;
+    wait(&a, |s| {
+        s.trust.grants.iter().any(|g| s.version_mismatch(g.pairing))
+    })
+    .await;
+    for node in [&a, &b] {
+        assert_eq!(node.status().snapshot().connected, 0);
+    }
+    assert!(left.0.try_recv().is_err() && right.0.try_recv().is_err());
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn i3_i9_silent_first_route_does_not_block_the_valid_route() {
+    let phone = Device::new("phone", Role::DialOnly);
+    let host = Device::new("host", Role::AcceptOnly);
+    let (a, _left) = phone.launch(Network::Loopback, Discovery::Off).await;
+    let (b, _right) = host.launch(Network::Loopback, Discovery::Off).await;
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let invite = b.host().await.unwrap();
+    let mut offer = invite
+        .display(|s| {
+            crate::wire::invite::Invitation::import(
+                s,
+                &invite.protocols,
+                Network::Loopback,
+                a.peer(),
+                crate::pairing::attempt::now().unwrap(),
+            )
+        })
+        .unwrap()
+        .unwrap();
+    offer.routes.insert(0, silent.local_addr().unwrap());
+    let text = offer.display(&invite.protocols, Network::Loopback).unwrap();
+    a.join(&text).await.unwrap();
+    let started = tokio::time::Instant::now();
+    wait(&a, |s| s.attempt.phase == Phase::Reviewing).await;
+    wait(&b, |s| s.attempt.phase == Phase::Reviewing).await;
+    assert!(started.elapsed() < Duration::from_secs(4));
+    assert_eq!(host.store.enrollments.load(SeqCst), 1);
+    assert_eq!(phone.store.enrollments.load(SeqCst), 1);
+    assert_eq!(
+        a.review().await.unwrap().number,
+        b.review().await.unwrap().number
+    );
+    b.cancel(invite.attempt).await.unwrap();
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn i3_i14_cancel_drains_staggered_dials_before_shutdown() {
+    let phone = Device::new("phone", Role::DialOnly);
+    let host = Device::new("host", Role::AcceptOnly);
+    let (a, _left) = phone.launch(Network::Loopback, Discovery::Off).await;
+    let (b, _right) = host.launch(Network::Loopback, Discovery::Off).await;
+    let invite = b.host().await.unwrap();
+    let mut offer = invite
+        .display(|s| {
+            crate::wire::invite::Invitation::import(
+                s,
+                &invite.protocols,
+                Network::Loopback,
+                a.peer(),
+                crate::pairing::attempt::now().unwrap(),
+            )
+        })
+        .unwrap()
+        .unwrap();
+    let first = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let second = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    offer.routes = vec![first.local_addr().unwrap(), second.local_addr().unwrap()];
+    let text = offer.display(&invite.protocols, Network::Loopback).unwrap();
+    a.join(&text).await.unwrap();
+    // Wait for both sockets to have work without relying on scheduler timing.
+    timeout(Duration::from_secs(3), async {
+        first.readable().await.unwrap();
+        second.readable().await.unwrap();
+    })
+    .await
+    .unwrap();
+    let status = timeout(Duration::from_secs(1), a.cancel(invite.attempt))
+        .await
+        .unwrap()
+        .unwrap()
+        .snapshot();
+    assert_eq!(status.phase, Phase::Cancelled);
+    // The desktop gives shutdown eight seconds, including native port release.
+    timeout(Duration::from_secs(8), a.shutdown())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(phone.store.enrollments.load(SeqCst), 0);
+    assert_eq!(host.store.enrollments.load(SeqCst), 0);
+    assert_eq!(phone.store.writes.load(SeqCst), 0);
+    b.shutdown().await.unwrap();
 }

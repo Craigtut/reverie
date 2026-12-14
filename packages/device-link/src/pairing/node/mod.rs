@@ -14,6 +14,7 @@ use crate::{
     PairingId, PeerId, ReleaseChannel, Review, TrustStatus, TrustStore, Validator,
     driver::{self, Error, Result},
 };
+mod join;
 mod reconnect;
 mod service;
 
@@ -110,6 +111,9 @@ pub struct Removal {
 #[derive(Clone)]
 pub struct Snapshot {
     pub revision: u64,
+    /// Changes on wake and after old network targets have been invalidated.
+    /// Applications can then resubmit saved addresses as untrusted hints.
+    pub route_refresh: u64,
     pub attempt: AttemptStatus,
     pub trust: TrustStatus,
     pub connected: usize,
@@ -135,6 +139,11 @@ impl Snapshot {
 #[derive(Clone)]
 pub struct Status(watch::Receiver<Snapshot>);
 impl Status {
+    /// A stopped service retains a final snapshot for diagnostics only.
+    pub fn stopped(&self) -> bool {
+        self.0.has_changed().is_err()
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         self.0.borrow().clone()
     }
@@ -168,6 +177,7 @@ enum Command {
     RouteTarget(PeerId, PairingId, Reply<crate::RouteTarget>),
     Refresh(crate::RouteTarget, Vec<SocketAddr>, Reply<()>),
     Connect(PeerId, Reply<()>),
+    LastRoute(PeerId, Reply<Option<SocketAddr>>),
     NetworkChange(Reply<()>),
 }
 
@@ -318,6 +328,12 @@ impl PairedNode {
         }
         self.call(|r| Command::Refresh(target, addresses.to_vec(), r))
             .await
+    }
+    /// The address of the last successful outgoing connection to this peer
+    /// on the current network, for an application to keep across restarts
+    /// and return through `hint`. Like any hint it never changes trust.
+    pub async fn last_route(&self, peer: PeerId) -> Result<Option<SocketAddr>> {
+        self.call(|r| Command::LastRoute(peer, r)).await
     }
     /// Schedule a dial. Only the link receiver reports successful admission.
     pub async fn reconnect(&self, peer: PeerId) -> Result<()> {

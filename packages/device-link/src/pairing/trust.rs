@@ -1,7 +1,7 @@
 //! A single writer advances the durable revision. Routing hints are never
 //! part of a trust transaction. Readers can only obtain active grant handles.
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, RwLock},
 };
 
@@ -107,6 +107,8 @@ pub(crate) struct Grant {
 
 #[derive(Default)]
 struct Directory {
+    // Only the writer can return an exact fenced ID for another attempt.
+    retryable: HashSet<PairingId>,
     grants: HashMap<PeerId, Arc<Grant>>,
 }
 
@@ -302,7 +304,7 @@ impl Writer {
             }
         }
         let mut next = self.list.clone();
-        let mut saving = None;
+        let saving;
         match edit {
             Edit::Check(peer, binding) => {
                 if self.uncertain {
@@ -325,7 +327,7 @@ impl Writer {
                     return Err(Error::Policy);
                 }
                 guard.saving()?;
-                saving = Some((guard, record.clone(), false));
+                saving = (guard, record.clone(), false);
                 next.entries.push(record);
             }
             Edit::Advance(id, from, to, guard) => {
@@ -351,7 +353,7 @@ impl Writer {
                     row.deadline = None;
                     row.peer_confirmed = from == State::Committed;
                 }
-                saving = Some((guard, row.clone(), false));
+                saving = (guard, row.clone(), false);
             }
             Edit::Confirm(id, guard) => {
                 let row = next
@@ -366,7 +368,7 @@ impl Writer {
                     .ok_or(Error::Retired)?;
                 guard.notifying()?;
                 row.peer_confirmed = true;
-                saving = Some((guard, row.clone(), true));
+                saving = (guard, row.clone(), true);
             }
             Edit::Retire(_) => unreachable!(),
             Edit::Remove(id) => {
@@ -380,23 +382,24 @@ impl Writer {
                 if self.uncertain {
                     return Ok(Outcome::Unknown);
                 }
-            }
-        }
-        let edit = saving
-            .as_ref()
-            .map(|(guard, row, confirming)| (guard, row, *confirming));
-        let outcome = self.commit(next, edit)?;
-        if let Some((guard, row, confirming)) = saving {
-            if outcome == Outcome::Committed && !confirming {
-                if row.state == State::Active {
-                    self.unfinished = None;
-                    self.directory.write().unwrap().publish(row.clone());
-                } else {
-                    self.unfinished = Some((row.pairing, guard.attempt.stop.clone()));
+                let outcome = self.commit(next, None)?;
+                if outcome == Outcome::Failed {
+                    self.directory.write().unwrap().retryable.insert(id);
                 }
+                return Ok(outcome);
             }
-            guard.written(&row, outcome);
         }
+        let (guard, row, confirming) = saving;
+        let outcome = self.commit(next, Some((&guard, &row, confirming)))?;
+        if outcome == Outcome::Committed && !confirming {
+            if row.state == State::Active {
+                self.unfinished = None;
+                self.directory.write().unwrap().publish(row.clone());
+            } else {
+                self.unfinished = Some((row.pairing, guard.attempt.stop.clone()));
+            }
+        }
+        guard.written(&row, outcome);
         Ok(outcome)
     }
 
@@ -579,19 +582,25 @@ impl Trust {
 
     pub(crate) async fn remove(&self, id: PairingId) -> Result<Outcome> {
         // Fence before any wait, including a wait for the storage queue.
-        // Each active grant can enqueue at most one removal.
+        // A retry consumes its permit without recreating a grant or gate.
         let grant = {
             let mut directory = self.directory.write().unwrap();
-            let peer = directory
-                .grants
-                .values()
-                .find(|g| g.record.pairing == id)
-                .ok_or(Error::Retired)?
-                .record
-                .peer;
-            directory.grants.remove(&peer).unwrap()
+            if directory.retryable.remove(&id) {
+                None
+            } else {
+                let peer = directory
+                    .grants
+                    .values()
+                    .find(|g| g.record.pairing == id)
+                    .ok_or(Error::Retired)?
+                    .record
+                    .peer;
+                directory.grants.remove(&peer)
+            }
         };
-        grant.gate.revoke();
+        if let Some(grant) = grant {
+            grant.gate.revoke();
+        }
         let (reply, done) = oneshot::channel();
         self.requests
             .send((Edit::Remove(id), reply))

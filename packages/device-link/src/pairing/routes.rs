@@ -179,6 +179,12 @@ impl Routes {
         Ok(())
     }
 
+    /// The route of the last successful outgoing connection on this network.
+    pub(crate) fn successful(&self, trust: &Trust, peer: PeerId) -> Result<Option<SocketAddr>> {
+        let id = self.target(trust, peer)?.pairing;
+        Ok(self.entries.get(&id).and_then(|entry| entry.successful))
+    }
+
     pub(crate) fn candidates(&self, trust: &Trust, peer: PeerId) -> Result<Vec<SocketAddr>> {
         let id = self.target(trust, peer)?.pairing;
         let Some(entry) = self.entries.get(&id) else {

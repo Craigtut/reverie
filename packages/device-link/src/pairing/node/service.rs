@@ -81,6 +81,7 @@ impl Service {
         let attempts = Attempts::default();
         let (publish, _) = watch::channel(Snapshot {
             revision: 0,
+            route_refresh: 0,
             attempt: *attempts.status().borrow(),
             trust: trust.status().borrow().clone(),
             connected: 0,
@@ -142,6 +143,7 @@ impl Service {
             }
             *snapshot = Snapshot {
                 revision: snapshot.revision + 1,
+                route_refresh: snapshot.route_refresh,
                 attempt,
                 trust,
                 connected: connected.len(),
@@ -247,31 +249,10 @@ impl Service {
         let engine = self.engine.clone();
         let driver = self.driver.clone();
         self.tasks.spawn(async move {
-            let mut result = Err(Error::Route);
-            for (index, &address) in routes.addresses.iter().enumerate() {
-                if let Err(e) = active.check() {
-                    result = Err(e);
-                    break;
-                }
-                let dial = Dial {
-                    id: index as u64,
-                    peer,
-                    purpose: Purpose::Pair,
-                    address,
-                    cancelled: active.stop.child_token(),
-                };
-                match driver.dial(dial).await.result {
-                    Ok(Candidate::Pair(session)) => {
-                        result = engine.pair_for(session, active.clone()).await;
-                        break;
-                    }
-                    Ok(_) => {
-                        result = Err(Error::Protocol);
-                        break;
-                    }
-                    Err(e) => result = Err(e),
-                }
-            }
+            let result = match super::join::select(&driver, &active, &routes.addresses).await {
+                Ok(session) => engine.pair_for(session, active.clone()).await,
+                Err(error) => Err(error),
+            };
             if result.is_err() {
                 active.end(Phase::Failed, None);
             }
@@ -368,11 +349,21 @@ impl Service {
                     });
                 let _ = reply.send(result);
             }
+            Command::LastRoute(peer, reply) => {
+                let _ = reply.send(self.routes.successful(&self.engine.trust, peer));
+            }
             Command::NetworkChange(reply) => {
                 self.change_network(Some(reply)).await?;
             }
         }
         Ok(())
+    }
+
+    fn request_routes(&self) {
+        self.publish.send_modify(|snapshot| {
+            snapshot.revision += 1;
+            snapshot.route_refresh = snapshot.route_refresh.wrapping_add(1);
+        });
     }
 
     async fn change_network(&mut self, reply: Option<super::Reply<()>>) -> Result<()> {
@@ -381,6 +372,7 @@ impl Service {
         self.reconnect.invalidate();
         self.discovery.reset().await?;
         let result = self.configure().await;
+        self.request_routes();
         if let Some(reply) = reply {
             let _ = reply.send(result);
         } else if let Err(error) = result {
@@ -526,7 +518,7 @@ impl Service {
                 _=stop.cancelled()=>break,
                 _=self.links.closed()=>break,
                 _=tick.tick()=>self.tick().await?,
-                _=resumed.notified()=>self.reconnect.wake(),
+                _=resumed.notified()=>{self.reconnect.wake(); self.request_routes();},
                 _=network.notified()=>self.change_network(None).await?,
                 status=attempts.changed()=>{status.map_err(|_|Error::Offline)?; self.configure().await?;}
                 status=trust.changed()=>{status.map_err(|_|Error::Store)?;self.configure().await?;}
