@@ -5,6 +5,7 @@ use std::{sync::Mutex, time::Duration};
 use tokio::time::timeout;
 
 mod effects;
+mod idle;
 
 #[derive(Default)]
 struct Memory {
