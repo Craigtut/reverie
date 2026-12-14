@@ -187,13 +187,10 @@ pub(super) fn machine_id(root: &Path, create: bool) -> io::Result<Uuid> {
 pub(super) use routes::SavedRoutes;
 
 mod routes {
-    //! The last address that reached each paired device, kept apart from trust so
-    //! a device without discovery (an iPhone, or a link over Tailscale) can dial
-    //! again after a restart. A saved route is only a hint: every dial still
-    //! proves the peer's key, so a stale or edited file costs a failed dial and
-    //! nothing else. Losing the file loses nothing a new invitation can't refresh.
+    //! Durable dial hints, keyed by pairing and kept separate from authority.
+    //! An incoming source port is never assumed to be a listening port.
     use crate::session_files as private_files;
-    use device_link::{PairedNode, PairingId, PeerId, Snapshot};
+    use device_link::{LearnedRoutes, PairedNode, PairingId, PeerId, Snapshot};
     use serde::{Deserialize, Serialize};
     use std::{
         collections::HashMap,
@@ -217,11 +214,38 @@ mod routes {
     struct Stored {
         version: u8,
         routes: Vec<(Uuid, SocketAddr)>,
+        #[serde(default)]
+        observed: Vec<(Uuid, SocketAddr)>,
+    }
+
+    const LIMIT: usize = 16;
+    #[derive(Default, Clone, PartialEq, Eq)]
+    struct Saved {
+        observed: Option<SocketAddr>,
+        reported: Vec<SocketAddr>,
+    }
+
+    impl Saved {
+        fn apply(&mut self, learned: &LearnedRoutes) {
+            if let Some(addr) = learned.successful {
+                self.observed = Some(addr);
+            }
+            if let Some(set) = &learned.reported {
+                self.reported = set.iter().copied().take(LIMIT).collect();
+            }
+        }
+
+        fn hints(&self) -> LearnedRoutes {
+            LearnedRoutes {
+                successful: self.observed,
+                reported: Some(self.reported.clone()),
+            }
+        }
     }
 
     pub struct SavedRoutes {
         path: PathBuf,
-        saved: Mutex<HashMap<PairingId, SocketAddr>>,
+        saved: Mutex<HashMap<PairingId, Saved>>,
         dirty: std::sync::atomic::AtomicBool,
     }
 
@@ -240,24 +264,23 @@ mod routes {
         /// Offer each current grant's saved route to the node, which dials any
         /// device that isn't connected. Call after start and on every wake:
         /// the node lets an unconfirmed hint lapse after ten minutes.
-        pub async fn restore(&self, node: &PairedNode) {
+        async fn restore(&self, node: &PairedNode) {
             let grants = active(&node.status().snapshot());
             let routes = {
                 let saved = self.saved.lock().unwrap();
                 grants
                     .into_iter()
-                    .filter_map(|(id, peer)| saved.get(&id).map(|&route| (id, peer, route)))
+                    .filter_map(|(id, peer)| saved.get(&id).map(|entry| (id, peer, entry.hints())))
                     .collect::<Vec<_>>()
             };
             for (id, peer, route) in routes {
                 if let Ok(target) = node.route_target(peer, id).await {
-                    let _ = node.hint(target, &[route]).await;
+                    let _ = node.restore_hints(target, route).await;
                 }
             }
         }
 
-        /// For hosts whose native callbacks notify the node directly. Subscribe
-        /// before restoring so a concurrent network change cannot be missed.
+        /// Subscribe before restoring so a concurrent network change cannot be missed.
         pub async fn follow(&self, node: &PairedNode) {
             let mut status = node.status();
             let mut restored = None;
@@ -272,14 +295,14 @@ mod routes {
                     recheck = tokio::time::Instant::now() + RECHECK;
                 }
                 let grants = active(&snapshot);
-                let mut learned = Vec::new();
-                for &(id, peer) in &grants {
-                    if snapshot.is_connected(id)
-                        && let Ok(Some(route)) = node.last_route(peer).await
-                    {
-                        learned.push((id, route));
-                    }
-                }
+                let learned = grants
+                    .iter()
+                    .filter_map(|&(id, _)| {
+                        snapshot
+                            .learned_routes(id)
+                            .map(|routes| (id, routes.clone()))
+                    })
+                    .collect();
                 self.update(&grants, learned).await;
                 tokio::select! {
                     change = status.changed() => if change.is_err() { return; },
@@ -293,14 +316,17 @@ mod routes {
         async fn update(
             &self,
             grants: &[(PairingId, PeerId)],
-            learned: Vec<(PairingId, SocketAddr)>,
+            learned: Vec<(PairingId, LearnedRoutes)>,
         ) {
             use std::sync::atomic::Ordering::Relaxed;
             let next = {
                 let mut saved = self.saved.lock().unwrap();
                 let before = saved.clone();
                 saved.retain(|id, _| grants.iter().any(|(grant, _)| grant == id));
-                saved.extend(learned);
+                for (id, routes) in learned {
+                    saved.entry(id).or_default().apply(&routes);
+                }
+                saved.retain(|_, entry| entry.observed.is_some() || !entry.reported.is_empty());
                 if *saved == before && !self.dirty.load(Relaxed) {
                     return;
                 }
@@ -324,7 +350,7 @@ mod routes {
             .collect()
     }
 
-    fn read(path: &Path) -> Option<HashMap<PairingId, SocketAddr>> {
+    fn read(path: &Path) -> Option<HashMap<PairingId, Saved>> {
         let mut bytes = Vec::new();
         private_files::read(path)
             .ok()?
@@ -335,23 +361,46 @@ mod routes {
             return None;
         }
         let stored: Stored = serde_json::from_slice(&bytes).ok()?;
-        (stored.version == 1).then(|| {
-            stored
-                .routes
-                .into_iter()
-                .map(|(id, route)| (PairingId::from_bytes(*id.as_bytes()), route))
-                .collect()
-        })
+        let mut saved = HashMap::<PairingId, Saved>::new();
+        let id = |uuid: Uuid| PairingId::from_bytes(*uuid.as_bytes());
+        match stored.version {
+            1 => {
+                for (grant, addr) in stored.routes {
+                    saved.entry(id(grant)).or_default().observed = Some(addr);
+                }
+            }
+            2 => {
+                for (grant, addr) in stored.observed {
+                    saved.entry(id(grant)).or_default().observed = Some(addr);
+                }
+                for (grant, addr) in stored.routes {
+                    let routes = &mut saved.entry(id(grant)).or_default().reported;
+                    if routes.len() >= LIMIT || routes.contains(&addr) {
+                        return None;
+                    }
+                    routes.push(addr);
+                }
+            }
+            _ => return None,
+        }
+        Some(saved)
     }
 
-    fn write(path: &Path, saved: &HashMap<PairingId, SocketAddr>) -> std::io::Result<()> {
-        let stored = Stored {
-            version: 1,
-            routes: saved
-                .iter()
-                .map(|(id, &route)| (Uuid::from_bytes(*id.as_bytes()), route))
-                .collect(),
+    fn write(path: &Path, saved: &HashMap<PairingId, Saved>) -> std::io::Result<()> {
+        let mut stored = Stored {
+            version: 2,
+            routes: Vec::new(),
+            observed: Vec::new(),
         };
+        for (grant, entry) in saved {
+            let id = Uuid::from_bytes(*grant.as_bytes());
+            stored
+                .routes
+                .extend(entry.reported.iter().map(|&addr| (id, addr)));
+            if let Some(addr) = entry.observed {
+                stored.observed.push((id, addr));
+            }
+        }
         private_files::replace(path, &serde_json::to_vec(&stored)?)
     }
 
@@ -359,6 +408,12 @@ mod routes {
     mod tests {
         use super::*;
 
+        fn observed(addr: SocketAddr) -> LearnedRoutes {
+            LearnedRoutes {
+                successful: Some(addr),
+                reported: None,
+            }
+        }
         fn id(n: u8) -> PairingId {
             PairingId::from_bytes([n; 16])
         }
@@ -376,12 +431,28 @@ mod routes {
             routes
                 .update(
                     &[(id(1), peer()), (id(2), peer())],
-                    vec![(id(1), a), (id(2), b)],
+                    vec![(id(1), observed(a)), (id(2), observed(b))],
                 )
                 .await;
             let reopened = SavedRoutes::open(dir.path());
-            assert_eq!(reopened.saved.lock().unwrap().get(&id(1)), Some(&a));
-            assert_eq!(reopened.saved.lock().unwrap().get(&id(2)), Some(&b));
+            assert_eq!(
+                reopened
+                    .saved
+                    .lock()
+                    .unwrap()
+                    .get(&id(1))
+                    .and_then(|s| s.observed),
+                Some(a)
+            );
+            assert_eq!(
+                reopened
+                    .saved
+                    .lock()
+                    .unwrap()
+                    .get(&id(2))
+                    .and_then(|s| s.observed),
+                Some(b)
+            );
 
             reopened.update(&[(id(2), peer())], Vec::new()).await;
             let pruned = SavedRoutes::open(dir.path());
@@ -396,16 +467,63 @@ mod routes {
             let routes = SavedRoutes::open(&root);
             let grants = [(id(1), peer())];
             let route = "192.168.1.20:47213".parse().unwrap();
-            routes.update(&grants, vec![(id(1), route)]).await;
+            routes.update(&grants, vec![(id(1), observed(route))]).await;
             std::fs::create_dir(&root).unwrap();
-            routes.update(&grants, vec![(id(1), route)]).await;
-            assert_eq!(read(&root.join(FILE)).unwrap().get(&id(1)), Some(&route));
+            routes.update(&grants, vec![(id(1), observed(route))]).await;
+            assert_eq!(
+                read(&root.join(FILE))
+                    .unwrap()
+                    .get(&id(1))
+                    .and_then(|s| s.observed),
+                Some(route)
+            );
+        }
+
+        #[tokio::test]
+        async fn keeps_multiple_addresses_for_one_pairing_across_restart() {
+            let dir = tempfile::tempdir().unwrap();
+            let a = "192.168.1.8:54682".parse().unwrap();
+            let b = "100.64.0.8:54682".parse().unwrap();
+            let routes = SavedRoutes::open(dir.path());
+            routes
+                .update(
+                    &[(id(1), peer())],
+                    vec![(
+                        id(1),
+                        LearnedRoutes {
+                            successful: Some(a),
+                            reported: Some(vec![a, b]),
+                        },
+                    )],
+                )
+                .await;
+            let file: Stored =
+                serde_json::from_slice(&std::fs::read(dir.path().join(FILE)).unwrap()).unwrap();
+            assert_eq!(file.routes.len(), 2);
+            let reopened = SavedRoutes::open(dir.path());
+            assert_eq!(reopened.saved.lock().unwrap()[&id(1)].reported, vec![a, b]);
+            reopened
+                .update(
+                    &[(id(1), peer())],
+                    vec![(
+                        id(1),
+                        LearnedRoutes {
+                            successful: None,
+                            reported: Some(vec![]),
+                        },
+                    )],
+                )
+                .await;
+            let withdrawn = SavedRoutes::open(dir.path());
+            let saved = withdrawn.saved.lock().unwrap();
+            assert_eq!(saved[&id(1)].observed, Some(a));
+            assert!(saved[&id(1)].reported.is_empty());
         }
 
         #[test]
         fn an_unreadable_file_starts_empty() {
             let dir = tempfile::tempdir().unwrap();
-            for bytes in [&b"not json"[..], br#"{"version":2,"routes":[]}"#] {
+            for bytes in [&b"not json"[..], br#"{"version":3,"routes":[]}"#] {
                 std::fs::write(dir.path().join(FILE), bytes).unwrap();
                 assert!(
                     SavedRoutes::open(dir.path())
