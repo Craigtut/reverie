@@ -70,11 +70,36 @@ pub(crate) fn correlate(app: &AppHandle, update: ActivityUpdate) {
         return;
     };
     let _ordered = ingestion.order.lock().unwrap_or_else(|e| e.into_inner());
-    match accept_update(&service, Some(&ingestion.reconciler), &update) {
-        Ok(Some((event, captured))) => publish(app, event, captured),
+    match accept(&service, Some(&ingestion.reconciler), &update) {
+        Ok(Some(accepted)) => {
+            publish(app, accepted.event, accepted.captured);
+            if let Some(t) = accepted.transition {
+                crate::notifications::on_activity(
+                    app,
+                    &service,
+                    t.session_id,
+                    t.prior.as_ref(),
+                    &t.next,
+                );
+            }
+        }
         Ok(None) => {}
         Err(error) => eprintln!("[reverie] activity update failed: {error:#}"),
     }
+}
+
+/// An accepted update: the frontend event, whether it captured a native id,
+/// and the persisted state change it made (for notices).
+struct Accepted {
+    event: SessionActivityEvent,
+    captured: bool,
+    transition: Option<Transition>,
+}
+
+struct Transition {
+    session_id: reverie_core::domain::SessionId,
+    prior: Option<ActivityState>,
+    next: ActivityState,
 }
 
 /// Called before spawn, while old hooks are being revoked. The new baseline
@@ -151,13 +176,22 @@ fn native_id_for(key: &SessionKey, state: &ActivityState) -> String {
     }
 }
 
-/// Returns exactly the accepted snapshot, or nothing for an unbound/stale
-/// update. Event consumers never see the original, unmerged observation.
+#[cfg(test)]
 fn accept_update(
     service: &WorkspaceService,
     reconciler: Option<&ActivityReconciler>,
     update: &ActivityUpdate,
 ) -> anyhow::Result<Option<(SessionActivityEvent, bool)>> {
+    Ok(accept(service, reconciler, update)?.map(|a| (a.event, a.captured)))
+}
+
+/// Returns exactly the accepted snapshot, or nothing for an unbound/stale
+/// update. Event consumers never see the original, unmerged observation.
+fn accept(
+    service: &WorkspaceService,
+    reconciler: Option<&ActivityReconciler>,
+    update: &ActivityUpdate,
+) -> anyhow::Result<Option<Accepted>> {
     let persistence = service.activity();
     match update {
         ActivityUpdate::PermissionAnswered {
@@ -183,7 +217,7 @@ fn accept_update(
             state.status = reverie_core::ActivityStatus::Working;
             state.updated_at.clone_from(answered_at);
             state.sequence = state.sequence.saturating_add(1);
-            accept_update(
+            accept(
                 service,
                 reconciler,
                 &ActivityUpdate::State {
@@ -275,15 +309,21 @@ fn accept_update(
             let Some(saved) = persistence.record(key, merged, *session_boundary)? else {
                 return Ok(None);
             };
-            Ok(Some((
-                SessionActivityEvent::Updated {
+            let transition = Transition {
+                session_id: owner.id,
+                prior: owner.latest_activity,
+                next: saved.state.clone(),
+            };
+            Ok(Some(Accepted {
+                event: SessionActivityEvent::Updated {
                     source: *source,
                     native_session_id: native,
                     state: saved.state,
                     state_timeline: Some(saved.timeline),
                 },
-                saved.captured_native_session,
-            )))
+                captured: saved.captured_native_session,
+                transition: Some(transition),
+            }))
         }
         ActivityUpdate::Removed {
             source,
@@ -298,13 +338,14 @@ fn accept_update(
             if !persistence.clear(key)? {
                 return Ok(None);
             }
-            Ok(Some((
-                SessionActivityEvent::Removed {
+            Ok(Some(Accepted {
+                event: SessionActivityEvent::Removed {
                     source: *source,
                     native_session_id: native_session_id.clone(),
                 },
-                false,
-            )))
+                captured: false,
+                transition: None,
+            }))
         }
     }
 }

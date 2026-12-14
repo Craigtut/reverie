@@ -4,6 +4,7 @@ mod activity_bridge;
 #[cfg(all(debug_assertions, feature = "agent-automation"))]
 mod agent_automation;
 mod agent_trust;
+mod attention;
 #[cfg(target_os = "macos")]
 mod bookmark;
 mod bridge;
@@ -25,6 +26,7 @@ mod dispatch_tap;
 mod git_watch;
 mod keep_awake;
 mod lifecycle;
+mod notifications;
 mod path_env;
 mod peers;
 mod power;
@@ -234,6 +236,7 @@ fn main() {
             // Suspend git status polling while the app is in the background and
             // resume (with an immediate catch-up) when it returns to focus.
             if let tauri::WindowEvent::Focused(focused) = event {
+                notifications::set_window_focused(window.app_handle(), *focused);
                 if let Some(watch) = window.app_handle().try_state::<GitWatch>() {
                     watch.set_active(*focused);
                 }
@@ -281,6 +284,14 @@ fn main() {
             };
             let service = startup.service.clone();
             let repository = startup.repository.clone();
+            // Before the bridge and activity drains start: both deliver notices.
+            notifications::install(
+                app.handle(),
+                service
+                    .snapshot()
+                    .map(|snapshot| snapshot.workspace.notice_preferences)
+                    .unwrap_or_default(),
+            );
 
             #[cfg(windows)]
             if let Some(window) = app.get_webview_window("main") {
@@ -392,6 +403,11 @@ fn main() {
                     });
                 match bridge::start_bridge(socket_path, repo_for_bridge, Some(observer)) {
                     Ok((service, info)) => {
+                        service.set_attention_handler(std::sync::Arc::new(
+                            attention::DesktopAttention {
+                                app: app.handle().clone(),
+                            },
+                        ));
                         let push = service.clone() as std::sync::Arc<dyn HookPushSource>;
                         app.manage(service);
                         app.manage(info);
@@ -586,6 +602,9 @@ fn main() {
             commands::set_session_launch_policy,
             commands::mark_session_viewed,
             commands::set_session_flagged_at,
+            attention::dismiss_session_attention,
+            notifications::commands::set_notice_preferences,
+            notifications::commands::send_test_notice,
             commands::set_session_set_aside_at,
             commands::dismiss_session_reentry,
             commands::resolve_permission,

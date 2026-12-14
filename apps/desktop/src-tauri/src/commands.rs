@@ -920,9 +920,12 @@ pub(crate) fn set_session_launch_policy(
 
 #[tauri::command]
 pub(crate) fn mark_session_viewed(
+    app: AppHandle,
     service: State<'_, WorkspaceService>,
     request: MarkSessionViewedRequest,
 ) -> Result<WorkspaceSnapshot, String> {
+    // Looking at the session is the acknowledgement: clear its notification.
+    crate::notifications::withdraw(&app, request.shell_session_id);
     service
         .mark_session_viewed(request.shell_session_id, request.viewed_at)
         .map_err(|err| err.to_string())
