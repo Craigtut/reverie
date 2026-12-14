@@ -102,6 +102,8 @@ pub(crate) struct PeerSnapshot {
     viewer_epoch: u32,
     #[serde(flatten)]
     devices: Devices,
+    #[serde(rename = "linkStopped")]
+    link_stopped: bool,
     #[serde(rename = "loadFailed")]
     load_failed: bool,
     #[serde(rename = "resetToken", skip_serializing_if = "Option::is_none")]
@@ -115,9 +117,15 @@ pub(crate) fn peer_state<R: tauri::Runtime>(
 ) -> Result<PeerSnapshot, String> {
     let state = peers.main(&window)?;
     if let Some(links) = window.try_state::<links::DesktopLinks>() {
+        let link_stopped = links.stopped();
         return Ok(PeerSnapshot {
             viewer_epoch: state.viewer_epoch,
-            devices: links.devices(local_name()),
+            link_stopped,
+            devices: if link_stopped {
+                Devices::empty(local_name(), None)
+            } else {
+                links.devices(local_name())
+            },
             load_failed: false,
             reset_token: None,
         });
@@ -128,6 +136,7 @@ pub(crate) fn peer_state<R: tauri::Runtime>(
         return Ok(PeerSnapshot {
             viewer_epoch: state.viewer_epoch,
             devices: Devices::empty(local_name(), failure.map(|(message, _)| message)),
+            link_stopped: false,
             load_failed: failed,
             reset_token: failure.and_then(|(_, token)| token),
         });

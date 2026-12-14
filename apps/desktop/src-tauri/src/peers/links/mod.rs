@@ -22,7 +22,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 #[cfg(all(test, feature = "device-link-loopback"))]
 use std::path::Path;
-#[cfg(all(test, feature = "device-link-loopback"))]
 use std::sync::Arc;
 use tauri::{Manager, WebviewWindow};
 use tokio::sync::Mutex;
@@ -170,7 +169,8 @@ fn comparison(number: u32) -> String {
 
 pub(super) struct DesktopLinks {
     terminals: terminal::Terminals,
-    node: PairedNode,
+    node: Arc<PairedNode>,
+    routes: Mutex<Option<tokio::task::JoinHandle<()>>>,
     sessions: Option<reverie_core::peer::link::DesktopSessions>,
     actions: Mutex<Actions>,
 }
@@ -254,7 +254,8 @@ impl DesktopLinks {
         let (node, links) = PairedNode::start(&tokio::runtime::Handle::current(), config).await?;
         Ok((
             Self {
-                node,
+                node: Arc::new(node),
+                routes: Mutex::new(None),
                 sessions: None,
                 terminals: terminal::Terminals::new(tokio::runtime::Handle::current()),
                 actions: Mutex::default(),
@@ -263,7 +264,35 @@ impl DesktopLinks {
         ))
     }
 
+    // Start only after publication, under the startup binding guard. An
+    // unpublished node never spawns a second owner of application work.
+    fn follow_routes(&self, routes: installation::SavedRoutes, runtime: &tokio::runtime::Handle) {
+        let node = self.node.clone();
+        let mut task = self.routes.try_lock().expect("exclusive startup");
+        *task = Some(runtime.spawn(async move {
+            routes.follow(&node).await;
+        }));
+    }
+
+    async fn stop_node(&self) -> Result<(), Error> {
+        let result = self.node.shutdown().await;
+        let mut task = self.routes.lock().await;
+        if let Some(worker) = task.as_mut() {
+            let finished = worker.await;
+            task.take();
+            finished.map_err(|_| Error::Cleanup)?;
+        }
+        result
+    }
+
+    pub(super) fn stopped(&self) -> bool {
+        self.node.status().stopped()
+    }
+
     async fn perform(&self, action: Action) -> Result<Reply, Error> {
+        if self.stopped() {
+            return Err(Error::Offline);
+        }
         // A removal waits for the trust writer, never for a review response.
         if let Action::Remove { pairing } = action {
             let id = PairingId::from_bytes(*pairing.as_bytes());
@@ -489,7 +518,7 @@ pub(crate) fn shutdown<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(
                 return Ok(());
             };
             links.suspend();
-            let result = links.node.shutdown().await;
+            let result = links.stop_node().await;
             if let Some(sessions) = &links.sessions {
                 sessions.wait_stopped().await?
             }

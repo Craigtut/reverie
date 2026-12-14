@@ -403,3 +403,28 @@ mod installation;
 mod restart;
 mod sessions;
 mod versions;
+
+#[tokio::test]
+async fn i14_stopped_service_cannot_report_a_healthy_device_list() {
+    let dir = tempdir().unwrap();
+    let (links, incoming) = DesktopLinks::start(
+        dir.path(),
+        Identity::disposable().unwrap(),
+        machine(),
+        "Studio".into(),
+    )
+    .await
+    .unwrap();
+    drop(incoming);
+    let mut status = links.node.status();
+    timeout(Duration::from_secs(4), async {
+        while status.changed().await.is_ok() {}
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        links.perform(Action::Status).await,
+        Err(Error::Offline)
+    ));
+    links.node.shutdown().await.unwrap();
+}

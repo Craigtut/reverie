@@ -42,6 +42,13 @@ pub fn lock_file(path: &Path, create: bool) -> io::Result<File> {
 }
 
 pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    stage(path, bytes)?.publish()
+}
+
+/// Only publication can affect a reader of the destination or its journal.
+pub(crate) struct Staged<'a>(&'a Path, std::path::PathBuf);
+
+pub(crate) fn stage<'a>(path: &'a Path, bytes: &[u8]) -> io::Result<Staged<'a>> {
     let temporary = path.with_extension("pending");
     let mut file = options()
         .create(true)
@@ -50,9 +57,15 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .open(&temporary)?;
     file.write_all(bytes)?;
     file.sync_all()?;
-    drop(file);
-    fs::rename(temporary, path)?;
-    #[cfg(unix)]
-    File::open(path.parent().unwrap())?.sync_all()?;
-    Ok(())
+    Ok(Staged(path, temporary))
+}
+
+impl Staged<'_> {
+    pub(crate) fn publish(self) -> io::Result<()> {
+        let Self(path, temporary) = self;
+        fs::rename(temporary, path)?;
+        #[cfg(unix)]
+        File::open(path.parent().unwrap())?.sync_all()?;
+        Ok(())
+    }
 }

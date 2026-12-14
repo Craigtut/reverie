@@ -331,6 +331,8 @@ async fn open(
             if !app.manage(links) {
                 return Err(Error::Policy);
             }
+            app.state::<DesktopLinks>()
+                .follow_routes(installation.routes, runtime.handle());
             let _ = installed.changed.set(Box::new(notifier));
             runtime.spawn(service);
             *binding = Ok(());

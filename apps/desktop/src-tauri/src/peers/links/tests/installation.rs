@@ -229,3 +229,66 @@ fn i6_corrupt_saved_files_only_allow_retry_even_when_the_device_key_is_missing()
         assert_eq!(vault.identity.0.lock().unwrap().inserts, 1);
     }
 }
+
+#[tokio::test]
+async fn i5_i14_restart_and_network_change_without_discovery_or_invitation() {
+    let dir = tempdir().unwrap();
+    let other = tempdir().unwrap();
+    let vault = Vault::default();
+    let open = |initiated| {
+        let mut installation = vault.open(dir.path(), initiated).unwrap().unwrap();
+        installation.config.network = Network::Loopback;
+        installation.config.discovery = Discovery::Off;
+        installation
+    };
+    let (host, mut incoming) = DesktopLinks::start(
+        other.path(),
+        Identity::disposable().unwrap(),
+        machine(),
+        "Office".into(),
+    )
+    .await
+    .unwrap();
+    let first = open(true);
+    let (dialer, mut outgoing) = DesktopLinks::bind(first.config).await.unwrap();
+    dialer.follow_routes(first.routes, &tokio::runtime::Handle::current());
+    let id = authorize(&host, &dialer).await;
+    let (x, y) = timeout(Duration::from_secs(9), async {
+        tokio::join!(incoming.recv(), outgoing.recv())
+    })
+    .await
+    .expect("no initial admitted link");
+    let (x, y) = (x.unwrap(), y.unwrap());
+    assert!(x.context().pairing() == id && y.context().pairing() == id);
+    timeout(Duration::from_secs(3), async {
+        while !dir.path().join("link-routes.v1").is_file() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("desktop did not save its admitted route");
+    dialer.stop_node().await.unwrap();
+    drop((dialer, outgoing, x, y));
+    let second = open(false);
+    let (again, mut outgoing) = DesktopLinks::bind(second.config).await.unwrap();
+    again.follow_routes(second.routes, &tokio::runtime::Handle::current());
+    for network_change in [false, true] {
+        let (x, y) = timeout(Duration::from_secs(9), async {
+            tokio::join!(incoming.recv(), outgoing.recv())
+        })
+        .await
+        .expect("no reconnect");
+        let (x, y) = (x.unwrap(), y.unwrap());
+        assert!(x.context().pairing() == id && y.context().pairing() == id);
+        if !network_change {
+            again.node.network_changed().await.unwrap();
+            y.context().disconnect();
+        }
+    }
+    again.node.remove(id).await.unwrap();
+    again.stop_node().await.unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("link-routes.v1")).unwrap()).unwrap();
+    assert_eq!(saved["routes"], serde_json::json!([]));
+    host.node.shutdown().await.unwrap();
+}

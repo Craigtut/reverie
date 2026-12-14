@@ -170,7 +170,9 @@ fn i6_missing_staging_file_after_durable_intent_finishes_removal_on_reopen() {
     let id = list.entries[0].pairing;
     let file = FileStore::open(root, local).unwrap();
     session_files::replace(&root.join(LIST), &encode(local, &list).unwrap()).unwrap();
-    let error = file.install(list.revision, Some(id)).unwrap_err();
+    let path = root.join(INTENT);
+    let staged = session_files::stage(&path, &file.intent(list.revision, id)).unwrap();
+    let error = file.install(Some(staged)).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
     assert!(root.join(INTENT).is_file());
     assert!(
@@ -205,7 +207,7 @@ async fn i6_removal_fences_access_through_file_failure_and_lost_commit_result() 
         }
     }
 
-    for written in [false, true] {
+    for (written, blocked) in [(false, STAGED), (false, INTENT), (true, STAGED)] {
         let dir = tempdir().unwrap();
         let root = dir.path();
         let identity = Identity::disposable().unwrap();
@@ -219,7 +221,7 @@ async fn i6_removal_fences_access_through_file_failure_and_lost_commit_result() 
             Arc::new(LostReply(file))
         } else {
             // Real filesystem error before intent or list replacement.
-            fs::create_dir(root.join(STAGED)).unwrap();
+            fs::create_dir(root.join(blocked).with_extension("pending")).unwrap();
             Arc::new(file)
         };
         let machine = Machine {
@@ -244,7 +246,8 @@ async fn i6_removal_fences_access_through_file_failure_and_lost_commit_result() 
             terminals: crate::peers::links::terminal::Terminals::new(
                 tokio::runtime::Handle::current(),
             ),
-            node,
+            node: Arc::new(node),
+            routes: tokio::sync::Mutex::new(None),
             sessions: None,
             actions: tokio::sync::Mutex::new(Actions::default()),
         };
@@ -287,11 +290,25 @@ async fn i6_removal_fences_access_through_file_failure_and_lost_commit_result() 
                 Err(device_link::Error::Uncertain)
             ));
         }
+        if written {
+            assert!(desktop.perform(Action::Remove { pairing }).await.is_err());
+        } else {
+            fs::remove_dir(root.join(blocked).with_extension("pending")).unwrap();
+            assert!(matches!(
+                desktop.perform(Action::Remove { pairing }).await,
+                Ok(Reply::Removed {
+                    durable: "committed",
+                    suspended: false,
+                    ..
+                })
+            ));
+            assert!(desktop.node.route_target(peer, id).await.is_err());
+        }
         desktop.node.shutdown().await.unwrap();
         let reopened = FileStore::open(root, local).unwrap().load().unwrap();
-        assert_eq!(reopened.retired.contains(&id), written);
-        assert_eq!(reopened.entries.is_empty(), written);
-        assert_eq!(reopened.revision, list.revision + u64::from(written));
+        assert!(reopened.retired.contains(&id));
+        assert!(reopened.entries.is_empty());
+        assert_eq!(reopened.revision, list.revision + 1);
     }
 }
 
@@ -343,4 +360,65 @@ fn i6_interrupted_missing_key_reset_preserves_a_retryable_retired_list() {
     let renewed = owner.snapshot().unwrap();
     owner.clear_if_unchanged(&renewed).unwrap();
     assert!(!root.join(LIST).exists());
+}
+
+#[tokio::test]
+async fn i5_saved_route_is_available_after_the_host_is_offline_for_ten_minutes() {
+    use device_link::{Config, Discovery, Network, PairedNode, ReleaseChannel};
+    use std::{sync::Arc, time::Duration};
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let identity = Identity::disposable().unwrap();
+    let local = identity.peer();
+    let list = fixture(local);
+    let peer = list.entries[0].peer;
+    let id = Uuid::from_bytes(*list.entries[0].pairing.as_bytes());
+    session_files::replace(&root.join(LIST), &encode(local, &list).unwrap()).unwrap();
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let saved = serde_json::json!({"version": 1, "routes": [[id, silent.local_addr().unwrap()]]});
+    session_files::replace(
+        &root.join("link-routes.v1"),
+        &serde_json::to_vec(&saved).unwrap(),
+    )
+    .unwrap();
+    let routes = super::super::installation::SavedRoutes::open(root);
+    let machine = Machine {
+        id: Uuid::new_v4(),
+        kind: DeviceKind::Desktop,
+    };
+    let config = Config {
+        app: "reverie".into(),
+        channel: ReleaseChannel::Development,
+        network: Network::Loopback,
+        discovery: Discovery::Off,
+        identity,
+        enrollment: machine.enrollment("Disposable desktop".into()),
+        preface: machine.preface_bytes(),
+        validators: Arc::new(machine),
+        store: Arc::new(FileStore::open(root, local).unwrap()),
+    };
+    let (node, _incoming) = PairedNode::start(&tokio::runtime::Handle::current(), config)
+        .await
+        .unwrap();
+    let node = Arc::new(node);
+    let dialer = node.clone();
+    let task = tokio::spawn(async move {
+        routes.follow(&dialer).await;
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while node.reconnect(peer).await == Err(device_link::Error::Route) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(605)).await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::resume();
+    assert_eq!(node.reconnect(peer).await, Ok(()));
+    node.shutdown().await.unwrap();
+    task.await.unwrap();
 }

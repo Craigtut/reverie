@@ -361,22 +361,28 @@ impl FileStore {
         read_current(&self.root, self.local)
     }
 
-    fn intend(&self, revision: u64, pairing: PairingId) -> io::Result<()> {
+    fn intent(&self, revision: u64, pairing: PairingId) -> [u8; 56] {
         let mut bytes = [0; 56];
         bytes[..32].copy_from_slice(self.local.as_bytes());
         bytes[32..40].copy_from_slice(&revision.to_be_bytes());
         bytes[40..].copy_from_slice(pairing.as_bytes());
-        session_files::replace(&self.root.join(INTENT), &bytes)
+        bytes
     }
 
-    fn install(&self, revision: u64, removal: Option<PairingId>) -> io::Result<()> {
-        if let Some(id) = removal {
-            self.intend(revision, id)?;
+    #[cfg(test)]
+    fn intend(&self, revision: u64, pairing: PairingId) -> io::Result<()> {
+        session_files::replace(&self.root.join(INTENT), &self.intent(revision, pairing))
+    }
+
+    fn install(&self, intent: Option<session_files::Staged<'_>>) -> io::Result<()> {
+        let removing = intent.is_some();
+        if let Some(staged) = intent {
+            staged.publish()?;
         }
         fs::rename(self.root.join(STAGED), self.root.join(LIST))?;
         #[cfg(unix)]
         File::open(&self.root)?.sync_all()?;
-        if removal.is_some() {
+        if removing {
             clear_intent(&self.root)?;
         }
         Ok(())
@@ -421,7 +427,17 @@ impl TrustStore for FileStore {
         if session_files::replace(&self.root.join(STAGED), &bytes).is_err() {
             return Outcome::Failed;
         }
-        permit.write(|| match self.install(expected, removal) {
+        let path = self.root.join(INTENT);
+        let intent = match removal {
+            Some(id) => match session_files::stage(&path, &self.intent(expected, id)) {
+                Ok(file) => Some(file),
+                Err(_) => return Outcome::Failed,
+            },
+            None => None,
+        };
+        // Once publication begins a directory sync can fail after the
+        // journal is visible. Recovery must inspect it before another write.
+        permit.write(|| match self.install(intent) {
             Ok(()) => Outcome::Committed,
             Err(_) => Outcome::Unknown,
         })
