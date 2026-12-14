@@ -28,6 +28,8 @@ route = 04 ipv4:b4 port:u16 | 06 ipv6:b16 port:u16
 
 Require 1 to 8 distinct routes in order. Use network byte order and reject zero ports and scoped addresses. Normalize mapped IPv4 before export and require the four-byte form on import. Allow RFC 1918, 100.64.0.0/10 and IPv6 unique local addresses. Loopback is available only to isolated tests. Validate the host key, reject self and require the local pairing ALPN. The host sets expiry to current Unix seconds plus 120. Import requires 1 to 120 seconds left. Enforce the earlier of wall clock expiry and a monotonic deadline, even across waits and sleep. Network generation change cancels an attempt. A trusted host invitation can refresh its route hints only.
 
+The joiner can stagger native handshakes to these addresses within the invitation deadline. Only one connection proceeds to freshness and proof. There is no second claim after a failed exchange.
+
 ## Freshness for both purposes
 
 Each side obtains the context ID locally. For pairing it is the attempt ID. For a link it is the pairing ID from an exact active grant to the authenticated key. Never echo an ID in place of consulting local state. Reject a mismatch. Neither a pending nor a committed record can dial or accept a link.
@@ -119,7 +121,9 @@ L = H("link" C connection H(s16(Fd) s16(Fa)))
 | Acceptance | D then A | `11 M(E, "accept/d" L)` or `11 M(E, "accept/a" L)` by sender | 33 |
 | Admission | D then A | `12 receive_value:b32` | 33 |
 
-D validates before sending acceptance. A validates before its preface reply and verifies D's acceptance before sending its own. Each side verifies the peer's acceptance and rechecks its own grant before generating and releasing a fresh receive value. A sends its value only after receiving D's. Install the winner and deliver the link after both values are exchanged and local authority is checked again. An acceptance describes the sender's decision, without proving continued availability or final delivery.
+A validates D's preface and rechecks its grant before replying. It sends its own preface on success or explicit application version mismatch. Other failures get no preface reply. On mismatch the rejecting side finishes its write half and allows the peer to finish reading within the original handshake deadline. It ignores any remaining reply and never sends acceptance. A close alone carries no version information.
+
+D validates before sending acceptance. A verifies D's acceptance before sending its own. Each side verifies the peer's acceptance and rechecks its own grant before generating and releasing a fresh receive value. A sends its value only after receiving D's. Install the winner and deliver the link after both values are exchanged and local authority is checked again. An acceptance describes the sender's decision, without proving continued availability or final delivery.
 
 The first frame of every additional bidirectional stream is exactly 51 bytes.
 

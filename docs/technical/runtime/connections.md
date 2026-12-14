@@ -20,9 +20,13 @@ Earlier SSH pairings do not migrate. Pair again. Reverie leaves the old credenti
 
 Anyone controlling a paired device can see workspace names and statuses, read and control eligible live terminals, and run agents that can change files on the other. This applies to future projects too. Pair only devices you trust at that level.
 
+Each installation saves the last address it successfully dialed for a pairing. If that address still works, reopening the app can reconnect without local discovery. When the address changes and discovery is unavailable, import a new invitation from the same computer to refresh the address. A version warning means both devices need the same app version.
+
 ### Recover saved devices
 
 If the device list fails to load, restore access to the OS credential store and choose **Try again**. When the roster and machine ID are intact but the OS reports the private key is missing, Settings also offers **Reset pairings**. Restore the key if possible. For permanent loss, confirm removal of all local pairings, remove the stale entry on each other computer and pair again. The reset checks the roster, machine ID and missing key a second time before clearing the local list. It leaves workspaces and running agents alone. An unreadable vault or corrupt file only offers retry.
+
+If saving a removal definitely failed, choose **Retry removal** before restarting. Access stays suspended during the retry. If Reverie cannot tell whether the removal was saved, check the device list after restart and remove the device again if it returns. An unexpected stop of the running link service requires an app restart. Reverie does not reload a possibly stale trust list behind the user's back.
 
 ### Trust and capabilities
 
