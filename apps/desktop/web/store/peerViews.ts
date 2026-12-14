@@ -64,6 +64,7 @@ function save(marks: Map<string, number>) {
 export function visibleCompletion(
   state: PeerState | null,
   target: {
+    pairing: string;
     owner: string;
     connection: string;
     sessionId: string;
@@ -72,7 +73,7 @@ export function visibleCompletion(
 ) {
   const workspace = state?.devices.find(
     d =>
-      d.id === target.owner &&
+      d.id === target.pairing &&
       d.phase === 'online' &&
       d.workspace?.machineId === target.owner &&
       d.workspace.control?.connection === target.connection,

@@ -47,7 +47,7 @@ $uninstall = Join-Path $install 'uninstall.exe'
 $marker = Join-Path $install 'reverie-hosts.lock'
 $payloads = @(
     'reverie-desktop.exe', 'ghostty-vt.dll', 'reverie-bridge.exe',
-    'reverie-bridge-preturn-hook.exe', 'reverie-codex-hook.exe', 'reverie-peer.exe'
+    'reverie-bridge-preturn-hook.exe', 'reverie-codex-hook.exe'
 )
 
 function Assert-Signature([string] $Path) {
@@ -96,6 +96,9 @@ function Invoke-Setup([string] $Path, [string] $Options, [int] $Expected) {
 }
 
 function Read-Installation([string] $Version) {
+    if (Test-Path -LiteralPath (Join-Path $install 'reverie-peer.exe')) {
+        throw 'Unexpected legacy relay in the installation.'
+    }
     $entry = Get-ItemProperty -LiteralPath $registry
     if ($entry.DisplayVersion -ne $Version -or $entry.ReverieHostProtocol -ne 1 -or
         !(Test-Path -LiteralPath $marker -PathType Leaf)) {
@@ -253,6 +256,17 @@ try {
         } finally { $lock.Dispose() }
     }
 
+    # Represent the previous development install. A busy relay must block
+    # replacement and a successful upgrade must remove it.
+    $legacy = Join-Path $install 'reverie-peer.exe'
+    [IO.File]::WriteAllText($legacy, 'retired fixture')
+    $lock = [IO.File]::OpenRead($legacy)
+    try {
+        Invoke-Setup $next '/S /NS /UPDATE' 2
+        if ([IO.File]::ReadAllText($legacy) -ne 'retired fixture') {
+            throw 'Setup changed the locked legacy fixture.'
+        }
+    } finally { $lock.Dispose() }
     Invoke-LiveUpgrade $testBinary
     $retired = @(Get-ChildItem -LiteralPath $updates.FullName -Directory -Filter 'payload-*')
     if ($retired.Count -ne 1 -or

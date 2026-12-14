@@ -235,7 +235,13 @@ describe('paired navigation', () => {
     session.activity = 'awaiting_input';
     session.restingSince = '2026-01-01T00:00:00Z';
     const state = { viewerEpoch: 0, localName: 'Laptop', devices: [peer] };
-    const target = { owner: 'Office', connection: 'epoch', terminalId: 'term', sessionId: 's' };
+    const target = {
+      pairing: peer.id,
+      owner: 'Office',
+      connection: 'epoch',
+      terminalId: 'term',
+      sessionId: 's',
+    };
     const read = () => deviceTree(peer, peerViews.getState()).projects[0].topics[0].sessions[0];
     expect(remoteCell(read())).toBe('attention');
     workspace.control.approvals = [];
@@ -244,6 +250,10 @@ describe('paired navigation', () => {
     expect(visibleCompletion(state, { ...target, terminalId: 'old' })).toBe(0);
     const completed = visibleCompletion(state, target);
     expect(completed).toBe(Date.parse(session.restingSince));
+    const linked = { ...state, devices: [{ ...peer, id: 'grant' }] };
+    expect(visibleCompletion(linked, { ...target, pairing: 'grant' })).toBe(completed);
+    expect(visibleCompletion(linked, { ...target, pairing: 'old' })).toBe(0);
+    expect(visibleCompletion(linked, target)).toBe(0);
     markPeerViewed('Studio', 's', completed);
     expect(remoteCell(read())).toBe('finished');
     markPeerViewed('Office', 's', completed);

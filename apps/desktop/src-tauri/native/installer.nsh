@@ -9,7 +9,7 @@
   ; OPEN_EXISTING and GENERIC_WRITE with exclusive sharing. Never truncate
   ; or create a file. Only ERROR_FILE_NOT_FOUND is safe for a new payload.
   ; Setup can start just before the old desktop exits. Give its executable,
-  ; DLL and SSH relay a bounded time to release their handles.
+  ; DLL and helpers a bounded time to release their handles.
   Push $4
   StrCpy $4 30
   ${Do}
@@ -43,7 +43,6 @@
   !insertmacro RequireWritablePayload "$INSTDIR\reverie-bridge.exe"
   !insertmacro RequireWritablePayload "$INSTDIR\reverie-bridge-preturn-hook.exe"
   !insertmacro RequireWritablePayload "$INSTDIR\reverie-codex-hook.exe"
-  !insertmacro RequireWritablePayload "$INSTDIR\reverie-peer.exe"
   Pop $1
   Pop $0
 !macroend
@@ -51,10 +50,21 @@
 ; Detached hosts run from private images. Their agent commands still refer
 ; to the installed helpers. Preserve that contract for in-place updates.
 !macro NSIS_HOOK_PREINSTALL
+  Var /GLOBAL RetirePeerRelay
+  StrCpy $RetirePeerRelay 0
   Push $2
   Push $3
   ReadRegStr $2 SHCTX "${MANUPRODUCTKEY}" ""
   ReadRegDWORD $3 SHCTX "${UNINSTKEY}" "ReverieHostProtocol"
+  ; Only an existing installation of this product owns the old relay.
+  ; Check it before writing any payload. Retire it after a successful copy.
+  ${If} $2 == "$INSTDIR"
+  ${AndIf} $3 != ""
+  ${AndIf} ${FileExists} "$INSTDIR\reverie-hosts.lock"
+  ${AndIf} ${FileExists} "$INSTDIR\reverie-peer.exe"
+    !insertmacro RequireWritablePayload "$INSTDIR\reverie-peer.exe"
+    StrCpy $RetirePeerRelay 1
+  ${EndIf}
   ${If} $2 != "$INSTDIR"
     ${If} $2 != ""
       !insertmacro RequireWritablePayload "$2\reverie-hosts.lock"
@@ -68,6 +78,14 @@
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
+  ${If} $RetirePeerRelay == 1
+    ClearErrors
+    Delete "$INSTDIR\reverie-peer.exe"
+    ${If} ${Errors}
+      SetErrorLevel 2
+      Abort "Setup could not remove the old device relay."
+    ${EndIf}
+  ${EndIf}
   ; Never reopen the marker for writing when a compatible host holds it.
   ClearErrors
   ${IfNot} ${FileExists} "$INSTDIR\reverie-hosts.lock"

@@ -48,12 +48,7 @@ const host = hostTriple();
 const triple = flag('triple', process.env.TAURI_ENV_TARGET_TRIPLE || host);
 const suffix = triple.includes('windows') ? '.exe' : '';
 
-const BINS = [
-  'reverie-bridge',
-  'reverie-bridge-preturn-hook',
-  'reverie-codex-hook',
-  'reverie-peer',
-];
+const BINS = ['reverie-bridge', 'reverie-bridge-preturn-hook', 'reverie-codex-hook'];
 
 // Build the helper crate (produces all its bins). When a non-host triple is
 // requested, build for it so the artifact's arch matches the externalBin label.
@@ -76,10 +71,16 @@ const nextToExeDir = join(
 mkdirSync(binariesDir, { recursive: true });
 mkdirSync(nextToExeDir, { recursive: true });
 
-// Tauri's macOS bundler copies executable files already present next to the
-// desktop binary. A release cache can therefore leak old dev-only binaries into
-// the app even when Cargo no longer builds that target. Keep the release input
-// directory clean before bundling.
+// Tauri can pick up executables left beside the desktop by previous builds.
+// Also remove the old externalBin input left in a cached development tree.
+rmSync(join(binariesDir, `reverie-peer-${triple}${suffix}`), { force: true });
+for (const dir of new Set([
+  nextToExeDir,
+  join(root, 'apps/desktop/src-tauri/target', profile),
+  join(root, 'apps/desktop/src-tauri/target', triple, profile),
+])) {
+  rmSync(join(dir, `reverie-peer${suffix}`), { force: true });
+}
 if (profile === 'release') {
   cleanDevOnlyDesktopBins(join(root, 'apps/desktop/src-tauri/target', 'release'));
   cleanDevOnlyDesktopBins(join(root, 'apps/desktop/src-tauri/target', triple, 'release'));

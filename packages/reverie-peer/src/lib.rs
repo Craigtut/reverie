@@ -2,12 +2,11 @@
 //! No workspace repository, Tauri, PTY, or local supervision dependencies.
 pub mod agents;
 mod control;
+pub mod link;
 mod policy;
 pub use policy::{LaunchPolicy, PermissionMode, SandboxMode};
-pub mod ssh;
 pub mod terminal;
 mod viewer;
-pub mod wire;
 pub use control::*;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant, SystemTime};
@@ -34,7 +33,6 @@ impl Deadline {
             || self.wall.elapsed().map_or(true, |age| age >= self.limit)
     }
 }
-pub use viewer::{Outbox, Phase, Viewing};
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -78,7 +76,7 @@ pub struct Session {
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Workspace {
     pub machine_id: Uuid,
     pub projects: Vec<Project>,
@@ -88,10 +86,4 @@ pub struct Workspace {
     pub control: Option<Control>,
 }
 
-#[derive(Copy, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub enum Installation {
-    Mac,
-    MacDev,
-    Windows,
-    WindowsDev,
-}
+pub use viewer::{Frames, HistoryClient, Input, Phase, Viewer, ViewerSession, Viewing};

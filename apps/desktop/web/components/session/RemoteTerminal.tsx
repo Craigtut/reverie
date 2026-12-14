@@ -65,6 +65,7 @@ export function RemoteTerminal({ target, agent, onFailure }: Props) {
     const pending: TerminalFrame[] = [];
     let fetching = false;
     let refreshHistory = false;
+    let waitingForPaint = false;
     const measure = () => {
       const measured = terminalSurfaceForBounds(viewport.clientWidth, viewport.clientHeight, {
         ...useTerminalStore.getState().terminalSurface,
@@ -79,11 +80,21 @@ export function RemoteTerminal({ target, agent, onFailure }: Props) {
       onScrollbackRowCount: () => {},
       onLiveFollow: setFollowing,
       onScrollMetrics: setMetrics,
+      onPaintSample() {
+        if (!waitingForPaint) return;
+        waitingForPaint = false;
+        const painted = generation;
+        // Renderer creation may finish asynchronously. Let ingestion unwind
+        // before telling the owner this grid can receive input.
+        queueMicrotask(() => {
+          if (!closed && painted === generation) finishFrame();
+        });
+      },
       onMissingLiveRows({ generation: requested, startRow, rowCount, totalRows }) {
         if (closed || !peer || requested !== generation) return false;
         // One band at a time keeps fast scrolling from queuing a stream
         // of stale history reads ahead of keystrokes.
-        if (fetching) {
+        if (fetching || !armed) {
           refreshHistory = true;
           return true;
         }
@@ -123,6 +134,10 @@ export function RemoteTerminal({ target, agent, onFailure }: Props) {
         return true;
       },
     });
+    function contextLost() {
+      fail('The terminal display was interrupted. Reopen the session to continue.');
+    }
+    canvas.addEventListener('webglcontextlost', contextLost);
     controllerRef.current = controller;
     controller.attach({ canvas, input, viewport, spacer: spacerRef.current });
     controller.setThemeColors(TERMINAL_THEME[useUiStore.getState().theme]);
@@ -150,7 +165,9 @@ export function RemoteTerminal({ target, agent, onFailure }: Props) {
       armed = false;
       generation = -1;
       setReady(false);
+      if (pending.length) peer?.received(null);
       pending.length = 0;
+      waitingForPaint = false;
       clearTimeout(timeout);
       timeout = window.setTimeout(
         () => fail('The remote terminal did not send a matching screen.'),
@@ -163,11 +180,29 @@ export function RemoteTerminal({ target, agent, onFailure }: Props) {
       if (closed || !pending.length) return;
       try {
         controller.setLiveGeneration(generation, 'peer', true);
+        const requirePaint = !armed;
+        // A scroll during resize can remount the old grid. Its renderer can
+        // require history that the owner only sends after this first paint.
+        if (requirePaint && !firstScreen) controller.resetRenderer('remote_resize');
+        waitingForPaint = requirePaint;
         controller.ingestFrames('peer', pending.splice(0), true);
+        if (!requirePaint) finishFrame();
+      } catch {
+        fail('Could not display the remote terminal.');
+      }
+    }
+    function finishFrame() {
+      try {
+        peer?.received(generation);
         if (!armed) {
           armed = true;
           clearTimeout(timeout);
           setReady(true);
+          fitViewport();
+          if (refreshHistory && !fetching) {
+            refreshHistory = false;
+            controller.schedulePaintWindow();
+          }
           if (firstScreen) {
             firstScreen = false;
             if (document.activeElement === initialFocus || document.activeElement === document.body)
@@ -198,20 +233,23 @@ export function RemoteTerminal({ target, agent, onFailure }: Props) {
       try {
         const decoded = decodeTerminalFrame(bytes);
         const { frame } = decoded;
-        if (decoded.generation < generation) return;
+        if (decoded.generation < generation) return peer?.received(null);
         if (
           !frame.cols ||
           !frame.scrollback?.viewportRows ||
           !terminalFrameMatchesSurface(frame, controller.getSurface())
         ) {
           if (armed) fail('The terminal size changed on the other computer.');
+          else peer?.received(null);
           return;
         }
         if (decoded.dirty === 'full') {
+          if (armed && decoded.generation !== generation) waitForSeed();
           generation = decoded.generation;
           pending.length = 0;
         } else if (decoded.generation !== generation || (!armed && !pending.length)) {
           if (armed) fail('Lost sync with the remote terminal.');
+          else peer?.received(null);
           return;
         }
         pending.push(frame);
@@ -247,6 +285,9 @@ export function RemoteTerminal({ target, agent, onFailure }: Props) {
         }
         return;
       }
+      // A pushed resize must follow the acknowledgement of the prior grid.
+      // Remeasure when it lands to coalesce changes while the seed is in flight.
+      if (!armed) return;
       // Until the new grid is sent, the current lease and its screen are
       // still valid. A resize that settles back to this grid needs no round trip.
       clearTimeout(resize);
@@ -260,7 +301,7 @@ export function RemoteTerminal({ target, agent, onFailure }: Props) {
           current.fullscreenApp !== next.fullscreenApp
         ) {
           controller.setSurface(next);
-          if (armed) controller.paintCurrent('peer');
+          controller.paintCurrent('peer');
         }
         return;
       }
@@ -280,13 +321,14 @@ export function RemoteTerminal({ target, agent, onFailure }: Props) {
     });
     return () => {
       close();
+      canvas.removeEventListener('webglcontextlost', contextLost);
       controllerRef.current = null;
       observer.disconnect();
       unsubscribeSurface();
       unbind();
       unsubscribe();
       controller.attach({ canvas: null, viewport: null, spacer: null, input: null });
-      // A pending poll or history read can retain this lease after unmount.
+      // A pending frame or history read can retain this lease after unmount.
       // Drop the screen and scrollback before waiting for its reply.
       pending.length = 0;
       controller.dropSession('peer');

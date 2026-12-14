@@ -8,6 +8,12 @@ type Sink = Channel<InvokeResponseBody>;
 const BYTE_LIMIT: usize = 1024 * 1024;
 const FRAME_LIMIT: usize = 64;
 
+struct Watch {
+    frames: Arc<tokio::sync::Notify>,
+    retire: Box<dyn FnOnce() + Send>,
+    reclaim: Option<tokio::sync::mpsc::OwnedPermit<link::Batch>>,
+}
+
 pub(super) struct View {
     pub sink: Option<Sink>,
     // Keep local demand separate from window visibility and guest demand.
@@ -17,6 +23,7 @@ pub(super) struct View {
     awaiting_full: bool,
     remote: Option<Lease>,
     restore_grid: bool,
+    updates: Option<Watch>,
 }
 
 impl View {
@@ -29,6 +36,7 @@ impl View {
             awaiting_full: false,
             remote: None,
             restore_grid: false,
+            updates: None,
         }
     }
 
@@ -37,42 +45,65 @@ impl View {
     }
 
     pub fn disconnect(&mut self) {
+        if let Some(watch) = self.updates.take() {
+            (watch.retire)();
+            watch.frames.notify_one();
+        }
         self.restore_grid |= self.remote.take().is_some();
         self.barrier = None;
     }
 
     pub fn reclaim(&mut self, link: &Link, visible: bool) -> Result<()> {
+        let reserved = self.updates.as_mut().and_then(|watch| watch.reclaim.take());
         self.disconnect();
-        link.send(EngineCommand::SetFrontendActive(self.local_active))?;
-        link.send(EngineCommand::SetWindowVisible(visible))?;
-        if self.restore_grid {
+        let mut commands = vec![
+            EngineCommand::SetFrontendActive(self.local_active),
+            EngineCommand::SetWindowVisible(visible),
+        ];
+        let marker = self.restore_grid.then(|| link.next_id());
+        if let Some(id) = marker {
             let (cols, rows) = self.local_grid;
-            self.resize(link, cols, rows)?;
-            self.restore_grid = false;
-            Ok(())
+            commands.extend(Self::resize_batch(id, cols, rows));
         } else {
-            link.send(EngineCommand::Reseed)
+            commands.push(EngineCommand::Reseed);
         }
+        if let Some(slot) = reserved {
+            slot.send(link::Batch::local(commands));
+        } else if let Some(queue) = link.queue() {
+            queue
+                .try_send(link::Batch::local(commands))
+                .map_err(|_| anyhow::anyhow!("host writer unavailable"))?;
+        } else {
+            // A local-only host or a fresh subscription has no writer yet.
+            for command in commands {
+                link.send(command)?;
+            }
+        }
+        if let Some(id) = marker {
+            self.barrier = Some(id);
+            self.awaiting_full = true;
+        }
+        self.restore_grid = false;
+        Ok(())
     }
 
-    fn resize(&mut self, link: &Link, cols: u16, rows: u16) -> Result<()> {
-        link.send(EngineCommand::Resize {
-            cols,
-            rows,
-            anchor: None,
-        })?;
-        // An empty row request is an ordered marker on existing hosts. Ignore
-        // in-flight frames even if the previous controller used the same grid.
-        let request_id = link.next_id();
-        self.barrier = Some(request_id);
-        self.awaiting_full = true;
-        link.send(EngineCommand::ReadRows {
-            request_id,
-            start_id: 0,
-            count: 0,
-            generation: 0,
-        })?;
-        link.send(EngineCommand::Reseed)
+    // An empty row request is an ordered marker on existing hosts. Ignore
+    // in-flight frames even if the previous controller used the same grid.
+    fn resize_batch(request_id: u64, cols: u16, rows: u16) -> [EngineCommand; 3] {
+        [
+            EngineCommand::Resize {
+                cols,
+                rows,
+                anchor: None,
+            },
+            EngineCommand::ReadRows {
+                request_id,
+                start_id: 0,
+                count: 0,
+                generation: 0,
+            },
+            EngineCommand::Reseed,
+        ]
     }
 
     pub fn barrier(&mut self, id: u64) {
@@ -93,6 +124,9 @@ impl View {
         }
         if let Some(remote) = &mut self.remote {
             remote.push(bytes);
+            if let Some(wake) = &self.updates {
+                wake.frames.notify_one();
+            }
             return None;
         }
         Some((self.sink.clone()?, bytes))
@@ -108,6 +142,7 @@ struct Lease {
     armed: bool,
     overflow: bool,
     oversized: bool,
+    generation: Option<u32>,
 }
 
 // Wire kind 1, generation u32, dirty code 2 (Full).
@@ -119,6 +154,7 @@ impl Lease {
     fn push(&mut self, bytes: Vec<u8>) {
         // A Full supersedes every queued diff, including after an overflow.
         if is_full(&bytes) {
+            self.generation = Some(u32::from_le_bytes(bytes[1..5].try_into().unwrap()));
             self.frames.clear();
             self.bytes = 0;
             self.overflow = false;
@@ -154,35 +190,84 @@ impl TerminalSessionRuntime {
         })
     }
 
-    pub(crate) fn remote(&self, run: Run, cols: u16, rows: u16) -> Result<RemoteTerminal> {
-        ensure!(valid_grid(cols, rows), "invalid terminal grid");
+    pub(crate) fn attach_link(
+        &self,
+        request: reverie_core::peer::link::Attach<'_>,
+    ) -> Result<RemoteTerminal, device_link::Error> {
+        let reverie_core::peer::link::Attach {
+            run,
+            cols,
+            rows,
+            frames,
+            lease,
+            permit,
+        } = request;
+        self.enqueue_attach(
+            run,
+            (cols, rows),
+            frames,
+            move || lease.retire(),
+            |queue, batch| permit.accept(queue, batch),
+        )
+    }
+
+    fn enqueue_attach(
+        &self,
+        run: Run,
+        (cols, rows): (u16, u16),
+        frames: Arc<tokio::sync::Notify>,
+        retire: impl FnOnce() + Send + 'static,
+        insert: impl FnOnce(
+            &tokio::sync::mpsc::Sender<link::Batch>,
+            link::Batch,
+        ) -> Result<(), device_link::Error>,
+    ) -> Result<RemoteTerminal, device_link::Error> {
+        use device_link::Error;
+        if !valid_grid(cols, rows) {
+            return Err(Error::Policy);
+        }
         let _guard = self.lifecycle.lock().unwrap();
-        self.require_resolved(run.session_id)?;
-        let link = self.link(run.terminal_id)?;
+        self.require_resolved(run.session_id)
+            .map_err(|_| Error::Retired)?;
+        let link = self.link(run.terminal_id).map_err(|_| Error::Retired)?;
         let mut view = link.view.lock().unwrap();
-        ensure!(
-            self.is_current_terminal_for_session(Some(run.session_id), run.terminal_id),
-            "terminal run changed"
-        );
-        ensure!(
-            !(view.local_active && self.window_visible()),
-            "terminal is active locally"
-        );
-        ensure!(!view.remote_active(), "terminal already controlled");
+        if view.remote_active() || (view.local_active && self.window_visible()) {
+            return Err(Error::Deferred);
+        }
+        link.start_writer().map_err(|_| Error::Offline)?;
+        let queue = link.queue().ok_or(Error::Offline)?;
+        // Reserve the eventual restore before accepting this controller.
+        // Broadcasts and local row requests may fill every other slot.
+        let reclaim = queue
+            .clone()
+            .try_reserve_owned()
+            .map_err(|_| Error::Deferred)?;
         let id = link.next_id();
+        let marker = link.next_id();
+        let mut commands = vec![
+            EngineCommand::SetWindowVisible(true),
+            EngineCommand::SetFrontendActive(true),
+        ];
+        commands.extend(View::resize_batch(marker, cols, rows));
+        let batch = self.remote_batch(run, commands);
+        let current = self.current_terminal_by_session.lock().unwrap();
+        if current.get(&run.session_id) != Some(&run.terminal_id) {
+            return Err(Error::Retired);
+        }
+        insert(&queue, batch)?;
         view.remote = Some(Lease {
             cols,
             id,
             ..Lease::default()
         });
-        let result = link
-            .send(EngineCommand::SetWindowVisible(true))
-            .and_then(|_| link.send(EngineCommand::SetFrontendActive(true)))
-            .and_then(|_| view.resize(&link, cols, rows));
-        if let Err(error) = result {
-            let _ = view.reclaim(&link, self.window_visible());
-            return Err(error);
-        }
+        view.barrier = Some(marker);
+        view.awaiting_full = true;
+        view.updates = Some(Watch {
+            frames,
+            retire: Box::new(retire),
+            reclaim: Some(reclaim),
+        });
+        drop(current);
         drop(view);
         Ok(RemoteTerminal {
             runtime: self.clone(),
@@ -190,6 +275,16 @@ impl TerminalSessionRuntime {
             run,
             id,
         })
+    }
+
+    fn remote_batch(&self, run: Run, commands: Vec<EngineCommand>) -> link::Batch {
+        let runs = self.current_terminal_by_session.clone();
+        link::Batch {
+            commands,
+            current: Some(Box::new(move || {
+                runs.lock().unwrap().get(&run.session_id) == Some(&run.terminal_id)
+            })),
+        }
     }
 
     pub(super) fn local_write(
@@ -233,6 +328,109 @@ impl RemoteTerminal {
         Ok(view)
     }
 
+    pub(crate) fn accept_link_action(
+        &self,
+        generation: u32,
+        action: reverie_peer::terminal::TerminalAction,
+        permit: &reverie_core::peer::link::TerminalPermit<'_>,
+    ) -> Result<reverie_core::peer::link::HostReply, device_link::Error> {
+        self.enqueue_action(generation, action, |queue, batch| {
+            permit.accept(queue, batch)
+        })
+    }
+
+    fn enqueue_action(
+        &self,
+        generation: u32,
+        action: reverie_peer::terminal::TerminalAction,
+        insert: impl FnOnce(
+            &tokio::sync::mpsc::Sender<link::Batch>,
+            link::Batch,
+        ) -> Result<(), device_link::Error>,
+    ) -> Result<reverie_core::peer::link::HostReply, device_link::Error> {
+        use device_link::Error;
+        use reverie_peer::terminal::TerminalAction;
+        let mut view = self.view().map_err(|_| device_link::Error::Retired)?;
+        let lease = view.remote.as_ref().ok_or(device_link::Error::Retired)?;
+        let current = self.runtime.current_terminal_by_session.lock().unwrap();
+        if !lease.armed
+            || lease.overflow
+            || lease.oversized
+            || view.barrier.is_some()
+            || view.awaiting_full
+            || lease.generation != Some(generation)
+            || current.get(&self.run.session_id) != Some(&self.run.terminal_id)
+        {
+            return Err(device_link::Error::Retired);
+        }
+        let queue = self.link.queue().ok_or(Error::Offline)?;
+        let request_id = self.link.next_id();
+        let history = matches!(action, TerminalAction::History { .. });
+        let mut pending = None;
+        let mut resize = None;
+        let commands = match action {
+            TerminalAction::Resize { cols, rows } => {
+                resize = Some(cols);
+                View::resize_batch(request_id, cols, rows).into()
+            }
+            other => {
+                let command = match other {
+                    TerminalAction::Input { input } => EngineCommand::Input {
+                        request_id,
+                        bytes: input.into_bytes(),
+                    },
+                    TerminalAction::Paste { text } => EngineCommand::PasteText { request_id, text },
+                    TerminalAction::History {
+                        start_id,
+                        count,
+                        generation,
+                    } => {
+                        let budget = (BYTE_LIMIT - 17) / (2 + 16 * usize::from(lease.cols));
+                        EngineCommand::ReadRows {
+                            request_id,
+                            start_id,
+                            count: (count as usize).min(budget),
+                            generation,
+                        }
+                    }
+                    _ => return Err(Error::Protocol),
+                };
+                pending = Some(self.link.pending(request_id));
+                vec![command]
+            }
+        };
+        let run = self.run;
+        let batch = self.runtime.remote_batch(run, commands);
+        insert(&queue, batch)?;
+        if let Some(cols) = resize {
+            view.remote = Some(Lease {
+                cols,
+                id: self.id,
+                ..Lease::default()
+            });
+            view.barrier = Some(request_id);
+            view.awaiting_full = true;
+        }
+        let runtime = self.runtime.clone();
+        Ok(Box::new(move || {
+            let Some(pending) = pending else {
+                return Ok(None);
+            };
+            let event = pending.wait()?;
+            if history {
+                if let EngineEvent::Rows { bytes, .. } = event {
+                    return Ok(Some(bytes));
+                }
+                return Err(Error::Protocol);
+            }
+            write_result(event).map_err(|_| Error::Offline)?;
+            runtime
+                .update_record(run.terminal_id, |r| r.last_active_at = Instant::now())
+                .map_err(|_| Error::Retired)?;
+            Ok(None)
+        }))
+    }
+
     pub(crate) fn drain(&mut self) -> Result<Vec<Vec<u8>>> {
         let mut view = self.view()?;
         let lease = view.remote.as_mut().unwrap();
@@ -244,77 +442,6 @@ impl RemoteTerminal {
         lease.armed |= !lease.frames.is_empty();
         lease.bytes = 0;
         Ok(std::mem::take(&mut lease.frames))
-    }
-
-    pub(crate) fn resize(&mut self, cols: u16, rows: u16) -> Result<()> {
-        ensure!(valid_grid(cols, rows), "invalid terminal grid");
-        let mut view = self.view()?;
-        view.remote = Some(Lease {
-            cols,
-            id: self.id,
-            ..Lease::default()
-        });
-        view.resize(&self.link, cols, rows)
-    }
-
-    fn request(&self, cmd: impl FnOnce(u64) -> EngineCommand) -> Result<EngineEvent> {
-        let view = self.view()?;
-        ensure!(
-            view.remote.as_ref().unwrap().armed,
-            "terminal awaiting full frame"
-        );
-        // A replacement run cannot become current between validation and enqueue.
-        let current = self.runtime.current_terminal_by_session.lock().unwrap();
-        ensure!(
-            current.get(&self.run.session_id) == Some(&self.run.terminal_id),
-            "terminal run changed"
-        );
-        let wait = self.link.begin(cmd)?;
-        drop(current);
-        drop(view);
-        let reply = wait()?;
-        drop(self.view()?);
-        Ok(reply)
-    }
-
-    fn write(&self, cmd: impl FnOnce(u64) -> EngineCommand) -> Result<()> {
-        write_result(self.request(cmd)?)?;
-        self.runtime
-            .update_record(self.run.terminal_id, |r| r.last_active_at = Instant::now())
-    }
-
-    pub(crate) fn input(&mut self, text: &str) -> Result<()> {
-        self.write(|request_id| EngineCommand::Input {
-            request_id,
-            bytes: text.as_bytes().to_vec(),
-        })
-    }
-
-    pub(crate) fn paste(&mut self, text: String) -> Result<()> {
-        self.write(|request_id| EngineCommand::PasteText { request_id, text })
-    }
-
-    pub(crate) fn history(&mut self, start: u64, count: u32, generation: u32) -> Result<Vec<u8>> {
-        // Cap work before asking the host to materialize a band. The wire
-        // encoder estimates 16 bytes per cell. Check the actual size too.
-        let cols = self.view()?.remote.as_ref().unwrap().cols;
-        let budget = (BYTE_LIMIT - 17) / (2 + 16 * usize::from(cols));
-        let count = (count as usize).min(4096).min(budget);
-        match self.request(|request_id| EngineCommand::ReadRows {
-            request_id,
-            start_id: start,
-            count,
-            generation,
-        })? {
-            EngineEvent::Rows { bytes, .. } => {
-                ensure!(
-                    bytes.len() <= BYTE_LIMIT,
-                    "terminal history exceeds stream limit"
-                );
-                Ok(bytes)
-            }
-            _ => bail!("unexpected history reply"),
-        }
     }
 }
 
@@ -361,6 +488,178 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn paused_host_writer_keeps_remote_key_and_resize_before_local_reclaim() {
+        use reverie_peer::terminal::TerminalAction;
+        use std::io::Read;
+        let runtime = TerminalSessionRuntime::default();
+        let run = Run {
+            session_id: SessionId::new_v4(),
+            terminal_id: TerminalId::new_v4(),
+        };
+        let (stream, mut host) = reverie_core::local_ipc::LocalStream::pair().unwrap();
+        host.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut read = || {
+            let mut header = [0; 5];
+            host.read_exact(&mut header).unwrap();
+            let mut bytes = vec![0; u32::from_le_bytes(header[1..].try_into().unwrap()) as usize];
+            host.read_exact(&mut bytes).unwrap();
+            serde_json::from_slice::<EngineCommand>(&bytes).unwrap()
+        };
+        let link = Arc::new(Link::from_stream(stream, None, (80, 24)));
+        runtime
+            .links
+            .lock()
+            .unwrap()
+            .insert(run.terminal_id, link.clone());
+        runtime
+            .current_terminal_by_session
+            .lock()
+            .unwrap()
+            .insert(run.session_id, run.terminal_id);
+        assert!(
+            runtime
+                .enqueue_attach(
+                    run,
+                    (110, 34),
+                    Arc::default(),
+                    || {},
+                    |_, _| Err(device_link::Error::Retired)
+                )
+                .is_err()
+        );
+        assert!(!runtime.is_controlled(run.terminal_id));
+        assert!(link.view.lock().unwrap().barrier.is_none());
+        let retired = Arc::new(AtomicBool::new(false));
+        let signal = retired.clone();
+        let mut terminal = runtime
+            .enqueue_attach(
+                run,
+                (90, 30),
+                Arc::default(),
+                move || signal.store(true, Ordering::Release),
+                |queue, batch| {
+                    queue
+                        .try_send(batch)
+                        .map_err(|_| device_link::Error::Deferred)
+                },
+            )
+            .unwrap();
+        assert!(matches!(read(), EngineCommand::SetWindowVisible(true)));
+        assert!(matches!(read(), EngineCommand::SetFrontendActive(true)));
+        assert!(matches!(
+            read(),
+            EngineCommand::Resize {
+                cols: 90,
+                rows: 30,
+                ..
+            }
+        ));
+        assert!(matches!(read(), EngineCommand::ReadRows { count: 0, .. }));
+        assert!(matches!(read(), EngineCommand::Reseed));
+        let barrier = link.view.lock().unwrap().barrier.unwrap();
+        link.reply(
+            barrier,
+            EngineEvent::Rows {
+                request_id: barrier,
+                bytes: vec![],
+            },
+        );
+        link.frame(full());
+        terminal.drain().unwrap();
+        let (here, paused) = std::sync::mpsc::channel();
+        let (resume, wait) = std::sync::mpsc::channel();
+        let _reply = terminal
+            .enqueue_action(
+                1,
+                TerminalAction::Input {
+                    input: "remote".into(),
+                },
+                |queue, mut batch| {
+                    let current = batch.current.take().unwrap();
+                    batch.current = Some(Box::new(move || {
+                        let ok = current();
+                        here.send(()).unwrap();
+                        wait.recv_timeout(Duration::from_secs(3)).unwrap();
+                        ok
+                    }));
+                    queue
+                        .try_send(batch)
+                        .map_err(|_| device_link::Error::Offline)
+                },
+            )
+            .unwrap();
+        paused.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(
+            terminal
+                .enqueue_action(
+                    1,
+                    TerminalAction::Resize {
+                        cols: 101,
+                        rows: 40
+                    },
+                    |_, _| Err(device_link::Error::Deferred)
+                )
+                .is_err()
+        );
+        assert!(link.view.lock().unwrap().barrier.is_none());
+        let _resize = terminal
+            .enqueue_action(
+                1,
+                TerminalAction::Resize {
+                    cols: 100,
+                    rows: 40,
+                },
+                |queue, batch| {
+                    queue
+                        .try_send(batch)
+                        .map_err(|_| device_link::Error::Offline)
+                },
+            )
+            .unwrap();
+        let mut broadcasts = 0;
+        while link.send(EngineCommand::Reseed).is_ok() {
+            broadcasts += 1;
+        }
+        assert!(broadcasts > 0);
+        runtime.set_frontend_active(run.terminal_id, true).unwrap();
+        assert!(retired.load(Ordering::Acquire));
+        resume.send(()).unwrap();
+        assert!(matches!(read(),EngineCommand::Input{bytes,..} if bytes==b"remote"));
+        assert!(matches!(
+            read(),
+            EngineCommand::Resize {
+                cols: 100,
+                rows: 40,
+                ..
+            }
+        ));
+        assert!(matches!(read(), EngineCommand::ReadRows { count: 0, .. }));
+        assert!(matches!(read(), EngineCommand::Reseed));
+        for _ in 0..broadcasts {
+            assert!(matches!(read(), EngineCommand::Reseed));
+        }
+        link.send(EngineCommand::Input {
+            request_id: link.next_id(),
+            bytes: b"local".to_vec(),
+        })
+        .unwrap();
+        assert!(matches!(read(), EngineCommand::SetFrontendActive(true)));
+        assert!(matches!(read(), EngineCommand::SetWindowVisible(true)));
+        assert!(matches!(
+            read(),
+            EngineCommand::Resize {
+                cols: 80,
+                rows: 24,
+                ..
+            }
+        ));
+        assert!(matches!(read(), EngineCommand::ReadRows { count: 0, .. }));
+        assert!(matches!(read(), EngineCommand::Reseed));
+        assert!(matches!(read(),EngineCommand::Input{bytes,..} if bytes==b"local"));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn local_reclaim_fences_old_lease_and_late_frames() {
         let runtime = TerminalSessionRuntime::default();
         let run = Run {
@@ -379,13 +678,38 @@ mod tests {
             .lock()
             .unwrap()
             .insert(run.session_id, run.terminal_id);
-        let mut first = runtime.remote(run, 90, 30).unwrap();
+        let attach = |cols, rows| {
+            runtime.enqueue_attach(
+                run,
+                (cols, rows),
+                Arc::default(),
+                || {},
+                |queue, batch| {
+                    queue
+                        .try_send(batch)
+                        .map_err(|_| device_link::Error::Deferred)
+                },
+            )
+        };
+        let rejected = |terminal: &RemoteTerminal| {
+            assert!(matches!(
+                terminal.enqueue_action(
+                    1,
+                    reverie_peer::terminal::TerminalAction::Input {
+                        input: "rejected".into()
+                    },
+                    |_, _| panic!("retired input reached the host queue")
+                ),
+                Err(device_link::Error::Retired)
+            ));
+        };
+        let mut first = attach(90, 30).unwrap();
         assert!(runtime.is_controlled(run.terminal_id));
-        assert!(runtime.remote(run, 80, 24).is_err());
+        assert!(attach(80, 24).is_err());
         let barrier = link.view.lock().unwrap().barrier.unwrap();
         link.frame(full());
         assert!(first.drain().unwrap().is_empty());
-        assert!(first.input("early").is_err());
+        rejected(&first);
         link.reply(
             barrier,
             EngineEvent::Rows {
@@ -396,14 +720,14 @@ mod tests {
         link.frame(full());
         assert_eq!(first.drain().unwrap(), [full()]);
         runtime.set_frontend_active(run.terminal_id, true).unwrap();
-        assert!(first.input("late").is_err());
-        assert!(runtime.remote(run, 90, 30).is_err());
+        rejected(&first);
+        assert!(attach(90, 30).is_err());
         runtime.set_window_visible(false);
-        let mut hidden = runtime.remote(run, 80, 24).unwrap();
+        let mut hidden = attach(80, 24).unwrap();
         runtime.set_window_visible(true);
         assert!(hidden.drain().is_err());
         runtime.set_frontend_active(run.terminal_id, false).unwrap();
-        let mut second = runtime.remote(run, 90, 30).unwrap();
+        let mut second = attach(90, 30).unwrap();
         drop(first);
         assert!(second.drain().is_ok());
         runtime

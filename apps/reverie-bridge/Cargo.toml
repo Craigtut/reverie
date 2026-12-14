@@ -24,10 +24,6 @@ path = "src/preturn_hook.rs"
 name = "reverie-codex-hook"
 path = "src/codex_hook.rs"
 
-[[bin]]
-name = "reverie-peer"
-path = "src/peer.rs"
-
 [dependencies]
 anyhow.workspace = true
 reverie-core.workspace = true

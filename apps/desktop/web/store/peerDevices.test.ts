@@ -2,7 +2,6 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { AddDeviceDialog } from '../components/settings/AddDeviceDialog';
 import { DevicesPanel } from '../components/settings/DevicesPanel';
 import { type PeerState, usePeerState } from '../hooks/usePeerState';
 import { invoke } from '../services/runtime';
@@ -16,13 +15,13 @@ vi.mock('../services/runtime', () => ({
 
 const empty: PeerState = { viewerEpoch: 0, localName: 'Studio', devices: [] };
 
-function render(state: Partial<PeerState> = {}) {
+function render(state: Partial<PeerState> = {}, error = '') {
   const run = vi.fn();
   vi.mocked(usePeerState).mockReturnValue({
     native: true,
     state: { ...empty, ...state },
     busy: false,
-    error: '',
+    error,
     unavailable: false,
     run,
   });
@@ -32,24 +31,13 @@ function render(state: Partial<PeerState> = {}) {
 }
 
 describe('Devices panel', () => {
-  it('shows only the add action until a device is requested', () => {
-    const empty = render();
-    expect(empty).toContain('Add a device');
-    expect(empty).not.toMatch(
-      /Studio|This computer|Pair this computer|SSH destination|Windows|macOS|<dialog/,
+  it('keeps the direct network error visible after retry', () => {
+    const panel = render(
+      { loadFailed: true, error: 'Check local network access.' },
+      'Check the credential store.',
     );
-    expect(empty).toContain('Connect to another computer over SSH.');
-    const modal = renderToStaticMarkup(
-      createElement(AddDeviceDialog, {
-        pairing: null,
-        busy: false,
-        run: vi.fn(),
-      }),
-    );
-    expect(modal).toContain('<dialog');
-    expect(modal).toContain('SSH destination');
-    expect(modal).toContain('user@host or SSH alias');
-    expect(modal).not.toMatch(/<select|type="password"|Studio|minutes|Settings →/);
+    expect(panel).toContain('Check local network access.');
+    expect(panel).not.toMatch(/credential store|Add a device|Reset pairings/);
   });
 
   it('requires confirmed key loss before offering a separate reset step', () => {
@@ -66,66 +54,6 @@ describe('Devices panel', () => {
     });
     expect(lost).toMatch(/Key missing.*Try again.*Reset pairings/);
     expect(lost).not.toMatch(/Remove all pairings|Pair this computer/);
-    expect(render({ error: 'Listener unavailable' })).toContain('Add a device');
-  });
-
-  it('only offers approval for the current six-digit comparison', () => {
-    for (const code of [undefined, '12345', '1234567', '12345a']) {
-      expect(render({ pairing: { phase: 'confirm', code } })).not.toContain('Codes match');
-    }
-    const pairing = { phase: 'confirm', name: 'Air', code: '012345' } as const;
-    const markup = render({ pairing });
-    expect(markup).toContain('Air');
-    expect(markup).toContain('012345');
-    expect(markup).toContain('Codes match');
-    expect(markup).not.toMatch(/SSH destination|Session access|Read only/);
-    const incoming = { ...pairing, incoming: true };
-    expect(render({ pairing: incoming })).not.toContain('<dialog');
-    const request = renderToStaticMarkup(
-      createElement(AddDeviceDialog, {
-        pairing: incoming,
-        busy: false,
-        run: vi.fn(),
-      }),
-    );
-    expect(request).toMatch(/Air.*wants to connect.*012345.*Decline/);
-    expect(request).not.toContain('SSH destination');
-    const approved = render({ pairing: { ...pairing, phase: 'approved' } });
-    expect(approved).toContain('012345');
-    expect(approved).toContain('Waiting for confirmation');
-    expect(approved).not.toContain('Codes match');
-  });
-
-  it('shows only management actions and offers retry only when offline', () => {
-    const markup = render({
-      devices: [
-        {
-          id: 'a',
-          name: 'Air',
-          phase: 'online',
-          workspace: {
-            machineId: 'a',
-            projects: [{ id: 'p', name: 'Remote project' }],
-            topics: [],
-            sessions: [],
-          },
-        },
-        { id: 'b', name: 'PC', phase: 'offline', error: 'Unreachable' },
-        { id: 'c', name: 'Mini', phase: 'blocked' },
-      ],
-    });
-    expect(markup).toMatch(/Air.*Online.*PC.*Offline.*Unreachable.*Mini.*Blocked/);
-    expect(markup.match(/aria-label="Remove /g)).toHaveLength(3);
-    expect(markup.match(/aria-label="Retry [^"]+"/g)).toEqual(['aria-label="Retry PC"']);
-    expect(markup).not.toMatch(/Remove device|Disconnect|Remote project|New remote session/);
-  });
-
-  it('shows failed pairing separately from saved devices', () => {
-    const markup = render({
-      pairing: { phase: 'failed', error: 'Expired' },
-      devices: [{ id: 'a', name: 'Air', phase: 'online' }],
-    });
-    expect(markup).toMatch(/Expired.*Try again.*Air.*Online/);
   });
 });
 
@@ -172,7 +100,7 @@ describe('shared peer snapshots', () => {
     stop?.();
   });
 
-  it('serializes changes and discards snapshots from before a removal', async () => {
+  it('serializes changes and discards snapshots from before a retry', async () => {
     let resolve!: (state: PeerState) => void;
     ipc.mockReturnValueOnce(
       new Promise<PeerState>(done => {
@@ -182,15 +110,15 @@ describe('shared peer snapshots', () => {
     const stop = watchPeerDevices();
     await vi.advanceTimersByTimeAsync(0);
     const { run } = peerDevices.getState();
-    const removed = run({ command: 'peer_remove', args: { id: 'a' } });
+    const retried = run({ command: 'peer_retry', args: { id: 'a' } });
     expect(await run({ command: 'peer_retry', args: { id: 'a' } })).toBe(false);
-    expect(await removed).toBe(true);
+    expect(await retried).toBe(true);
     resolve({ ...empty, devices: [{ id: 'a', name: 'Air', phase: 'online' }] });
     await vi.advanceTimersByTimeAsync(1000);
     expect(peerDevices.getState().state).toEqual(empty);
     expect(ipc.mock.calls.map(([name]) => name)).toEqual([
       'peer_state',
-      'peer_remove',
+      'peer_retry',
       'peer_state',
       'peer_state',
     ]);

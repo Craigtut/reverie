@@ -32,7 +32,6 @@ pub(super) fn inspect(update: &Update, bytes: &[u8]) -> Result<u64> {
 }
 
 pub(super) fn check_helpers(root: &Path, exe: &Path) -> Result<()> {
-    // The incoming SSH relay exits with the owner, so setup waits for it.
     for helper in ["reverie-bridge-preturn-hook.exe", "reverie-codex-hook.exe"] {
         OpenOptions::new().write(true).share_mode(0).open(exe.with_file_name(helper))
             .with_context(|| format!("Windows cannot replace {helper} yet. Close any session using it or try again later."))?;

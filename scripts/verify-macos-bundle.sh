@@ -4,7 +4,11 @@ set -euo pipefail
 app=${1:?Pass the path to the bundled app}
 contents="$app/Contents"
 /usr/bin/codesign --verify --deep --strict "$app"
-for name in reverie-desktop reverie-bridge reverie-bridge-preturn-hook reverie-codex-hook reverie-peer; do
+if [[ -e "$contents/MacOS/reverie-peer" ]]; then
+  echo "Unexpected legacy relay in the application bundle" >&2
+  exit 1
+fi
+for name in reverie-desktop reverie-bridge reverie-bridge-preturn-hook reverie-codex-hook; do
   binary="$contents/MacOS/$name"
   if [[ ! -f "$binary" || ! -x "$binary" ]]; then
     echo "Missing executable $name" >&2

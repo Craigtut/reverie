@@ -373,7 +373,7 @@ export function PeerStage({
         !released && intent === terminal.run.terminalId && !failed ? (
           <RemoteTerminal
             key={JSON.stringify([terminal.runKey, control.connection])}
-            target={{ ...terminal.target, viewerEpoch }}
+            target={{ ...terminal.target, viewerEpoch, pairing: device.id }}
             agent={session.agent}
             onFailure={(message, reason) =>
               setFailure({

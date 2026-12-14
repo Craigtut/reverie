@@ -105,21 +105,13 @@ export interface PeerState {
   loadFailed?: boolean;
   resetToken?: string;
   devices: PeerDevice[];
-  pairing?: {
-    incoming?: boolean;
-    phase: 'connecting' | 'confirm' | 'approved' | 'failed';
-    name?: string;
-    code?: string;
-    error?: string;
-  } | null;
   error?: string | null;
 }
 
 type PeerRequest =
-  | { command: 'peer_cancel' | 'peer_reload'; args?: never }
+  | { command: 'peer_reload'; args?: never }
   | { command: 'peer_reset_pairings'; args: { token: string } }
-  | { command: 'peer_approve'; args: { code: string } }
-  | { command: 'peer_remove' | 'peer_retry'; args: { id: string } }
+  | { command: 'peer_retry'; args: { id: string } }
   | {
       command: 'peer_command';
       args: {
@@ -131,17 +123,12 @@ type PeerRequest =
           action: PeerAction;
         };
       };
-    }
-  | { command: 'peer_connect'; args: { destination: string } };
+    };
 
 const failures = {
   peer_reload: 'Could not reload saved devices. Check access to the system credential store.',
   peer_reset_pairings: 'Could not confirm the reset. Check saved devices again.',
-  peer_cancel: 'Could not cancel pairing. Try again.',
-  peer_approve: 'Could not confirm pairing. Check the current code on both computers.',
   peer_command: 'Could not confirm the request. Check the remote workspace before trying again.',
-  peer_connect: 'Could not pair. Check the SSH destination and key access.',
-  peer_remove: 'Could not remove this device. Try again.',
   peer_retry: 'Could not retry. Check that Reverie is running on both computers.',
 };
 
@@ -189,8 +176,6 @@ async function read() {
       previous &&
       !previous.devices.length &&
       !state.devices.length &&
-      !previous.pairing &&
-      !state.pairing &&
       previous.localName === state.localName &&
       previous.viewerEpoch === state.viewerEpoch &&
       previous.loadFailed === state.loadFailed &&

@@ -1,5 +1,5 @@
 //! One ordered delivery at a time in each direction. Keep the acknowledged
-//! prefix over SSH reconnect, and discard all routes on a new runtime epoch.
+//! prefix across reconnects, and discard all routes on a new runtime epoch.
 use super::*;
 use std::io;
 
@@ -168,8 +168,40 @@ impl Device {
 }
 
 impl ConnectionService {
+    #[cfg(test)]
     pub(crate) fn agent_online(&self, id: Uuid, name: &str, grant: Uuid, link: Uuid) {
+        self.register_route(id, name, grant, link, || true);
+    }
+
+    pub(crate) fn agent_link_online(
+        &self,
+        id: Uuid,
+        name: &str,
+        context: &device_link::LinkContext,
+    ) -> bool {
+        self.register_route(
+            id,
+            name,
+            Uuid::from_bytes(*context.pairing().as_bytes()),
+            Uuid::from_bytes(*context.connection().as_bytes()),
+            || context.try_reserve(|| ()).is_ok(),
+        )
+    }
+
+    fn register_route(
+        &self,
+        id: Uuid,
+        name: &str,
+        grant: Uuid,
+        link: Uuid,
+        live: impl FnOnce() -> bool,
+    ) -> bool {
         let mut routes = self.paired.lock().unwrap();
+        // A delayed registration cannot pass this check after its successor
+        // has published. Never hold the grant gate while allocating a route.
+        if !live() {
+            return false;
+        }
         let device = routes.devices.entry(id).or_insert_with(|| Device {
             name: name.into(),
             grant,
@@ -179,11 +211,12 @@ impl ConnectionService {
             delivery: Delivery::new(),
         });
         if device.grant != grant {
-            return;
+            return false;
         }
         device.link = Some(link);
         device.delivery.ready = false;
         device.delivery.advertise = true;
+        true
     }
     pub(crate) fn agent_offline(&self, id: Uuid, link: Uuid) {
         if let Some(device) = self.paired.lock().unwrap().devices.get_mut(&id)
@@ -193,19 +226,15 @@ impl ConnectionService {
             self.notify(ConnectionEvent::RequestsChanged);
         }
     }
-    pub(crate) fn agent_remove(&self, id: Uuid) {
-        if let Some(mut device) = self.paired.lock().unwrap().devices.remove(&id) {
+    pub(crate) fn agent_retire_grant(&self, id: Uuid, grant: Uuid) {
+        let mut routes = self.paired.lock().unwrap();
+        if routes.devices.get(&id).is_some_and(|d| d.grant == grant)
+            && let Some(mut device) = routes.devices.remove(&id)
+        {
             device.retire(self, |_| true);
         }
     }
-    pub(crate) fn agent_ready(&self, id: Uuid) -> bool {
-        self.paired
-            .lock()
-            .unwrap()
-            .devices
-            .get(&id)
-            .is_some_and(|d| d.delivery.advertise || (d.online() && !d.delivery.queue.is_empty()))
-    }
+
     pub(crate) fn agent_exchange(&self, id: Uuid, link: Uuid) -> Option<Exchange> {
         let mut routes = self.paired.lock().unwrap();
         let Routes { local, devices } = &mut *routes;

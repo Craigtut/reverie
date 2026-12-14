@@ -33,7 +33,6 @@ pub mod local_ipc;
 pub mod mailbox;
 pub mod notice;
 pub mod peer;
-pub mod peer_endpoint;
 pub mod pty;
 pub mod reentry_context;
 pub mod repository;

@@ -51,6 +51,7 @@
     "check:frontend": "npm run lint && npm run typecheck && npm run build:web",
     "check:rust": "cargo test && node scripts/run-with-zig.mjs cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml && node scripts/run-with-zig.mjs cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml",
     "check": "npm run check:frontend && npm run check:rust",
+    "test:device-link": "cargo test --locked --features device-link/discovery,reverie-core/device-link-loopback -- --test-threads=2 && node scripts/run-with-zig.mjs cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --features device-link-loopback -- --test-threads=2",
     "test": "npm run check"
   },
   "dependencies": {

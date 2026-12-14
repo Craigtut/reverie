@@ -21,7 +21,10 @@ pub(super) trait RunHost: Send + Sync {
     fn question(&self, grant: &LaunchGrant, session: &Session, run: Run) -> Option<Approval>;
     fn answer(&self, session: &Session, allow: bool) -> bool;
     fn runs(&self) -> Vec<Run>;
-    fn attach(&self, run: Run, cols: u16, rows: u16) -> Option<Box<dyn Terminal>>;
+    fn link_attach(
+        &self,
+        request: reverie_core::peer::link::Attach<'_>,
+    ) -> Result<Box<dyn Terminal>, device_link::Error>;
     fn start(&self, session: Uuid, terminal: Uuid, launch: AgentLaunch) -> bool;
     fn stop(&self, terminal: Uuid) -> bool;
 }
@@ -226,8 +229,8 @@ impl<H: RunHost> OwnerControl<H> {
     }
 }
 
-impl<H: RunHost> Controller for OwnerControl<H> {
-    fn attach(&self, run: Run, cols: u16, rows: u16) -> Option<Box<dyn Terminal>> {
+impl<H: RunHost> OwnerControl<H> {
+    fn can_attach(&self, run: Run) -> Option<()> {
         if !self.host.available() || !self.host.live(run.session_id, run.terminal_id) {
             return None;
         }
@@ -238,7 +241,18 @@ impl<H: RunHost> Controller for OwnerControl<H> {
         if !self.grant.can_control(&snapshot, run.session_id) {
             return None;
         }
-        self.host.attach(run, cols, rows)
+        Some(())
+    }
+}
+
+impl<H: RunHost> Controller for OwnerControl<H> {
+    fn link_attach(
+        &self,
+        request: reverie_core::peer::link::Attach<'_>,
+    ) -> Result<Box<dyn Terminal>, device_link::Error> {
+        self.can_attach(request.run)
+            .ok_or(device_link::Error::Policy)?;
+        self.host.link_attach(request)
     }
 
     fn describe(&self, connection: Uuid, snapshot: &WorkspaceSnapshot) -> Control {

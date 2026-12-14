@@ -3,7 +3,6 @@ import { ClockCounterClockwise, SquaresFour } from '@phosphor-icons/react';
 import { css } from '../../styled-system/css';
 import { useDeviceTrees, usePeerState } from '../../hooks/usePeerState';
 import type { NowRun, ShellSession } from '../../domain';
-import { AddDeviceDialog } from '../settings/AddDeviceDialog';
 import { SegmentedTabs } from '../primitives/SegmentedTabs';
 import { Typography } from '../primitives/Typography';
 import { OverlayScrollbar } from '../primitives/OverlayScrollbar';
@@ -108,14 +107,6 @@ export function SidebarViews({ children, ...local }: LocalRecent & { children: R
 
   return (
     <>
-      {peers.state?.pairing?.incoming && (
-        <AddDeviceDialog
-          pairing={peers.state.pairing}
-          error={peers.error}
-          busy={peers.busy}
-          run={peers.run}
-        />
-      )}
       <div className={tabBarClass}>
         <SegmentedTabs
           ariaLabel="Workspace"

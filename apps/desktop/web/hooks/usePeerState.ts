@@ -27,7 +27,8 @@ export function useDeviceTrees() {
 
 export function usePeerViewed(target: Parameters<typeof visibleCompletion>[1], ready: boolean) {
   const completed = useStore(peerDevices, s => (ready ? visibleCompletion(s.state, target) : 0));
-  const { owner, sessionId } = target;
+  const owner = target.pairing;
+  const { sessionId } = target;
   useEffect(() => {
     if (completed && !document.hidden) markPeerViewed(owner, sessionId, completed);
   }, [owner, sessionId, completed]);

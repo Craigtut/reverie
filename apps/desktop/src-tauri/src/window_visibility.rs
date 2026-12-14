@@ -69,13 +69,33 @@ pub(crate) fn observe(
 
     // Screen sleep and switching users should release an outbound viewer.
     // Leave the workspace owner and any agents on this Mac running.
+    let resumed = RcBlock::new({
+        let app = app.clone();
+        move |_: NonNull<NSNotification>| crate::peers::links::wake(&app)
+    });
     let suspend = RcBlock::new(move |_: NonNull<NSNotification>| {
         crate::peers::suspend_viewer(&app);
     });
+    {
+        // A lock can leave both the display and the login session active.
+        // This advisory signal can only release control, never restore it.
+        let locks = objc2_foundation::NSDistributedNotificationCenter::defaultCenter();
+        let token = observe_screen_lock(&locks, Some(&NSOperationQueue::mainQueue()), &suspend);
+        OBSERVERS.with(|slot| slot.borrow_mut().push((locks.into_super(), token)));
+    }
     let center = NSWorkspace::sharedWorkspace().notificationCenter();
     // SAFETY: AppKit owns the names. The center retains the block, which
     // captures an owned app handle and runs on the main queue.
     unsafe {
+        {
+            let token = center.addObserverForName_object_queue_usingBlock(
+                Some(objc2_app_kit::NSWorkspaceDidWakeNotification),
+                None,
+                Some(&NSOperationQueue::mainQueue()),
+                &resumed,
+            );
+            OBSERVERS.with(|slot| slot.borrow_mut().push((center.clone(), token)));
+        }
         for name in [
             NSWorkspaceWillSleepNotification,
             NSWorkspaceScreensDidSleepNotification,
@@ -98,9 +118,57 @@ pub(crate) fn observe(
     Ok(())
 }
 
+fn observe_screen_lock(
+    center: &NSNotificationCenter,
+    queue: Option<&NSOperationQueue>,
+    suspend: &block2::DynBlock<dyn Fn(NonNull<NSNotification>)>,
+) -> Token {
+    // SAFETY: No object filter. The center copies the block and the callback
+    // ignores the sender and notification payload.
+    unsafe {
+        center.addObserverForName_object_queue_usingBlock(
+            Some(objc2_foundation::ns_string!("com.apple.screenIsLocked")),
+            None,
+            queue,
+            suspend,
+        )
+    }
+}
+
 pub(crate) fn stop_observing() {
     for (center, observer) in OBSERVERS.with(|slot| slot.take()) {
         // SAFETY: Each observer is paired with the center it came from.
         unsafe { center.removeObserver(observer.as_ref()) };
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn lock_releases_without_sleep_and_stops_with_the_observer() {
+    use objc2_foundation::ns_string;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    // Private, synchronous center. Never broadcast a synthetic system event.
+    let center = NSNotificationCenter::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let suspend = RcBlock::new({
+        let calls = calls.clone();
+        move |_: NonNull<NSNotification>| {
+            calls.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let token = observe_screen_lock(&center, None, &suspend);
+    // SAFETY: No object or payload. The token belongs to this center.
+    unsafe {
+        center.postNotificationName_object(ns_string!("com.apple.screenIsUnlocked"), None);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        center.postNotificationName_object(ns_string!("com.apple.screenIsLocked"), None);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        center.removeObserver(token.as_ref());
+        center.postNotificationName_object(ns_string!("com.apple.screenIsLocked"), None);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }

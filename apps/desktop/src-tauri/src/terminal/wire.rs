@@ -874,6 +874,50 @@ mod tests {
     }
 
     #[test]
+    fn i9_device_link_checks_desktop_cells_and_sparse_trailer() {
+        use reverie_peer::link::{Attachment, History, frame_header};
+        use uuid::Uuid;
+        let mut frame = exhaustive_frame();
+        let generation = 27;
+        let history = History {
+            attachment: Attachment {
+                owner: Uuid::new_v4(),
+                connection: Uuid::new_v4(),
+                id: Uuid::new_v4(),
+                run: reverie_peer::Run {
+                    session_id: Uuid::new_v4(),
+                    terminal_id: Uuid::new_v4(),
+                },
+            },
+            request: Uuid::new_v4(),
+            generation,
+            start: 9001,
+            count: frame.rows.len() as u32,
+        };
+        let body = encode_frame(&frame, generation).len();
+        let band_body = encode_row_band(&frame.rows, generation, history.start).len();
+        frame.rows[0].hyperlinks.push(test_link());
+        let bytes = encode_frame(&frame, generation);
+        let band = encode_row_band(&frame.rows, generation, history.start);
+        assert!(body < bytes.len() && band_body < band.len());
+        // The trailer is optional. Only complete records are valid.
+        for end in 0..=bytes.len() {
+            assert_eq!(
+                matches!(frame_header(&bytes[..end]), Ok((27, true))),
+                end == body || end == bytes.len(),
+                "frame prefix {end}"
+            );
+        }
+        for end in 0..=band.len() {
+            assert_eq!(
+                history.validate_band(&band[..end]).is_ok(),
+                end == band_body || end == band.len(),
+                "history prefix {end}"
+            );
+        }
+    }
+
+    #[test]
     fn round_trips_cursor_without_position_and_no_cursor_color() {
         let mut frame = exhaustive_frame();
         frame.cursor.position = None;

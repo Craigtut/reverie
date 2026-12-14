@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "apps/reverie-bridge",
+    "packages/device-link",
     "packages/reverie-core",
     "packages/reverie-peer",
     "packages/reverie-persistence",

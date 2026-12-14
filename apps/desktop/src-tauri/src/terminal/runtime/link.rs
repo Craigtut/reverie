@@ -22,6 +22,7 @@ type Sink = Channel<InvokeResponseBody>;
 pub(super) struct Link {
     pub(super) ticket: Option<host::Ticket>,
     stream: Mutex<LocalStream>,
+    writer: Mutex<Option<tokio::sync::mpsc::Sender<Batch>>>,
     pub(super) view: Mutex<super::remote::View>,
     next: AtomicU64,
     replies: Mutex<HashMap<u64, Sender<EngineEvent>>>,
@@ -40,6 +41,7 @@ impl Link {
         Self {
             ticket: None,
             stream: Mutex::new(stream),
+            writer: Mutex::default(),
             view: Mutex::new(super::remote::View::new(sink, grid)),
             next: AtomicU64::new(1),
             replies: Mutex::default(),
@@ -47,6 +49,12 @@ impl Link {
     }
 
     pub fn send(&self, cmd: EngineCommand) -> Result<()> {
+        let writer = self.writer.lock().unwrap();
+        if let Some(queue) = writer.as_ref() {
+            return queue
+                .try_send(Batch::local(vec![cmd]))
+                .map_err(|_| anyhow::anyhow!("host writer unavailable"));
+        }
         host::send_command(&mut self.stream.lock().unwrap(), &cmd)
     }
 
@@ -62,6 +70,8 @@ impl Link {
 
     pub fn replace(&self, connection: &host::Connection) -> Result<()> {
         self.replies.lock().unwrap().clear();
+        let mut writer = self.writer.lock().unwrap();
+        writer.take();
         *self.stream.lock().unwrap() = connection.stream.try_clone()?;
         Ok(())
     }
@@ -111,5 +121,83 @@ impl Link {
         } else if matches!(event, EngineEvent::Rows { .. }) {
             self.view.lock().unwrap().barrier(id);
         }
+    }
+}
+
+pub(super) struct Batch {
+    pub commands: Vec<EngineCommand>,
+    pub current: Option<Box<dyn FnOnce() -> bool + Send>>,
+}
+
+impl Batch {
+    pub fn local(commands: Vec<EngineCommand>) -> Self {
+        Self {
+            commands,
+            current: None,
+        }
+    }
+}
+
+impl Link {
+    // Once a device watches this stream, every producer uses one FIFO until
+    // host replacement. A batch is indivisible, including its resize marker.
+    pub fn start_writer(&self) -> Result<()> {
+        let mut writer = self.writer.lock().unwrap();
+        if writer.is_some() {
+            return Ok(());
+        }
+        let mut stream = self.stream.lock().unwrap().try_clone()?;
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Batch>(32);
+        std::thread::Builder::new()
+            .name("terminal-writer".into())
+            .spawn(move || {
+                while let Some(batch) = rx.blocking_recv() {
+                    if batch.current.is_some_and(|check| !check()) {
+                        continue;
+                    }
+                    for cmd in batch.commands {
+                        if host::send_command(&mut stream, &cmd).is_err() {
+                            let _ = stream.shutdown(std::net::Shutdown::Both);
+                            return;
+                        }
+                    }
+                }
+            })?;
+        *writer = Some(tx);
+        Ok(())
+    }
+
+    pub fn queue(&self) -> Option<tokio::sync::mpsc::Sender<Batch>> {
+        self.writer.lock().unwrap().clone()
+    }
+
+    pub fn pending(self: &std::sync::Arc<Self>, id: u64) -> Pending {
+        let (tx, rx) = bounded(1);
+        self.replies.lock().unwrap().insert(id, tx);
+        Pending {
+            link: self.clone(),
+            id,
+            rx,
+        }
+    }
+}
+
+pub(super) struct Pending {
+    link: std::sync::Arc<Link>,
+    id: u64,
+    rx: crossbeam_channel::Receiver<EngineEvent>,
+}
+
+impl Pending {
+    pub fn wait(self) -> Result<EngineEvent, device_link::Error> {
+        self.rx
+            .recv_timeout(Duration::from_secs(4))
+            .map_err(|_| device_link::Error::Timeout)
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.link.replies.lock().unwrap().remove(&self.id);
     }
 }

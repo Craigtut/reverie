@@ -7,11 +7,10 @@ use std::{
     path::{Component, Path},
 };
 
-const HELPERS: [&str; 4] = [
+const HELPERS: [&str; 3] = [
     "reverie-bridge",
     "reverie-bridge-preturn-hook",
     "reverie-codex-hook",
-    "reverie-peer",
 ];
 
 pub(super) fn inspect(bytes: &[u8], identifier: &str, version: &str) -> Result<Option<u64>> {
@@ -91,12 +90,56 @@ mod tests {
     use super::*;
     use flate2::{Compression, write::GzEncoder};
 
+    fn update(omit: Option<&str>) -> Vec<u8> {
+        let mut archive = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+        let mut file = |path: &str, bytes: &[u8]| {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o755);
+            archive
+                .append_data(&mut header, format!("Reverie.app/Contents/{path}"), bytes)
+                .unwrap();
+        };
+        file(
+            "Info.plist",
+            br#"<plist version="1.0"><dict>
+                <key>CFBundleIdentifier</key><string>trial</string>
+                <key>CFBundleShortVersionString</key><string>0.0.1</string>
+                <key>CFBundleExecutable</key><string>reverie-desktop</string>
+                <key>ReverieSessionHostProtocol</key><integer>1</integer>
+            </dict></plist>"#,
+        );
+        file("Frameworks/libghostty-vt.dylib", b"x");
+        file("MacOS/reverie-desktop", b"x");
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+        let names = config["bundle"]["externalBin"].as_array().unwrap();
+        assert_eq!(names.len(), 3);
+        for path in names {
+            let name = path.as_str().unwrap().strip_prefix("binaries/").unwrap();
+            assert!(HELPERS.contains(&name));
+            if Some(name) != omit {
+                file(&format!("MacOS/{name}"), b"x");
+            }
+        }
+        archive.into_inner().unwrap().finish().unwrap()
+    }
+
+    #[test]
+    fn direct_link_update_requires_all_three_agent_helpers() {
+        assert_eq!(inspect(&update(None), "trial", "0.0.1").unwrap(), Some(1));
+        for helper in HELPERS {
+            let error = inspect(&update(Some(helper)), "trial", "0.0.1").unwrap_err();
+            assert!(error.to_string().contains(helper));
+        }
+    }
+
     #[test]
     fn reject_ambiguous_install_destinations() {
-        let first = "Reverie.app/Contents/MacOS/reverie-peer";
+        let first = "Reverie.app/Contents/MacOS/reverie-codex-hook";
         for second in [
             "Other.app/Contents/MacOS/reverie-bridge",
-            "Reverie.app/Contents/MacOS/Reverie-Peer",
+            "Reverie.app/Contents/MacOS/Reverie-Codex-Hook",
         ] {
             let mut archive = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
             for name in [first, second] {

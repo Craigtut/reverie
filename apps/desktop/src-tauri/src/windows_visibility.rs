@@ -74,6 +74,12 @@ unsafe extern "system" fn on_message(
             match (msg, w as u32) {
                 (WM_WINDOWPOSCHANGED, _) => update_visibility(&app, hwnd),
                 (
+                    WM_POWERBROADCAST,
+                    windows_sys::Win32::UI::WindowsAndMessaging::PBT_APMRESUMEAUTOMATIC,
+                ) => {
+                    crate::peers::links::wake(&app);
+                }
+                (
                     WM_WTSSESSION_CHANGE,
                     WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT,
                 )

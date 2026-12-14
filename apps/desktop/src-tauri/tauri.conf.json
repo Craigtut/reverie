@@ -15,8 +15,7 @@
     "externalBin": [
       "binaries/reverie-bridge",
       "binaries/reverie-bridge-preturn-hook",
-      "binaries/reverie-codex-hook",
-      "binaries/reverie-peer"
+      "binaries/reverie-codex-hook"
     ],
     "icon": [
       "icons/32x32.png",

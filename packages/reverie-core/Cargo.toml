@@ -5,7 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+device-link-loopback = ["device-link/test-loopback"]
+
 [dependencies]
+device-link = { path = "../device-link" }
+tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }
 reverie-peer = { path = "../reverie-peer" }
 anyhow.workspace = true
 serde.workspace = true

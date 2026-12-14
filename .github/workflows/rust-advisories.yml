@@ -1,0 +1,38 @@
+name: Rust dependency advisories
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # New advisories can arrive while both lockfiles are unchanged.
+    - cron: '17 13 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /Cargo.lock
+            /apps/desktop/src-tauri/Cargo.lock
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install RustSec client
+        working-directory: ${{ runner.temp }}
+        run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: Check published RustSec notices for both lockfiles
+        working-directory: ${{ runner.temp }}
+        run: |
+          status=0
+          for lockfile in Cargo.lock apps/desktop/src-tauri/Cargo.lock; do
+            echo "::group::$lockfile"
+            cargo audit --file "$GITHUB_WORKSPACE/$lockfile" || status=1
+            echo "::endgroup::"
+          done
+          exit "$status"

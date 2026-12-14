@@ -180,6 +180,7 @@ fn main() {
     // PATH from the user's login shell. See `path_env` for the full rationale.
     path_env::hydrate_path_from_login_shell();
 
+    crate::crash_log::protect_stderr();
     crate::crash_log::install_dev();
 
     let builder = tauri::Builder::default()
@@ -449,7 +450,7 @@ fn main() {
             }
 
             startup.recover(app.handle())?;
-            peers::Peers::restore(app.handle().clone());
+            peers::links::restore(app.handle())?;
             // Release the boot barrier after the live inventory and hooks are ready.
             if let Err(err) = tray::install(app.handle()) {
                 eprintln!("[reverie] tray unavailable: {err}");
@@ -570,16 +571,15 @@ fn main() {
         .manage(ActivityIngestion::default())
         .invoke_handler(tauri::generate_handler![
             device::device_capabilities,
+            peers::links::device_link_action,
+            peers::links::terminal::device_link_terminal_open,
+            peers::links::terminal::device_link_terminal_action,
+            peers::links::terminal::device_link_terminal_history,
             peers::peer_state,
             peers::peer_reload,
             peers::peer_reset_pairings,
-            peers::peer_approve,
             peers::peer_command,
-            peers::terminal::peer_terminal,
-            peers::peer_remove,
             peers::peer_retry,
-            peers::peer_connect,
-            peers::peer_cancel,
             set_window_chrome_theme,
             commands::app_status,
             updates::updater_status,
@@ -702,10 +702,16 @@ fn main() {
             // Only an explicit quit requests shutdown. Reloads, failed window
             // processes and updater exits drop subscriptions without killing hosts.
             tauri::RunEvent::Exit => {
+                #[cfg(any(windows, target_os = "macos"))]
+                peers::links::stop_observing_network();
                 app_handle.state::<peers::Peers>().close();
                 #[cfg(target_os = "macos")]
                 window_visibility::stop_observing();
                 app_handle.state::<KeepAwakeManager>().release_all();
+                if peers::links::shutdown(app_handle).is_err() {
+                    eprintln!("[reverie] device link shutdown was not confirmed");
+                    return;
+                }
                 // We reached the runtime's exit event, so this is a graceful stop
                 // (Cmd-Q / window close / app.exit), not a crash. Clear the marker
                 // so the next boot reads a clean shutdown. A crash or SIGKILL never

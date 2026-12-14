@@ -8,6 +8,7 @@ default-run = "reverie-desktop"
 autobins = false
 
 [features]
+device-link-loopback = ["tauri/test", "device-link/test-loopback", "dep:tracing-subscriber"]
 update-rehearsal = ["tauri/test"]
 default = []
 agent-automation = ["objc2-app-kit/NSBitmapImageRep", "objc2-app-kit/NSImage", "objc2-app-kit/NSImageRep", "dep:objc2-web-kit"]
@@ -28,6 +29,13 @@ tauri-build = { version = "2", features = [] }
 cc = "1"
 
 [dependencies]
+getrandom = "0.4"
+zeroize = "1"
+qrcodegen = "1.8"
+device-link = { path = "../../../packages/device-link", features = ["discovery"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"], optional = true }
 reverie-peer = { path = "../../../packages/reverie-peer" }
 tiny_http = "0.12"
 anyhow = "1"
@@ -73,6 +81,7 @@ libc = "0.2"
 # express. Listen-only; requires the Input Monitoring permission. See dispatch_tap.rs.
 core-graphics = "0.25"
 core-foundation = "0.10"
+system-configuration = "0.8"
 block2 = "0.6.2"
 objc2 = "0.6.4"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSWindow", "NSWorkspace"] }
@@ -97,8 +106,8 @@ minisign-verify = "0.3"
 dirs = "7"
 tempfile = "3"
 tauri-winrt-notification = "0.8"
+windows = { version = "0.62", features = ["Networking_Connectivity"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_RemoteDesktop", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
-zeroize = "1"
 
 [dev-dependencies]
 tempfile = "3"

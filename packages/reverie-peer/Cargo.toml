@@ -7,7 +7,9 @@ license.workspace = true
 publish = false
 
 [dependencies]
+semver = "1"
+device-link = { path = "../device-link" }
+tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
-snow = { version = "0.10.3", default-features = false, features = ["std", "use-chacha20poly1305", "use-curve25519", "use-getrandom", "use-sha2"] }

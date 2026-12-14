@@ -1,0 +1,239 @@
+//! At most one outgoing attempt per active peer. Repeat sightings never
+//! bypass a pending attempt or repeatedly shorten the same backoff.
+use super::super::{
+    routes::{Routes, Target},
+    trust::Trust,
+};
+use crate::{
+    LinkContext, PairingId, PeerId, Role,
+    driver::{Error, Result, policy::Direction},
+    wire,
+};
+use std::{collections::HashMap, net::SocketAddr, time::Duration};
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+#[derive(Default)]
+pub(super) struct Reconnect {
+    peers: HashMap<PeerId, Plan>,
+    id: u64,
+}
+
+#[derive(Default)]
+struct Plan {
+    active: Option<LinkContext>,
+    incompatible: Option<PairingId>,
+    pending: Option<(u64, CancellationToken)>,
+    due: Option<Instant>,
+    failures: u8,
+    tried: Vec<SocketAddr>,
+    retry: Option<SocketAddr>,
+}
+
+impl Drop for Plan {
+    fn drop(&mut self) {
+        if let Some((_, token)) = &self.pending {
+            token.cancel();
+        }
+    }
+}
+
+impl Plan {
+    fn connected(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|c| c.try_reserve(|| ()).is_ok())
+    }
+
+    fn schedule(&mut self) {
+        let jitter = u16::from_be_bytes(wire::random().map_or([0; 2], |b| *b)) % 750;
+        // Give each distinct route a turn before increasing the backoff.
+        // Even a full list can then be tried inside the hint lifetime.
+        let delay = if self.tried.is_empty() && self.retry.is_none() {
+            let delay = (1u64 << self.failures.min(6)).min(60);
+            self.failures = self.failures.saturating_add(1);
+            delay
+        } else {
+            1
+        };
+        self.due = Some(Instant::now() + Duration::from_millis(1000 * delay + jitter as u64));
+    }
+
+    fn next_route(&mut self, candidates: &[SocketAddr]) -> Option<SocketAddr> {
+        if let Some(route) = self.retry {
+            if candidates.contains(&route) {
+                return Some(route);
+            }
+            self.retry = None;
+        }
+        let first = *candidates.first()?;
+        let next = candidates
+            .iter()
+            .find(|a| !self.tried.contains(a))
+            .copied()
+            .unwrap_or_else(|| {
+                self.tried.clear();
+                first
+            });
+        self.tried.push(next);
+        if self.tried.len() >= super::super::routes::MAX_ROUTES
+            || candidates.iter().all(|a| self.tried.contains(a))
+        {
+            self.tried.clear();
+        }
+        Some(next)
+    }
+}
+
+pub(super) struct Outbound {
+    pub(super) request: u64,
+    pub(super) target: Target,
+    pub(super) route: SocketAddr,
+    pub(super) deferred: bool,
+    pub(super) cancel: CancellationToken,
+}
+
+impl Reconnect {
+    pub(super) fn synchronize(&mut self, trust: &Trust) {
+        self.peers.retain(|peer, _| trust.grant(*peer).is_ok());
+        for (peer, _) in trust.pins() {
+            self.peers.entry(peer).or_default();
+        }
+    }
+
+    pub(super) fn connected(&self) -> Vec<PairingId> {
+        let mut active: Vec<_> = self
+            .peers
+            .values()
+            .filter(|plan| plan.connected())
+            .filter_map(|plan| plan.active.as_ref())
+            .map(LinkContext::pairing)
+            .collect();
+        active.sort_unstable();
+        active
+    }
+
+    pub(super) fn incompatible(&self) -> Vec<PairingId> {
+        let mut ids: Vec<_> = self
+            .peers
+            .values()
+            .filter_map(|plan| plan.incompatible)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    pub(super) fn version_mismatch(&mut self, target: &Target) {
+        if let Some(plan) = self.peers.get_mut(&target.peer)
+            && !plan.connected()
+        {
+            plan.incompatible = Some(target.pairing);
+        }
+    }
+
+    pub(super) fn wake(&mut self) {
+        let now = Instant::now();
+        for plan in self.peers.values_mut() {
+            if !plan.connected() && plan.pending.is_none() {
+                plan.due = Some(now);
+            }
+        }
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        for plan in self.peers.values_mut() {
+            if let Some((_, token)) = plan.pending.take() {
+                token.cancel();
+            }
+            plan.incompatible = None;
+            plan.due = None;
+            plan.failures = 0;
+            plan.tried.clear();
+            plan.retry = None;
+        }
+    }
+
+    pub(super) fn delivered(&mut self, context: LinkContext) {
+        if let Some(plan) = self.peers.get_mut(&context.peer()) {
+            plan.active = Some(context);
+            plan.incompatible = None;
+            plan.due = None;
+            plan.failures = 0;
+            plan.tried.clear();
+            plan.retry = None;
+        }
+    }
+
+    pub(super) fn prompt(&mut self, peer: PeerId, explicit: bool) -> Result<()> {
+        let plan = self.peers.get_mut(&peer).ok_or(Error::UnknownPeer)?;
+        if !plan.connected() && plan.pending.is_none() && (plan.due.is_none() || explicit) {
+            plan.due = Some(Instant::now());
+        }
+        Ok(())
+    }
+
+    pub(super) fn due(&mut self, role: Role, trust: &Trust, routes: &Routes) -> Option<Outbound> {
+        if !role.permits(Direction::Dial) {
+            return None;
+        }
+        let now = Instant::now();
+        for (&peer, plan) in &mut self.peers {
+            if plan.connected() || plan.pending.is_some() {
+                continue;
+            }
+            if plan.active.take().is_some() && plan.due.is_none() {
+                plan.schedule();
+            }
+            if !plan.due.is_some_and(|deadline| deadline <= now) {
+                continue;
+            }
+            plan.due = None;
+            let Ok(grant) = trust.grant(peer) else {
+                continue;
+            };
+            if !grant.record.role.permits(Direction::Accept) {
+                continue;
+            }
+            let Ok(addresses) = routes.candidates(trust, peer) else {
+                continue;
+            };
+            let Some(route) = plan.next_route(&addresses) else {
+                continue;
+            };
+            let Ok(target) = routes.target(trust, peer) else {
+                continue;
+            };
+            self.id = self.id.wrapping_add(1);
+            let cancel = CancellationToken::new();
+            plan.pending = Some((self.id, cancel.clone()));
+            return Some(Outbound {
+                request: self.id,
+                target,
+                route,
+                deferred: false,
+                cancel,
+            });
+        }
+        None
+    }
+
+    pub(super) fn finished(&mut self, dial: &Outbound) -> bool {
+        let Some(plan) = self.peers.get_mut(&dial.target.peer) else {
+            return false;
+        };
+        if !matches!(&plan.pending,Some((id,_)) if *id==dial.request) {
+            return false;
+        }
+        plan.pending = None;
+        if !plan.connected() {
+            // The driver had no capacity to start a dial. Retry once at
+            // the normal pace so a busy source cannot block other routes.
+            plan.retry = (dial.deferred && plan.retry.is_none()).then_some(dial.route);
+            plan.schedule();
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests;

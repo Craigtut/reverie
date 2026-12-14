@@ -2,8 +2,7 @@
 //! The main WebView may manage peers but never receives identity keys.
 mod approvals;
 mod control;
-mod storage;
-pub(crate) mod terminal;
+pub(crate) mod links;
 mod vault;
 
 use crate::{
@@ -14,35 +13,22 @@ use crate::{
     },
 };
 use reverie_core::{
-    peer::{Devices, Identity, Inbox, LaunchGrant, Network},
+    peer::{Devices, LaunchGrant, Terminal},
     workspace_service::AgentLaunch,
 };
 use reverie_peer::{Command, Run};
-use reverie_persistence::SqliteWorkspaceRepository;
-use std::sync::{Arc, Mutex, MutexGuard};
-use storage::{DeviceFile, Installation, MissingKey};
+use std::sync::{Mutex, MutexGuard};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use uuid::Uuid;
 
 #[derive(Default)]
 pub(crate) struct Peers {
     state: Mutex<Connections>,
-    // OS key access can wait for a person. Serialize setup without blocking
-    // device snapshots, local work or Quit on a credential prompt.
-    setup: Mutex<()>,
 }
 #[derive(Default)]
 struct Connections {
     viewer_epoch: u32,
-    network: Option<Network>,
-    inbox: Option<Inbox>,
-    failure: Option<OpenFailure>,
     closed: bool,
-}
-
-enum OpenFailure {
-    Unavailable,
-    MissingKey(MissingKey),
 }
 
 fn local_name() -> String {
@@ -67,86 +53,16 @@ fn local_name() -> String {
     }
 }
 
-impl Connections {
-    fn start(
-        &mut self,
-        app: &AppHandle,
-        file: DeviceFile,
-        installation: Installation,
-    ) -> anyhow::Result<()> {
-        if self.inbox.is_none() && !matches!(installation, Installation::MissingKey(_)) {
-            self.inbox = Some(Inbox::bind(crate::commands::is_dev_channel(app))?);
-        }
-        let (id, private_key, saved) = match installation {
-            Installation::Idle => return Ok(()),
-            Installation::MissingKey(missing) => {
-                self.failure = Some(OpenFailure::MissingKey(missing));
-                return Ok(());
-            }
-            Installation::Ready {
-                id,
-                private_key,
-                saved,
-            } => (id, private_key, saved),
-        };
-        let identity = Identity {
-            id,
-            private_key,
-            name: local_name(),
-            version: app.package_info().version.to_string(),
-            dev: crate::commands::is_dev_channel(app),
-        };
-        let repo = app
-            .state::<Arc<SqliteWorkspaceRepository>>()
-            .inner()
-            .clone();
-        let host = DesktopHost {
-            app: app.clone(),
-            runtime: app.state::<TerminalSessionRuntime>().inner().clone(),
-        };
-        let controller =
-            control::OwnerControl::new(LaunchGrant::new(&private_key), repo.clone(), host);
-        self.network = Some(Network::start(
-            self.inbox
-                .take()
-                .ok_or_else(|| anyhow::anyhow!("Missing device inbox"))?,
-            identity,
-            repo,
-            Arc::new(controller),
-            Arc::new(file),
-            saved,
-            app.try_state::<Arc<reverie_core::ConnectionService>>()
-                .map(|s| s.inner().clone()),
-        )?);
-        Ok(())
-    }
-    fn suspend_viewer(&mut self) {
-        self.viewer_epoch = self.viewer_epoch.wrapping_add(1);
-        if let Some(network) = &self.network {
-            network.suspend_viewer();
-        }
-    }
-
-    fn viewer(&self, epoch: u32) -> Result<&Network, String> {
-        if self.viewer_epoch != epoch {
-            return Err("Remote control was released.".into());
-        }
-        self.network()
-    }
-
-    fn network(&self) -> Result<&Network, String> {
-        self.network
-            .as_ref()
-            .ok_or_else(|| "Device service unavailable.".into())
-    }
-}
 // Native notifications can arrive while the WebView is frozen. Invalidate
 // its offers and drain unsent actions before asking it to clear the screen.
 pub(crate) fn suspend_viewer(app: &AppHandle) {
     if let Some(peers) = app.try_state::<Peers>()
         && let Ok(mut state) = peers.lock()
     {
-        state.suspend_viewer();
+        state.viewer_epoch = state.viewer_epoch.wrapping_add(1);
+        if let Some(links) = app.try_state::<links::DesktopLinks>() {
+            links.suspend();
+        }
     }
     let _ = app.emit_to("main", "remote_viewer_suspended", ());
 }
@@ -155,7 +71,7 @@ const UNAVAILABLE: &str =
     "Could not open saved devices. Check access to the system credential store and try again.";
 
 impl Peers {
-    fn check_window(window: &WebviewWindow) -> Result<(), String> {
+    fn check_window<R: tauri::Runtime>(window: &WebviewWindow<R>) -> Result<(), String> {
         if window.label() != "main" {
             return Err("Use the main window.".into());
         }
@@ -166,84 +82,18 @@ impl Peers {
             .lock()
             .map_err(|_| "Device access unavailable.".into())
     }
-    fn main(&self, window: &WebviewWindow) -> Result<MutexGuard<'_, Connections>, String> {
+    fn main<R: tauri::Runtime>(
+        &self,
+        window: &WebviewWindow<R>,
+    ) -> Result<MutexGuard<'_, Connections>, String> {
         Self::check_window(window)?;
         self.lock()
-    }
-    fn begin_setup(&self) -> Result<MutexGuard<'_, ()>, String> {
-        self.setup
-            .try_lock()
-            .map_err(|_| "Already checking device credentials.".into())
-    }
-    fn open(&self, app: &AppHandle, initiated: bool) -> Result<(), String> {
-        let _setup = self.begin_setup()?;
-        {
-            let state = self.lock()?;
-            if state.network.is_some() || state.closed {
-                return Ok(());
-            }
-        }
-        let file = DeviceFile::new(&app.state::<Owner>().root);
-        let installation = file.inspect(initiated, vault::select(&app.config().identifier));
-        let mut state = self.lock()?;
-        if state.closed {
-            return Ok(());
-        }
-        state.failure = None;
-        installation
-            .and_then(|data| state.start(app, file, data))
-            .map_err(|_| {
-                state.inbox = None;
-                state.failure = Some(OpenFailure::Unavailable);
-                UNAVAILABLE.to_owned()
-            })
-    }
-    pub fn restore(app: AppHandle) {
-        std::thread::spawn(move || {
-            let peers = app.state::<Self>();
-            let _ = peers.open(&app, false);
-            // Defer credential access on an empty installation. Hand off the
-            // same endpoint and first stream when either side starts pairing.
-            loop {
-                std::thread::sleep(std::time::Duration::from_millis(300));
-                let ready = {
-                    let Ok(mut state) = peers.lock() else { return };
-                    if state.closed || state.network.is_some() {
-                        return;
-                    }
-                    state.failure.is_none() && state.inbox.as_mut().is_some_and(Inbox::ready)
-                };
-                if ready {
-                    let _ = peers.open(&app, true);
-                }
-            }
-        });
     }
     pub fn close(&self) {
         if let Ok(mut state) = self.lock() {
             state.closed = true;
-            state.network = None;
-            state.inbox = None;
         }
     }
-    fn pair(&self, window: &WebviewWindow, destination: String) -> Result<(), String> {
-        Self::check_window(window)?;
-        self.open(window.app_handle(), true)?;
-        self.lock()?
-            .network()?
-            .pair(destination)
-            .map_err(str::to_owned)
-    }
-}
-
-#[test]
-fn credential_wait_does_not_block_device_state_or_quit() {
-    let peers = Peers::default();
-    let _prompt = peers.begin_setup().unwrap();
-    assert!(peers.begin_setup().is_err());
-    assert!(peers.state.try_lock().is_ok());
-    peers.close();
-    assert!(peers.lock().unwrap().closed);
 }
 
 #[derive(serde::Serialize)]
@@ -259,135 +109,80 @@ pub(crate) struct PeerSnapshot {
 }
 
 #[tauri::command(async)]
-pub(crate) fn peer_state(
-    window: WebviewWindow,
+pub(crate) fn peer_state<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
     peers: State<'_, Peers>,
 ) -> Result<PeerSnapshot, String> {
     let state = peers.main(&window)?;
-    let (error, reset_token) = match &state.failure {
-        Some(OpenFailure::MissingKey(missing)) => (
-            Some("Reverie can’t find this computer’s device key."),
-            Some(missing.token),
-        ),
-        Some(OpenFailure::Unavailable) => (Some(UNAVAILABLE), None),
-        None => (None, None),
-    };
-    Ok(PeerSnapshot {
-        viewer_epoch: state.viewer_epoch,
-        devices: state
-            .network
-            .as_ref()
-            .map(Network::state)
-            .unwrap_or_else(|| Devices::empty(local_name(), error)),
-        load_failed: state.failure.is_some(),
-        reset_token,
-    })
+    if let Some(links) = window.try_state::<links::DesktopLinks>() {
+        return Ok(PeerSnapshot {
+            viewer_epoch: state.viewer_epoch,
+            devices: links.devices(local_name()),
+            load_failed: false,
+            reset_token: None,
+        });
+    }
+    if let Some(installed) = window.try_state::<links::Installed>() {
+        let failure = installed.failure();
+        let failed = failure.is_some();
+        return Ok(PeerSnapshot {
+            viewer_epoch: state.viewer_epoch,
+            devices: Devices::empty(local_name(), failure.map(|(message, _)| message)),
+            load_failed: failed,
+            reset_token: failure.and_then(|(_, token)| token),
+        });
+    }
+    Err(UNAVAILABLE.into())
 }
 
-#[tauri::command(async)]
-pub(crate) fn peer_reload(window: WebviewWindow, peers: State<'_, Peers>) -> Result<(), String> {
+#[tauri::command]
+pub(crate) async fn peer_reload<R: tauri::Runtime>(window: WebviewWindow<R>) -> Result<(), String> {
     Peers::check_window(&window)?;
-    peers.open(window.app_handle(), false)
+    window
+        .try_state::<links::Installed>()
+        .ok_or(UNAVAILABLE)?
+        .retry()
+        .await
+        .map_err(|_| UNAVAILABLE.into())
 }
 
-#[tauri::command(async)]
-pub(crate) fn peer_reset_pairings(
-    window: WebviewWindow,
-    peers: State<'_, Peers>,
+#[tauri::command]
+pub(crate) async fn peer_reset_pairings<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
     token: Uuid,
 ) -> Result<(), String> {
     Peers::check_window(&window)?;
-    let _setup = peers.begin_setup()?;
-    let missing = {
-        let mut state = peers.lock()?;
-        if state.closed || state.network.is_some() {
-            return Err(UNAVAILABLE.into());
-        }
-        match state.failure.take() {
-            Some(OpenFailure::MissingKey(missing)) => missing,
-            other => {
-                state.failure = other;
-                return Err(UNAVAILABLE.into());
-            }
-        }
-    };
-    let owner = window.state::<Owner>();
-    if DeviceFile::new(&owner.root)
-        .reset(&missing, token, vault::select(&window.config().identifier))
-        .is_err()
-    {
-        // Invalidate the confirmation. A fresh check may restore access.
-        peers.lock()?.failure = Some(OpenFailure::Unavailable);
-        return Err(UNAVAILABLE.into());
-    }
-    drop(_setup);
-    peers.open(window.app_handle(), false)
-}
-
-#[tauri::command(async)]
-pub(crate) fn peer_connect(
-    window: WebviewWindow,
-    peers: State<'_, Peers>,
-    destination: String,
-) -> Result<(), String> {
-    peers.pair(&window, destination.trim().into())
+    window
+        .try_state::<links::Installed>()
+        .ok_or(UNAVAILABLE)?
+        .reset(token)
+        .await
+        .map_err(|_| UNAVAILABLE.into())
 }
 
 #[tauri::command]
-pub(crate) fn peer_approve(
-    window: WebviewWindow,
-    peers: State<'_, Peers>,
-    code: String,
-) -> Result<(), String> {
-    peers
-        .main(&window)?
-        .network()?
-        .approve(&code)
-        .map_err(str::to_owned)
+pub(crate) async fn peer_retry(window: WebviewWindow, id: Uuid) -> Result<(), String> {
+    Peers::check_window(&window)?;
+    let links = window
+        .try_state::<links::DesktopLinks>()
+        .ok_or(UNAVAILABLE)?;
+    crate::crash_log::device_link::command(links.retry(id)).await
 }
 
 #[tauri::command]
-pub(crate) fn peer_cancel(window: WebviewWindow, peers: State<'_, Peers>) -> Result<(), String> {
-    peers.main(&window)?.network()?.cancel();
-    Ok(())
-}
-
-#[tauri::command(async)]
-pub(crate) fn peer_remove(
-    window: WebviewWindow,
-    peers: State<'_, Peers>,
-    id: Uuid,
-) -> Result<(), String> {
-    peers
-        .main(&window)?
-        .network()?
-        .remove(id)
-        .map_err(str::to_owned)
-}
-
-#[tauri::command]
-pub(crate) fn peer_retry(
-    window: WebviewWindow,
-    peers: State<'_, Peers>,
-    id: Uuid,
-) -> Result<(), String> {
-    peers
-        .main(&window)?
-        .network()?
-        .retry(id)
-        .map_err(str::to_owned)
-}
-
-#[tauri::command]
-pub(crate) fn peer_command(
-    window: WebviewWindow,
+pub(crate) fn peer_command<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
     peers: State<'_, Peers>,
     viewer_epoch: u32,
     request: Command,
 ) -> Result<(), String> {
-    peers
-        .main(&window)?
-        .viewer(viewer_epoch)?
+    let state = peers.main(&window)?;
+    if state.closed || state.viewer_epoch != viewer_epoch {
+        return Err("Remote control was released.".into());
+    }
+    window
+        .try_state::<links::DesktopLinks>()
+        .ok_or(UNAVAILABLE)?
         .command(request)
         .map_err(str::to_owned)
 }
@@ -431,13 +226,11 @@ impl control::RunHost for DesktopHost {
     fn answer(&self, session: &reverie_core::Session, allow: bool) -> bool {
         DesktopHost::answer(self, session, allow)
     }
-    fn attach(
+    fn link_attach(
         &self,
-        run: Run,
-        cols: u16,
-        rows: u16,
-    ) -> Option<Box<dyn reverie_core::peer::Terminal>> {
-        Some(Box::new(self.runtime.remote(run, cols, rows).ok()?))
+        request: reverie_core::peer::link::Attach<'_>,
+    ) -> Result<Box<dyn reverie_core::peer::Terminal>, device_link::Error> {
+        Ok(Box::new(self.runtime.attach_link(request)?))
     }
     fn runs(&self) -> Vec<Run> {
         self.runtime
@@ -481,5 +274,20 @@ impl control::RunHost for DesktopHost {
         let stopped = self.runtime.terminate_session(terminal).is_ok();
         let _ = self.app.emit("session_record_changed", ());
         stopped
+    }
+}
+
+impl Terminal for crate::terminal::runtime::RemoteTerminal {
+    fn link_accept(
+        &mut self,
+        generation: u32,
+        action: reverie_peer::terminal::TerminalAction,
+        queue: &reverie_core::peer::link::TerminalPermit<'_>,
+    ) -> Result<reverie_core::peer::link::HostReply, device_link::Error> {
+        self.accept_link_action(generation, action, queue)
+    }
+
+    fn drain(&mut self) -> anyhow::Result<Vec<Vec<u8>>> {
+        crate::terminal::runtime::RemoteTerminal::drain(self)
     }
 }

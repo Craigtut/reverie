@@ -10,7 +10,8 @@
 //!   installed at the top of `setup` (the first point Tauri can resolve that
 //!   folder). Panics before `setup` still reach stderr through the default hook.
 //!
-//! Both chain to the previous hook, so the standard stderr report is unchanged.
+//! Both chain to the previous hook except during private device link work.
+//! That scope retains the location and backtrace, never the panic payload.
 //! The hook never touches Tauri state: the destination is resolved up front.
 //!
 //! A foreign exception (for example an Objective-C exception thrown inside
@@ -27,13 +28,21 @@ use std::sync::Mutex;
 
 use crate::state::unix_time_millis;
 
+pub(crate) mod device_link;
+
 const CRASH_LOG_FILE: &str = "crash.log";
 const PREVIOUS_CRASH_LOG_FILE: &str = "crash.previous.log";
 const MAX_CRASH_LOG_BYTES: u64 = 256 * 1024;
 static CRASH_LOG_LOCK: Mutex<()> = Mutex::new(());
 
-/// Dev builds: log panics to the working directory from the first line of
-/// `main`. A no-op in release, which installs from `setup` instead.
+/// Install protection before looking up a log directory. Release builds can
+/// still fail to resolve or create that directory during Tauri setup.
+pub(crate) fn protect_stderr() {
+    chain_hook(|_| {});
+}
+
+/// Dev builds write panics to the working directory. Release builds install
+/// the file writer in setup.
 pub(crate) fn install_dev() {
     #[cfg(debug_assertions)]
     {
@@ -79,11 +88,24 @@ fn chain_hook(write: impl Fn(&PanicHookInfo<'_>) + Send + Sync + 'static) {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         write(info);
+        if device_link::private() {
+            // The standard hook would print the original payload to stderr.
+            eprintln!("Reverie device link panicked. Details withheld.");
+            return;
+        }
         previous(info);
     }));
 }
 
 fn format_entry(info: &PanicHookInfo<'_>, version: &str) -> String {
+    if device_link::private() {
+        let location = info.location().map(|p| p.to_string()).unwrap_or_default();
+        return format!(
+            "\n=== Reverie device link panic ===\nwhen: {}\nversion: {version}\nlocation: {location}\nbacktrace:\n{}\n",
+            unix_time_millis(),
+            Backtrace::force_capture(),
+        );
+    }
     let thread = std::thread::current();
     let thread_name = thread.name().unwrap_or("<unnamed>");
     let backtrace = Backtrace::force_capture();

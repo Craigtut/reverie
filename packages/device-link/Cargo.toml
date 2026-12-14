@@ -1,0 +1,31 @@
+[package]
+name = "device-link"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+default = []
+test-loopback = []
+discovery = ["dep:iroh-mdns-address-lookup", "dep:tokio-stream"]
+
+[dependencies]
+iroh-mdns-address-lookup = { version = "=0.6.1", default-features = false, optional = true }
+tokio-stream = { version = "0.1", default-features = false, optional = true }
+base64ct = { version = "1.8", features = ["alloc"] }
+getrandom = "0.4"
+hmac = { version = "0.13", features = ["zeroize"] }
+sha2 = { version = "0.11", features = ["zeroize"] }
+subtle = "2.6"
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring-ml-kem"] }
+noq = { version = "=1.7.0", default-features = false, features = ["rustls"] }
+rustls = { version = "0.23", default-features = false }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+zeroize = "1"
+
+[dev-dependencies]
+loom = "0.7"
+tokio = { version = "1", features = ["rt-multi-thread", "test-util"] }
