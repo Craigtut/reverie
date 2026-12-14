@@ -16,7 +16,7 @@ These checks covered the CLIs directly. Repeat through Reverie with installed he
 
 ## Native Windows development build
 
-The x64 [Windows configuration](../../../apps/desktop/src-tauri/tauri.windows.conf.json) builds one NSIS installer with the desktop, `ghostty-vt.dll`, three agent helpers and the SSH relay. The release workflow adds the Tauri signature after packaging. Installed production builds use the shared update feed.
+The x64 [Windows configuration](../../../apps/desktop/src-tauri/tauri.windows.conf.json) builds one NSIS installer with the desktop, `ghostty-vt.dll`, and three agent helpers. The release workflow adds the Tauri signature after packaging. Installed production builds use the shared update feed.
 
 The native trial used Windows x64 and Zig 0.15.2. Both Ghostty crates are pinned to 0.2.0. The runner built the web assets and debug helpers before running the Tauri debug build with the NSIS target and prebuild disabled. Unsigned test packages used a separate product name, dev identifier, installation directory, WebView2 profile and scratch home. The trial version numbers below came from Tauri config overlays. They are not published releases.
 
@@ -35,21 +35,21 @@ The Zig Debug DLL crashed two installed hosts in `simdutf::convert_utf8_to_utf32
 
 - An interactive Windows test launched the installed app. UI Automation found the WebView2 document, project navigation and new session controls. Closing the main window hid its native handle while the owner stayed alive. A second launch exited and the original handle became visible again.
 - A trial invoked the installed tray menu's Quit command with two ConPTY fixtures reporting working status through local hooks. Choosing Keep Reverie open preserved both streams. Repeating Quit and confirming stopped all nine recorded processes, including both hosts and MCP helpers. Physical tray interaction remains unverified.
-- The [NSIS hooks](../../../apps/desktop/src-tauri/native/installer.nsh) replace the default force-shutdown check for install and uninstall. They probe each installed payload for exclusive write access before changing files. With the original installed desktop acting as the terminal host, silent upgrade and uninstall both returned 2. The same process accepted input after reconnect. Individual locks on the DLL and each of the four helpers also blocked replacement. All installed hashes stayed unchanged. An unlocked upgrade from 0.8.0 to 0.8.1 succeeded.
+- The [NSIS hooks](../../../apps/desktop/src-tauri/native/installer.nsh) replace the default force-shutdown check for install and uninstall. They probe each installed payload for exclusive write access before changing files. With the original installed desktop acting as the terminal host, silent upgrade and uninstall both returned 2. The same process accepted input after reconnect. Individual locks on the DLL and each of the four helpers in the previous package also blocked replacement. All installed hashes stayed unchanged. An unlocked upgrade from 0.8.0 to 0.8.1 succeeded.
 - [Private host images](../../../apps/desktop/src-tauri/src/terminal/host/windows_image.rs) keep the executable and DLL outside the installation while a terminal runs. The installer creates `reverie-hosts.lock` and records the host protocol under the per-user uninstall key. Hosts keep the marker open for reading. Uninstall, relocation and a protocol change require an unlocked marker. An in-place compatible update can replace the installed files after the desktop and any installed helper processes exit.
 - A temporary variant of the session host test launched a real ConPTY fixture from the installed 0.8.2 payload using the private image path. After releasing the parent marker handle and disconnecting the viewer, the 0.8.3 installer ran with `/S /NS /UPDATE`. The installed executable changed. Uninstall returned 2 while the host stayed active. The test reattached to the same child PID, delivered input, read its reply and stopped the run with an empty job. A separate held marker with an incompatible test protocol in the trial registry also blocked replacement. After the run, the upgraded app passed the window check again and a normal silent uninstall removed the installation.
 
 The [repeatable installer trial](windows-release.md#native-trial-result) now runs that live upgrade with optimized packages and verifies the hook, terminal reply and rollback.
 
-The [temporary SSH trial](implementation.md#batch-4-windows-and-multi-machine-work) verified that a viewer could reach a disposable owner's pipe through the relay, reconnect after interruption and disconnect. The updated NSIS script places `reverie-peer.exe` under the default per-user application directory. We verified the Mac dev bundle's ad hoc signature and relay location. The subsequent [installed desktop trial](implementation.md#installed-desktop-pairing) verified pairing, terminal input in both directions and reconnect with disposable CLI stand-ins.
+The [direct device trial](device-links-evidence.md#wp5-installed-desktop-trial) verified pairing and terminal control in both directions. The Windows installer retires the former development relay on an in-place upgrade. A new installation includes only the three CLI helpers alongside the executable and terminal library.
 
-### Remaining qualification
+## Remaining qualification
 
 Use a disposable workspace and an interactive Windows login for the next trial. Keep SSH aliases, addresses, keys and local runner configuration outside tracked files.
 
 1. On a clean machine, start a terminal in a folder without Git from the installed UI. Use the tray menu to reopen, terminate only the desktop process and recover the same child. Verify explicit Quit stops the whole local tree. Include long paths, Unicode and nested jobs imposed by launchers.
 2. Verify each installed agent with its own CLI settings, hook commands, permission requests, native history and resume. Exercise failed helper lookup and an agent that is absent. Test real WebView2 input, rendering, scrollback and focus.
-3. Test pipe rejection across OS accounts, then the separate opt-in peer endpoint under an SSH login. SSH must never relay private host control or agent bridge traffic.
+3. Test pipe rejection across OS accounts. Check that device links expose only projected operations and never forward private host control or agent bridge traffic.
 4. Verify an in-app upgrade with the release installer, helper invocation after replacement, multiple surviving generations, rollback and relaunch from the installed UI. The lock checks are a preflight. They cannot prevent a new helper starting mid-copy or undo partial writes after an installer failure.
 
 ## Platform implementation map
@@ -70,7 +70,7 @@ Use a disposable workspace and an interactive Windows login for the next trial. 
 ## Future deployment tests
 
 - **Headless.** Run the same runtime via a test executable with explicit roots and no native UI dependency. Exercise start, status, approval timeout, terminal attach and quit with zero viewers. Later a Linux distribution can provide a CLI entry point. SSH reaches a running owner. Logouts, service managers, process groups, signal forwarding, persistent volumes, PID 1 reaping and resource limits require separate deployment proofs. A destroyed container or VM can preserve durable data only if storage survives. ARM builds and memory on small machines are unverified.
-- **Mobile.** Build client-only Rust independently. Keep the API narrow enough for a native or Tauri binding with explicit stream cancellation, byte buffer ownership, suspend/reconnect and lease expiry. No mobile UI stack is selected. Do not compile native agent or server dependencies into a phone viewer. No requirement for an always-running phone process.
+- **Mobile.** Tauri v2 with the existing React shell, Android first. See the [mobile client plan](device-links.md#mobile-client). Build client-only Rust independently, with explicit stream cancellation, byte buffer ownership, suspend/reconnect and lease expiry. Do not compile native agent or server dependencies into a phone viewer. No requirement for an always-running phone process.
 - **Restricted accessories.** Allow a read-only projection of explicitly selected fields and bounded updates. No implied network access, execution privileges or identity inheritance. Hardware, USB protocol and app implementation are out of scope.
 
 ## Decision gates

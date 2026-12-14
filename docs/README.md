@@ -20,8 +20,8 @@ Documentation for Reverie, a local-first agentic workspace. Start with the visio
 - [`technical/frontend-architecture.md`](technical/frontend-architecture.md): React/Panda shell direction and the imperative terminal-renderer boundary.
 - [`technical/agent-automation.md`](technical/agent-automation.md): dev-only local bridge for agents to inspect and interact with the real macOS Tauri UI.
 - [`technical/terminal/`](technical/terminal/README.md): canonical terminal design: the `libghostty-vt` core in the Rust backend, the WebGL2 renderer boundary, what crosses the wire, scrollback and reflow, and the native-vs-WASM decision.
-- [Runtime architecture and implementation plan](technical/runtime/README.md) covers the embedded Rust runtime, independent session hosts, Windows, migration and SSH remote control. Start here for future architecture work.
-- [Earlier remote access proposal](technical/remote-access/README.md) preserves the superseded WebRTC design for historical reference.
+- [Runtime architecture and implementation plan](technical/runtime/README.md) covers the embedded Rust runtime, independent session hosts, Windows, migration and remote control between devices. Start here for future architecture work.
+- [Device links](technical/runtime/device-links.md) covers the direct Iroh transport, pairing, the reusable link crate, planned mobile clients and the threat model. The [implementation plan](technical/runtime/device-links-implementation.md) orders the work, gates and tests. The reviews behind it sit in the same folder.
 - [`technical/implementation-queue.md`](technical/implementation-queue.md): current build status, immediate build queue, and the "checks to keep green".
 - [`technical/packaging-and-distribution.md`](technical/packaging-and-distribution.md): how the app is bundled, how the Ghostty dylib is shipped without runtime `DYLD_LIBRARY_PATH`, code signing, and the tag-driven release flow.
 - [`technical/cortex-activity-contract.md`](technical/cortex-activity-contract.md): authoritative spec for the Cortex Code activity-state surface (per-session `activity/state.json` + `events.jsonl`).

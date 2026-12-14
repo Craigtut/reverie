@@ -54,6 +54,12 @@ Each agent is a swappable adapter under the hood, more agent CLI harnesses to co
 
 Working in parallel, you constantly need one agent to hand context or instructions to another. So cross-agent communication is a first-class feature in Reverie: agents can discover their siblings, pass along context, and hold a short conversation to coordinate. Ask one session to brief another, and it can.
 
+### Work across computers
+
+In builds from source, open **Settings → Devices → Add a device** on both computers. Show an invitation on one and paste it into the other. Check that both show the same six digits before approving on both. Use matching versions on the same local network or your own Tailscale network. Only pair a computer you trust to run agents and control terminals on yours.
+
+The [device guide](docs/technical/runtime/connections.md) covers local takeover, removal and recovery. If you tried the earlier SSH build, pair again.
+
 ### Resume exactly where you left off
 
 Every session is stored as you go. Close the app, come back tomorrow, and pick up your agent work right where it was, with full context intact.

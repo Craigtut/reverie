@@ -46,9 +46,9 @@ X-Reverie-Agent-Token: <token>
 
 ## Disposable Mac pairing trials
 
-For a [paired desktop trial](runtime/implementation.md#installed-desktop-pairing) across restarts or bundle replacements, build both Mac versions with debug assertions, the `agent-automation` feature and the exact Tauri identifier `com.muselab.reverie.peer-trial.dev`. Launch each with both `REVERIE_AGENT_AUTOMATION=1` and `REVERIE_DISPOSABLE_PEER_IDENTITY=1`. Keep the same app data directory across launches. The trial identifier never uses Keychain. Missing gates or setting the disposable flag on any other Mac identifier blocks device setup.
+For the [installed trial](runtime/device-links-evidence.md#wp5-installed-desktop-trial), build with debug assertions, `agent-automation` and the exact identifier `com.muselab.reverie.link-trial.dev`. Launch with `REVERIE_AGENT_AUTOMATION=1`. This identifier selects dedicated development-only identity and launch items in the OS credential store. The old plaintext SSH trial backend was removed. Setting `REVERIE_DISPOSABLE_PEER_IDENTITY` now blocks device setup.
 
-Use only disposable projects and peers. The test key is plaintext in a mode 0600 file named `<machine-id>.trial-key` under the trial's private `session-hosts` directory. To simulate key loss, quit the trial and move that file aside privately. Reopen and check the [recovery flow](runtime/connections.md#recover-saved-devices). Remove the pairing on both computers before disposing of the trial data and any saved key. This rehearsal does not verify Keychain access after a signed upgrade.
+Use disposable projects and peers. Remove trial pairings on both sides afterward. A new ad hoc signature can prevent access to the old Keychain item. Never approve a trial build's login Keychain prompt. Use the [recovery tests](runtime/device-links-wp5-native-review.md#installed-startup-and-recovery) to exercise key loss without disturbing real credentials.
 
 ## Endpoints
 

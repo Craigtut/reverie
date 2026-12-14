@@ -125,7 +125,7 @@ linked dylib aborts at startup if unresolved, so this is conclusive). A local
 bundle without Apple credentials is ad-hoc signed and is for install smoke tests,
 not distribution.
 
-## Bridge helpers and peer relay
+## Bridge helpers
 
 The inter-agent connection bridge hands each agent CLI (Claude Code, Codex,
 Cortex) an absolute path to a helper binary (`reverie-bridge`) and lets the CLI
@@ -136,7 +136,7 @@ JSON from stdin into the desktop app's localhost hook server at `/hooks/codex`.
 All three must exist on disk at the path written into the CLI's config, or the
 agent reports `MCP client failed to start: No such file or directory`.
 
-The fourth binary, `reverie-peer`, is the [SSH relay](runtime/connections.md#device-pairing-in-the-development-build). Only an SSH login starts it. It has no agent bridge credentials. Keep it next to the desktop executable in the default installation directory.
+Device links run inside the desktop process. Staging clears stale copies of the old relay from build output. The Mac bundle verifier rejects a leftover relay. The Windows installer retires it on an in-place upgrade of a registered installation.
 
 The load-bearing invariant is **the helper lives next to the desktop binary**.
 `resolve_bridge_binaries` (in `connection_commands.rs`) writes
@@ -156,7 +156,7 @@ reverie-bridge`, no Zig needed) and copies each binary to:
 - `apps/desktop/src-tauri/binaries/<name>-<target-triple>` (gitignored): the
   Tauri `externalBin` staging location. `tauri.conf.json > bundle > externalBin`
   lists `binaries/reverie-bridge`, `binaries/reverie-bridge-preturn-hook`,
-  `binaries/reverie-codex-hook` and `binaries/reverie-peer`. The bundler copies them into `Contents/MacOS/`
+  and `binaries/reverie-codex-hook`. The bundler copies them into `Contents/MacOS/`
   (triple suffix stripped) and signs them next to the main binary.
 - `apps/desktop/src-tauri/target/<profile>/<name>`: next to the dev/run desktop
   binary, so `current_exe().parent()` resolves in `npm run dev` / `run:release`.
@@ -316,14 +316,22 @@ separate bundle identifier.
 
 ### Test two installed Dev builds
 
-Use the same revision on both computers. Run `npm ci` and `npm run bundle:dev` on each. The command builds optimized binaries with the Dev name, icon and workspace, bundled web assets and the normal content security policy. It needs no signing credentials. Dev ignores the production updater. It shares the workspace used by `npm run dev`. Quit an existing Dev process before switching builds.
+Run `npm run check` for the default build and `npm run test:device-link` for additional loopback tests. Use the same revision on both computers. Run `npm ci` and `npm run bundle:dev` on each. This builds optimized binaries with the Dev name, icon and workspace, bundled web assets and the normal content security policy. Dev ignores the production updater and shares the workspace used by `npm run dev`. Quit an existing Dev process before switching builds.
 
 - On Mac, copy `apps/desktop/src-tauri/target/release/bundle/macos/Reverie Dev.app` to `/Applications/Reverie Dev.app`. The build signs the local bundle ad hoc and verifies its helpers.
 - On Windows, run `Reverie Dev_<version>_x64-setup.exe` from `apps/desktop/src-tauri/target/release/bundle/nsis`. Keep the default install location under `%LOCALAPPDATA%\Reverie Dev`. The [manual Windows workflow](runtime/windows-release.md) can build the same package.
 
 Launch Mac Dev from Finder. On macOS, `open` passes the calling shell's environment to the app. A coding agent can set `NO_COLOR=1`, which then suppresses colors in every new terminal it launches through Reverie. For an automated launch from an agent shell, use `env -i HOME="$HOME" USER="$USER" PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/open -g "/Applications/Reverie Dev.app"`. Reattached agents keep their original environment. Check colors in a fresh session.
 
-Open Reverie Dev on both computers. On the Mac, open **Settings → Devices → Add a device**, enter the Windows SSH alias or `user@host` and choose **Send request**. Check that the request appears in the Windows workspace without opening Settings. Compare and confirm the code on both screens. Start a new session in a disposable project. Check that you can open it on the other computer, return to the owner and resume control. Avoid resuming a conversation already in use in production. The CLI homes are shared.
+Open Reverie Dev on both computers. Use **Settings → Devices → Add a device**.
+
+Choose **Show invitation** on one computer and **Use invitation** on the other. Keep the invitation private. Read the access description and confirm on each computer only if both six-digit numbers match. If one computer cannot accept a connection, check both saved lists before starting a new invitation from the other computer. Older SSH pairings do not transfer.
+
+An unreleased Mac development build that requires the old four-helper archive will reject a three-helper update. Quit that build after saving work and replace its app bundle manually. The tagged 0.8.0 release predates the four-helper validation.
+
+The [installed trial](runtime/device-links-evidence.md#wp5-installed-desktop-trial) used separate development credentials. A change of ad hoc signature [prevented unattended Mac Keychain access](runtime/device-links-evidence.md#mac-update-and-cleanup). Do not approve a test build's login Keychain prompt. Preserve the original app for recovery and use a consistent signing identity for release qualification.
+
+Start a new session in a disposable project. Check that you can open it on the other computer, return to the owner and resume control. Avoid resuming a conversation already in use in production. The CLI homes are shared.
 
 ## Release flow
 
@@ -371,7 +379,7 @@ The Rust desktop owns the Tauri v2 updater and the decision to preserve or stop 
 
 ### Check the update payload
 
-Before the DMG step, release CI verifies the app signature, stapled ticket and Apple Silicon support for the desktop, terminal library and four helpers. It extracts the updater archive, checks that copy and compares the files with the signed app. A failure leaves the release in draft. The [local rehearsal](runtime/updates-migration.md#rehearse-a-live-upgrade) checks a live replacement using temporary signatures.
+Before the DMG step, release CI verifies the app signature, stapled ticket and Apple Silicon support for the desktop, terminal library and three helpers. It extracts the updater archive, checks that copy and compares the files with the signed app. A failure leaves the release in draft. The [local rehearsal](runtime/updates-migration.md#rehearse-a-live-upgrade) checks a live replacement using temporary signatures.
 
 ### When an update takes effect
 
@@ -386,7 +394,7 @@ Reverie leaves the relaunch decision to the user. The desktop binary also runs i
 - **Relaunch to update** invokes `install_update_and_relaunch`. Rust freezes new launches, verifies live hosts and checks the protocol in the signed bundle. Compatible hosts keep running. If the contract changed, the app keeps the download staged and explains when it can install.
 - **Quit** asks about busy work, stops local hosts and verifies cleanup before installing a staged package. It stays closed.
 
-The updater requires a signed version. When signing a test archive manually, supply `--app-version` matching the bundle and feed. The signed archive must include the four helper executables and Ghostty. Keep `ReverieSessionHostProtocol` in Info.plist aligned with the host, frame and helper contracts. See [update compatibility](runtime/updates-migration.md) and [packaged trial results](runtime/implementation.md#evidence-from-packaged-macos-builds).
+The updater requires a signed version. When signing a test archive manually, supply `--app-version` matching the bundle and feed. The signed archive must include the three helper executables and Ghostty. Keep `ReverieSessionHostProtocol` in Info.plist aligned with the host, frame and helper contracts. See [update compatibility](runtime/updates-migration.md) and [packaged trial results](runtime/implementation.md#evidence-from-packaged-macos-builds).
 
 [updates.rs](../../apps/desktop/src-tauri/src/updates.rs) owns the verified download and install. [lifecycle.rs](../../apps/desktop/src-tauri/src/lifecycle.rs) coordinates Quit. The frontend uses `services/updateApi.ts`, `hooks/useAutoUpdate.ts` and `store/updateStore.ts` to drive the navigation and Settings controls.
 

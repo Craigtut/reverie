@@ -4,13 +4,15 @@
 
 ## Shape of the repo
 
-Reverie is a **hybrid Rust + TypeScript monorepo** building a single macOS desktop app.
+Reverie is a **hybrid Rust + TypeScript monorepo** building a desktop app for macOS and Windows.
 
 ```
 reverie/
-├── Cargo.toml                    # Rust workspace (members: apps/reverie-bridge, packages/reverie-core, packages/reverie-persistence)
+├── Cargo.toml                    # Rust workspace including the bridge, device links and runtime crates
 ├── package.json                  # Frontend/npm workspace root + all dev scripts
 ├── packages/
+│   ├── device-link/              # Direct transport, pairing and optional discovery
+│   ├── reverie-peer/             # Projected device views, viewer and stream codecs
 │   ├── reverie-core/             # Pure Rust domain/runtime crate (no Tauri, no UI)
 │   │   └── src/{domain,agents,pty,terminal,repository,...}.rs
 │   └── reverie-persistence/      # SQLite-backed WorkspaceRepository (the only SQLite engine)
@@ -31,6 +33,8 @@ reverie/
 | --- | --- | --- |
 | Edition / toolchain | Rust **edition 2024**, `rust-version = 1.93` | Set in the workspace `Cargo.toml` |
 | Desktop shell | **Tauri v2** (`tauri`, `tauri-build`) | Owns the WebView, commands, and events |
+| Device transport | [`device-link`](../../packages/device-link/) | Stock Iroh and Noq 1.7.0 over direct QUIC. The private driver owns endpoints. Pairing and reconnection use local trust records. The desktop enables mDNS for saved devices. |
+| Device protocol | [`reverie-peer`](../../packages/reverie-peer/) | Shared stream codecs and viewer. The owner in `reverie-core` handles commands, workspace projections, terminal frames and agent messages. See [device links](runtime/device-links.md). |
 | Domain/runtime crate | `reverie-core` | Pure logic: domain model, agent adapters, PTY, terminal frame model, activity ingestion, inter-agent connections, the `WorkspaceRepository` trait. No Tauri dependency. |
 | Persistence crate | `reverie-persistence` | SQLite implementation of `WorkspaceRepository`. Owns the only SQLite engine in the workspace; flattens `rusqlite`/serde errors into the core `PersistenceError`. |
 | Bridge sidecar | `apps/reverie-bridge` | Standalone helper binaries (`reverie-bridge`, `reverie-bridge-preturn-hook`, `reverie-codex-hook`) that back inter-agent connections and CLI hooks. |

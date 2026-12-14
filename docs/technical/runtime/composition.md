@@ -6,12 +6,12 @@
 
 | Boundary | Owner | Contract |
 | --- | --- | --- |
-| Application operations | Execution machine's runtime | Authorize a typed request, commit a change, publish an ordered view. The embedded client calls the same handler as an SSH peer. |
+| Application operations | Execution machine's runtime | Authorize a typed request, commit a change, publish an ordered view. The embedded client calls the same handler as a paired device. |
 | Device connection | Shared client and the runtime's peer endpoint | Negotiate capabilities, establish caller identity, project a view, detect gaps, reconnect. Only projected data crosses a machine boundary. |
 | Local supervision | Session supervisor and a child-independent host | Reserve a run, spawn once, observe it, bind a stream, stop it, acknowledge its exit. Never reachable via a remote passthrough. |
 | Presentation | Tauri adapters, native surfaces and React | Translate commands, paint frames, manage local focus and drafts. Closing a surface detaches a subscriber. |
 
-One user operation can cross several boundaries. An SSH connection must never be handed a local host handle. A change to the local PTY command set must not expand what a remote principal can do.
+One user operation can cross several boundaries. A device link must never be handed a local host handle. A change to the local PTY command set must not expand what a remote principal can do.
 
 ## Rust dependency graph
 
@@ -26,10 +26,10 @@ persistence    -> core + runtime storage contracts
 supervisor     -> host protocol + local transport
 session host   -> host protocol + terminal engine + agent-facing ingress
 terminal engine -> terminal types + PTY + Ghostty
-SSH relay      -> operation framing + local peer connector
+device link    -> Iroh endpoint, trust list, pairing (reusable, no Reverie dependencies)
 ```
 
-- **Protocol.** Small Rust types for machine-qualified references, capability snapshots, authorized views, operations, errors and event envelopes. No Tauri, SQLite, Ghostty or SSH dependencies. Reuse existing ID and terminal types from a dependency-light module. Split out their owning types or map explicitly at a DTO boundary. Avoid duplicating domain policy in serializers.
+- **Protocol.** Small Rust types for machine-qualified references, capability snapshots, authorized views, operations, errors and event envelopes. No Tauri, SQLite, Ghostty or transport dependencies. Reuse existing ID and terminal types from a dependency-light module. Split out their owning types or map explicitly at a DTO boundary. Avoid duplicating domain policy in serializers.
 - **Core.** Keep domain invariants in [WorkspaceService](../../../packages/reverie-core/src/workspace_service.rs), [agent adapters](../../../packages/reverie-core/src/agents.rs), activity reconciliation and connection policy. The [current manifest](../../../packages/reverie-core/Cargo.toml) pulls in PTY, gix, notify and HTTP server dependencies unconditionally. A Tauri-free dependency is not automatically a mobile dependency. Do not make the client depend on this whole crate. Keep host-only dependencies behind the execution boundary.
 - **Runtime.** Own the application command handlers, launch planning, session supervisor, current activity bindings, peer authorization, lifecycle state and event publication. Give each its own state and narrow API. A composition root wires handles together. Never move all Tauri state fields into a single runtime object that also implements every operation.
 - **Client.** One connection state machine per execution machine, one reducer for snapshots and ordered events, and a control handle per selected terminal. Compose a multi-machine view from those reducers. Reuse on desktop and future mobile. Device-local drafts, navigation and renderer caches stay on the viewer.

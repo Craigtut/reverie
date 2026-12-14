@@ -1,6 +1,8 @@
 # Reverie runtime architecture
 
-Decision record, 2026-12-12. The macOS desktop and native Windows development build run each live terminal in an independent process from the same application. Reverie remembers paired devices and reconnects over SSH. Now mixes work across devices and Projects groups it by computer. Either side can [start and resume sessions, answer pending tool requests](connections.md#current-remote-operations) and [control eligible live terminals](connections.md#live-terminal-control). Agents can [exchange messages across devices](connections.md#cross-device-mcp-messaging) with destination approval. An unsigned [Windows installer upgrade](platforms.md#installed-desktop-and-updates) preserved a live ConPTY session. Two installed development builds paired over SSH and controlled live terminals in both directions with disposable CLI stand-ins. Running sessions open directly in the main workspace with the usual tabs and a device label. Paired sessions appear in search and Earlier. Rename, mark for follow-up, set aside and archive use the shared session menus. The owning computer saves these edits. See the [Windows installer rehearsal](windows-release.md) for signing and replacement checks. Verify Mac pairing across Developer ID updates and real CLI accounts on both platforms. Mac and Windows use a shared update feed with Tauri signatures. Windows installers have no Authenticode signature. See [implementation status](implementation.md#current-status) for what works locally and what remains before release. The rest of this design describes the target architecture. It supersedes the WebRTC and account-based remote access proposal.
+Decision record, 2026-12-12. The macOS desktop and native Windows development build run each live terminal in an independent process from the same application. Reverie remembers paired devices and reconnects directly over Iroh. Now mixes work across devices and Projects groups it by computer. Either side can [start and resume sessions, answer pending tool requests](connections.md#current-remote-operations) and [control eligible live terminals](connections.md#live-terminal-control). Agents can [exchange messages across devices](connections.md#cross-device-mcp-messaging) with destination approval. An unsigned [Windows installer upgrade](platforms.md#installed-desktop-and-updates) preserved a live ConPTY session. Installed development builds paired over direct links and controlled live terminals in both directions with disposable CLI stand-ins. Running sessions open directly in the main workspace with the usual tabs and a device label. Paired sessions appear in search and Earlier. Rename, mark for follow-up, set aside and archive use the shared session menus. The owning computer saves these edits. See the [Windows installer rehearsal](windows-release.md) for signing and replacement checks. Verify Mac pairing across Developer ID updates and real CLI accounts on both platforms. Mac and Windows use a shared update feed with Tauri signatures. Windows installers have no Authenticode signature. See [implementation status](implementation.md#current-status) for what works locally and what remains before release. The rest of this design describes the target architecture. It supersedes the WebRTC and account-based remote access proposal.
+
+The [installed trials](device-links-evidence.md#wp5-installed-desktop-trial) cover direct device links. See [device links](device-links.md) for the design, [pre-release checks](device-links-implementation.md#before-release) for open work and [packaging](../packaging-and-distribution.md#test-two-installed-dev-builds) to build a trial.
 
 ## The product contract
 
@@ -16,8 +18,8 @@ The reference experience is to start a task from a Mac in a project on a Windows
 4. Ship all components together. Existing hosts may finish on older code while new sessions use the installed release. Keep private protocol compatibility explicit. Users never choose or manage a host version.
 5. Each machine owns its workspace, folders, credentials, CLI installation, history and execution policies. Aggregate views across connected machines. No database merge, file synchronization or account service.
 6. Deliver Windows as a full desktop peer with both local execution and remote control. Voice is unavailable there initially. Hide unsupported actions. Query capabilities at the point of use.
-7. Use the same application operations locally and remotely. Local calls can stay in process. SSH is the first remote transport over an existing reachable network, including Tailscale. No WebRTC, Tailscale Serve, hosted signaling, public listener or custom cryptography. Keep the transport replaceable so Iroh remains a future option.
-8. Design for a future headless executable and shared Rust client behavior on mobile. Keep mobile UI technology open. A small USB accessory can consume a restricted view. No headless distribution, phone app or accessory build is required for the first implementation.
+7. Use the same application operations locally and remotely. Local calls can stay in process. Devices connect directly with Iroh over the local network or Tailscale, as planned in [device links](device-links.md). The first SSH development pairings require a new invitation. No WebRTC, Tailscale Serve, Iroh relay, hosted signaling or hosted lookup. The listener serves only paired device keys. Encryption and key authentication come from Iroh's TLS. Devices pair with an invitation and a matching number.
+8. Design for a future headless executable and shared Rust client behavior on mobile. Mobile clients use Tauri v2 with the existing React shell and terminal renderer, Android first. They view and control sessions and never run agents. A small USB accessory can consume a restricted view. No headless distribution or accessory build is required for the first implementation.
 9. Preserve both existing installations independently. Prioritize the workspace graph, native session mappings and history. One transition from in-process PTYs requires a clean stop. Do not invent a terminal transcript or attempt to transplant a live legacy PTY.
 
 ## Process boundaries
@@ -33,9 +35,9 @@ Mac or Windows desktop, one installation
         session host A                PTY, Ghostty, hooks, process tree A
         session host B                PTY, Ghostty, hooks, process tree B
 
-other authorized client
-  SSH connection to that machine
-    restricted local relay            reaches the running runtime as its OS user
+other paired device (desktop or phone)
+  direct Iroh connection            LAN or Tailscale, paired keys only
+    device link in the main process  no relay binary, no OS login
       same application operations     no direct access to session host IPC
 ```
 
@@ -49,7 +51,7 @@ The host is an independent OS process even when the runtime is embedded. A headl
 | Quit Reverie, including from tray | Confirm active work, persist quit intent, stop and verify every locally owned tree, then exit. Disconnect from remote machines. A staged install on quit retains quit semantics. |
 | Update and relaunch | Preflight compatibility, detach, install, reconnect and reconcile. Same live terminals if their hosts remain healthy. |
 | UI reload or main process crash | Hosts continue consuming output. Recover inventory and pending interactions before normalizing stale state or launching anything. |
-| SSH loss or viewing device sleeps | Release control after a bounded grace period. Work continues on the execution machine. |
+| Link loss or viewing device sleeps | Release control after a bounded grace period. Work continues on the execution machine. |
 | Stop, archive or delete | Stop the relevant owned sessions, including descendants. Verify before destructive cleanup. |
 | Agent exits, host dies or machine reboots | Reconcile the actual outcome. Use the CLI's native resume when available. A fresh process starts with a fresh terminal. |
 
@@ -65,7 +67,9 @@ This page records product decisions. The implementation documents propose concre
 | [Session host and recovery](session-host.md) | Launch transaction, local IPC, orphan reconciliation, shutdown and failure tests. |
 | [Terminal and activity continuity](terminal-activity.md) | Rebinding a live terminal, hooks, approvals, native identity and agent bridge. |
 | [Desktop lifecycle, updates and migration](updates-migration.md) | Tray behavior, installer ordering, compatibility and preserving existing data. |
-| [Devices and remote operations](connections.md) | SSH deployment, capability and permission semantics, framing, remote creation and control. |
+| [Device links](device-links.md) | Iroh transport, pairing, discovery, the reusable link crate, mobile clients and threat model. |
+| [Device links implementation plan](device-links-implementation.md) | Work packages, gates, invariants and required tests for building it. |
+| [Devices and remote operations](connections.md) | Capability and permission semantics, remote creation and control, agent messaging. |
 | [Platform qualification](platforms.md) | Windows evidence, native probes and dependency tests for future deployments. |
 | [Implementation sequence](implementation.md) | Feature milestones, parallel ownership, focused checks and open decisions. |
 

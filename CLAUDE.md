@@ -18,6 +18,7 @@ Start here, then drill down. `docs/README.md` is the full index.
 | React/Panda shell and the terminal-renderer boundary | [`docs/technical/frontend-architecture.md`](docs/technical/frontend-architecture.md) |
 | Agents need to see or drive the real macOS Tauri UI | [`docs/technical/agent-automation.md`](docs/technical/agent-automation.md) |
 | The terminal pipeline: libghostty-vt core, the wire, the WebGL2 renderer, scrollback and reflow | [`docs/technical/terminal/`](docs/technical/terminal/README.md) |
+| Paired devices, the Iroh transport, pairing, mobile clients and their threat model | [`docs/technical/runtime/device-links.md`](docs/technical/runtime/device-links.md) |
 | What to build next + the canonical "checks to keep green" | [`docs/technical/implementation-queue.md`](docs/technical/implementation-queue.md) |
 | Bundling, the Ghostty dylib/rpath story, signing, and how to cut a release | [`docs/technical/packaging-and-distribution.md`](docs/technical/packaging-and-distribution.md) |
 
@@ -58,6 +59,8 @@ cargo test                # core Rust tests
 See "Dev vs production channels" below for why `npm run dev` and `npm run build` use different bundle identifiers and data directories.
 
 Keep the checks in [`docs/technical/implementation-queue.md`](docs/technical/implementation-queue.md) green; that file is the source of truth for the current check list.
+
+At the end of each device-link work package, ask a fresh GPT-6.3 Astra agent for an independent review. Follow the [review and reporting checklist](docs/technical/runtime/device-links-implementation.md#reporting).
 
 ### Build constraints you must know
 

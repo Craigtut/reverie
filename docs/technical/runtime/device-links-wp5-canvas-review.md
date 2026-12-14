@@ -1,0 +1,22 @@
+# WP5 terminal and canvas review
+
+2026-12-13. The coordinator recorded this review from a fresh GPT-6.3 Astra agent. The reviewer read the desktop and viewer source independently, ran focused Vitest suites and used the real terminal controller with an in-memory renderer and synthetic IPC. This covers part of WP5. It does not sign off an installed desktop.
+
+| Finding | Correction and verification |
+| --- | --- |
+| The controller requested scrollback synchronously during first ingestion. The viewer rejected the request before the generation was applied. | The reviewer observed a request starting at row 52 on an 80 by 24 screen with 100 rows of history. No history IPC ran. The [canvas](../../../apps/desktop/web/components/session/RemoteTerminal.tsx) now schedules the pending read after paint. The [client](../../../apps/desktop/web/services/peerTerminal.ts) waits for acknowledgement before starting history. The browser fixture received history after both the initial and resized screens. |
+| Loss of the graphics context allowed input on a blank screen. | The reviewer observed zero paints before acknowledgement and a key. A pushed seed now waits for a paint callback. A lost context releases control. The browser fixture dispatched context loss before the first frame and after an acknowledged resize. It observed no acknowledgement in the first case and no further input in either case. |
+| A local takeover looked like a network outage. A new connection could bring back the old intent. | Found by inspection. The [native bridge](../../../apps/desktop/src-tauri/src/peers/links/terminal.rs) distinguishes terminal-only closure from loss of the connection, including an action awaiting its result. The [native fixture](../../../apps/desktop/src-tauri/src/peers/links/tests/sessions/screen.rs) reclaimed the view while the connection remained live. The [client tests](../../../apps/desktop/web/terminal/deviceLinkTerminal.test.ts) check the stopped and offline outcomes. The stage's explicit retry behavior was inspected. A real takeover followed by a network change remains untested. |
+| Waiting for the first paint after resize could stall when the old renderer still needed uncached history. A scroll during resize could remount it. | The coordinator reproduced the stall in Chrome. The reviewer's follow-up reproduced it with a hidden cursor, an old 80 by 24 screen, a scroll and a larger viewport before the next seed. Resetting the old renderer immediately before ingestion restored the third paint for both 80 by 20 and 90 by 20. The reviewer reran both cases and the coordinator reran Chrome. |
+
+The reviewer ran 35 focused frontend tests initially and 142 across five suites on follow-up. Both runs passed. The reviewer did not run Cargo, a real WebView or a hardware test. The coordinator ran the native and browser checks separately, as recorded in the [evidence](device-links-evidence.md#pushed-desktop-terminal-and-wake).
+
+## Terminal IPC and scrollback ordering
+
+2026-12-13. A fresh GPT-6.3 Astra reviewer inspected the [native IPC test](../../../apps/desktop/src-tauri/src/peers/links/tests/sessions/ipc/terminal.rs) against the [WebView client](../../../apps/desktop/web/services/peerTerminal.ts). The command fields and frame indices match. The reviewer identified a timing problem with scrollback immediately after a resize.
+
+The viewer's write can complete before the owner handles the display acknowledgement. On a separate stream, the first history request for the new grid can therefore reach the owner first. The old owner rejected that valid request. The initial native test passed, so the finding came from code inspection.
+
+The [owner](../../../packages/reverie-core/src/peer/link/terminal.rs) now waits only for the exact grid it has already sent. The wait holds no terminal, lease lock or history worker permit. It does not renew the lease. A replacement attachment cannot satisfy the wait. The host checks the original attachment, generation and lease again before queuing the read and validates the result before sending it.
+
+The reviewer rechecked the correction and marked the issue resolved by inspection. The IPC test retains the immediate history request after resize. A separate deterministic test polls a read before the acknowledgement and covers acknowledgement, resize, generation change and closure. The reviewer ran no tests. The IPC fixture intercepts raw Tauri channel output before JavaScript delivery. It uses a synthetic terminal and does not establish native WebView rendering or PTY behavior.
