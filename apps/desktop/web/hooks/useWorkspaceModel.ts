@@ -3,6 +3,7 @@ import { useEffect, useMemo } from 'react';
 import { invoke } from '../services/runtime';
 import {
   activityForSession,
+  pendingAttention,
   inheritLaunchPolicy,
   errorMessage,
   isFocusEffectivelyArchived,
@@ -141,6 +142,9 @@ export function useWorkspaceModel() {
     selectedSessionActivity?.status === 'awaiting_permission'
       ? (selectedSessionActivity.awaitingPermission ?? null)
       : null;
+  const selectedAttention = selectedSession
+    ? pendingAttention(selectedSession, selectedSessionActivity)
+    : null;
   const inheritedLaunchPolicy = inheritLaunchPolicy(
     selectedFocus?.defaultLaunchPolicy,
     shell.workspace.defaultLaunchPolicy ?? {},
@@ -318,6 +322,7 @@ export function useWorkspaceModel() {
     selectedTerminalContentReady,
     isLaunchingSelectedSession,
     selectedPermissionRequest,
+    selectedAttention,
     inheritedLaunchPolicy,
     launchPolicyLocked,
     runningLabel,

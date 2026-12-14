@@ -4,6 +4,7 @@ import type {
   AgentCliDetection,
   AgentKind,
   LaunchPolicy,
+  NoticePreferences,
   RenderMetrics,
   WorkspaceShellSnapshot,
 } from '../domain';
@@ -101,6 +102,19 @@ export async function invokeBrowserFixture<T>(
       return setFixtureSessionFlaggedAt(args) as T;
     case 'set_session_set_aside_at':
       return setFixtureSessionSetAsideAt(args) as T;
+    case 'dismiss_session_attention':
+      return dismissFixtureSessionAttention(args) as T;
+    case 'set_notice_preferences': {
+      const request = readRequest<{ preferences: NoticePreferences }>(args);
+      fixtureShell.workspace = {
+        ...fixtureShell.workspace,
+        noticePreferences: request.preferences,
+      };
+      persistFixtureShellSnapshot();
+      return clone(fixtureShell) as T;
+    }
+    case 'send_test_notice':
+      return 'unsupported' as T;
     case 'rename_session':
       return renameFixtureSession(args) as T;
     case 'rename_focus':
@@ -357,6 +371,15 @@ function setFixtureSessionFlaggedAt(args?: Record<string, unknown>) {
   return clone(fixtureShell);
 }
 
+function dismissFixtureSessionAttention(args?: Record<string, unknown>) {
+  const request = readRequest<{ shellSessionId: string }>(args);
+  const session = fixtureShell.sessions.find(item => item.id === request.shellSessionId);
+  if (!session) throw new Error(`Unknown fixture session: ${request.shellSessionId}`);
+  session.attention = null;
+  persistFixtureShellSnapshot();
+  return clone(fixtureShell);
+}
+
 function setFixtureSessionSetAsideAt(args?: Record<string, unknown>) {
   const request = readRequest<{ shellSessionId: string; setAsideAt: string | null }>(args);
   const session = fixtureShell.sessions.find(item => item.id === request.shellSessionId);
@@ -364,6 +387,7 @@ function setFixtureSessionSetAsideAt(args?: Record<string, unknown>) {
   // Mirror the backend: setting it clears the follow-up flag and stamps viewed.
   if (request.setAsideAt) {
     session.flaggedAt = null;
+    session.attention = null;
     session.lastViewedAt = request.setAsideAt;
   }
   session.setAsideAt = request.setAsideAt ?? null;

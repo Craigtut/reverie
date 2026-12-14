@@ -16,6 +16,7 @@ import {
   isSetAside,
   lastTurnAtMs,
   lastTurnCompletedAtMs,
+  pendingAttention,
   plainLanguageStatus,
   rollupSessionStates,
   sortGroupByRecency,
@@ -972,5 +973,55 @@ describe('neutral prompt state', () => {
       updatedAt: '2026-10-10T12:00:02.000Z',
     });
     expect(deriveSessionState(session, true, complete, false)).toBe('finished');
+  });
+});
+
+describe('agent attention (the attention bridge tool)', () => {
+  const attention = { message: 'Pick a migration strategy', raisedAt: '2026-05-28T00:05:00.000Z' };
+  const working = makeActivity({
+    status: 'working',
+    turn: { id: 't', status: 'running', startedAt: '2026-05-28T00:00:00.000Z' },
+  });
+
+  it('stands until a turn starts after it', () => {
+    const session = makeSession({ attention });
+    expect(pendingAttention(session, working)).toEqual(attention);
+    const replied = makeActivity({
+      status: 'working',
+      turn: { id: 't2', status: 'running', startedAt: '2026-05-28T00:06:00.000Z' },
+    });
+    expect(pendingAttention(session, replied)).toBeNull();
+    // The persisted workingSince alone also supersedes it (no live feed yet).
+    const resumed = makeSession({
+      attention,
+      stateTimeline: { workingSince: '2026-05-28T00:07:00.000Z' },
+    });
+    expect(pendingAttention(resumed, null)).toBeNull();
+    expect(pendingAttention(makeSession(), working)).toBeNull();
+  });
+
+  it('reads as blocked and attention even while the agent keeps working', () => {
+    const session = makeSession({ attention, status: 'running' });
+    expect(deriveSessionState(session, true, working)).toBe('blocked');
+    expect(classifyForDashboard(session, true, working)).toBe('attention');
+    expect(plainLanguageStatus(session, true, working)).toBe('Pick a migration strategy');
+    // A session with no activity feed still surfaces it.
+    expect(deriveSessionState(makeSession({ attention }), false, null)).toBe('blocked');
+  });
+
+  it('never outranks an unrecoverable error or hides a permission ask', () => {
+    const errored = makeActivity({ status: 'working', lastError: nonRecoverableError() });
+    expect(deriveSessionState(makeSession({ attention }), true, errored)).toBe('errored');
+    const asking = makeActivity({ status: 'awaiting_permission' });
+    expect(plainLanguageStatus(makeSession({ attention }), true, asking)).toBe(
+      'Needs your approval',
+    );
+  });
+
+  it('orders the blocked group by when the agent raised it', () => {
+    const session = makeSession({ attention });
+    expect(enteredCurrentStateAt('blocked', session, {}, working)).toBe(
+      Date.parse(attention.raisedAt),
+    );
   });
 });

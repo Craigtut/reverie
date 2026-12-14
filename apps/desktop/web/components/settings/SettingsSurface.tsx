@@ -21,6 +21,7 @@ import { Typography } from '../primitives/Typography';
 import { AboutSection } from './AboutSection';
 import { AgentsSection } from './AgentsSection';
 import { VoiceSection } from './VoiceSection';
+import { NotificationsSection } from './NotificationsSection';
 import { DevicesPanel } from './DevicesPanel';
 import { DispatchSection } from './DispatchSection';
 import { ArchivedProjectsSection } from './ArchivedProjectsSection';
@@ -380,6 +381,8 @@ export function SettingsSurface({
                 </ul>
               </section>
             ) : null}
+
+            <NotificationsSection />
 
             {voice ? <VoiceSection /> : null}
 

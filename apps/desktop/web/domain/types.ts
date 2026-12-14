@@ -227,6 +227,8 @@ export interface ShellWorkspace {
   // so the conversation stays in Reverie's own scrollback. Read at launch; takes
   // effect the next time a session of that CLI starts.
   fullscreenAgentKinds?: AgentKind[];
+  // System notification preferences. Absent in hand-built fixtures.
+  noticePreferences?: NoticePreferences;
 }
 
 // The navigation we persist so a reload or relaunch reopens the last view
@@ -370,6 +372,31 @@ export interface ShellSession {
   // the session is not working again; absent/null until the first unseen rest.
   // See ReentrySummary, useReentryHeader.
   reentrySummary?: ReentrySummary | null;
+  // The agent's latest "please look at me", raised through the `attention`
+  // bridge tool. Stored verbatim; it still stands until a turn starts after it
+  // (the user replied), the user dismisses it, or the agent withdraws it. See
+  // pendingAttention / deriveSessionState.
+  attention?: SessionAttention | null;
+}
+
+// Mirrors reverie-core's SessionAttention.
+export interface SessionAttention {
+  // One line, in the agent's words: what it needs from you.
+  message: string;
+  // When the agent raised it (ISO 8601, desktop clock).
+  raisedAt: string;
+}
+
+// Which "a session needs you" system notifications the user wants. Mirrors
+// reverie-core's NoticePreferences; the backend owns the defaults.
+export interface NoticePreferences {
+  enabled: boolean;
+  agentAttention: boolean;
+  permission: boolean;
+  question: boolean;
+  errored: boolean;
+  finished: boolean;
+  sound: boolean;
 }
 
 // The model-written catch-up summary shown when returning to a session that

@@ -1,6 +1,7 @@
 import type {
   ActivityState,
   DashboardStatus,
+  SessionAttention,
   GlyphState,
   ReentrySummary,
   SessionState,
@@ -47,6 +48,7 @@ export function classifyForDashboard(
   isBound: boolean,
   activity: ActivityState | null,
 ): DashboardStatus {
+  if (pendingAttention(session, activity)) return 'attention';
   if (activity) {
     if (activity.status === 'awaiting_permission' || activity.status === 'awaiting_response')
       return 'attention';
@@ -152,12 +154,34 @@ export function reentryNeedsLine(summary: ReentrySummary): { text: string; isAsk
 
 type SessionTiming = Pick<ShellSession, 'stateTimeline' | 'flaggedAt' | 'setAsideAt'>;
 
+// The agent's attention request if it still stands, else null. An agent raises
+// one through the `attention` bridge tool when it needs your answer, decision or
+// review; it does not pause the agent. A turn that started after the raise means
+// you replied (or answered a gate), which is what it asked for, so the request is
+// superseded, the same derivation the follow-up flag uses. Dismissing clears the
+// stored record. Mirrors reverie-core's SessionAttention::is_pending, which reads
+// only the persisted workingSince; here the live turn start is folded in too.
+export function pendingAttention(
+  session: Pick<ShellSession, 'attention' | 'stateTimeline'>,
+  activity: ActivityState | null,
+): SessionAttention | null {
+  const attention = session.attention;
+  if (!attention) return null;
+  const raisedMs = parseMs(attention.raisedAt);
+  if (raisedMs == null) return attention;
+  const workedMs = workedSinceMs(session, activity);
+  return workedMs != null && workedMs > raisedMs ? null : attention;
+}
+
 // The moment this session last started working, in epoch ms, from whichever
 // signal is freshest: the live activity's current/last turn start (a reply kicks
 // off a new turn, so this is effectively "when you last replied") combined with
 // the persisted workingSince marker (the only source between snapshot refetches).
 // Null when the session has never been observed working.
-function workedSinceMs(session: SessionTiming, activity: ActivityState | null): number | null {
+function workedSinceMs(
+  session: Pick<ShellSession, 'stateTimeline'>,
+  activity: ActivityState | null,
+): number | null {
   return maxMs(parseMs(activity?.turn?.startedAt), parseMs(session.stateTimeline?.workingSince));
 }
 
@@ -273,6 +297,9 @@ export function deriveSessionState(
     // AskUserQuestion pause stops reading as a green, busy agent.
     if (activity.status === 'awaiting_permission' || activity.status === 'awaiting_response')
       return 'blocked';
+    // The agent waved at you (the `attention` tool). It may still be working, but
+    // it said it needs you, so it reads as blocked, not as a busy green agent.
+    if (pendingAttention(session, activity)) return 'blocked';
     if (activity.status === 'working') return 'active';
     // awaiting_input | done | recoverable error: alive, waiting on you. If the
     // rest happened off-screen and is unseen, surface it as finished.
@@ -284,6 +311,7 @@ export function deriveSessionState(
     return 'idle';
   }
   if (session.status === 'restore_failed') return 'errored';
+  if (pendingAttention(session, null)) return 'blocked';
   // A follow-up flag stands even for a session with no live activity feed.
   if (isFollowingUp(session, null)) return 'followup';
   // fresh = never launched, not currently bound, and no resume handle: there is
@@ -505,7 +533,12 @@ export function enteredCurrentStateAt(
       // restore_failed has no activity feed, so it falls back to blockedSince).
       return parseMs(activity?.lastError?.occurredAt) ?? parseMs(tl.blockedSince);
     case 'blocked':
-      return parseMs(tl.blockedSince);
+      // An agent's attention request blocks without a CLI gate, so it has no
+      // blockedSince of its own: order it by when it was raised.
+      return maxMs(
+        parseMs(tl.blockedSince),
+        parseMs(pendingAttention(session, activity)?.raisedAt),
+      );
     case 'active':
       return parseMs(tl.workingSince);
     case 'finished':
@@ -595,6 +628,10 @@ export function plainLanguageStatus(
         return 'Needs your approval';
       case 'awaiting_response':
         return 'Needs your answer';
+    }
+    const attention = pendingAttention(session, activity);
+    if (attention) return attention.message;
+    switch (activity.status) {
       case 'working': {
         const tool = activity.activeTools?.[0];
         if (tool?.displaySummary) return tool.displaySummary;
@@ -614,6 +651,8 @@ export function plainLanguageStatus(
     }
   }
   if (session.status === 'restore_failed') return 'Needs your attention';
+  const attention = pendingAttention(session, null);
+  if (attention) return attention.message;
   if (session.status === 'not_started' && !isBound && !session.nativeSessionRef)
     return 'Ready to start';
   return 'Waiting for you';

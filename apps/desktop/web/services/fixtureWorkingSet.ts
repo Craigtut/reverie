@@ -19,7 +19,17 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
-type Kind = 'working' | 'blocked' | 'ready' | 'yourturn' | 'followup' | 'aside' | 'dormant';
+// `waving` is a working agent that raised attention (the `attention` tool)
+// mid-turn without stopping.
+type Kind =
+  | 'working'
+  | 'waving'
+  | 'blocked'
+  | 'ready'
+  | 'yourturn'
+  | 'followup'
+  | 'aside'
+  | 'dormant';
 
 interface Spec {
   title: string;
@@ -71,6 +81,7 @@ const PROJECTS: Array<{ name: string; topics: Array<{ title: string; sessions: S
         sessions: [
           { title: 'Router eval harness', kind: 'yourturn', agoMs: 25 * MIN },
           { title: 'Token budget pass', kind: 'working', agoMs: 3 * MIN, agent: 'codex_cli' },
+          { title: 'Eval dataset split', kind: 'waving', agoMs: 6 * MIN },
           { title: 'Old baseline run', kind: 'dormant', agoMs: 5 * 7 * DAY },
         ],
       },
@@ -150,7 +161,8 @@ export function makeWorkingSetFixtureSnapshot(
     const agent = spec.agent ?? 'claude_code';
     const at = now - spec.agoMs;
     const startedAt = at - 4 * MIN;
-    const working = spec.kind === 'working';
+    const waving = spec.kind === 'waving';
+    const working = spec.kind === 'working' || waving;
     const blocked = spec.kind === 'blocked';
     const activity: ActivityState = {
       version: 1,
@@ -203,6 +215,12 @@ export function makeWorkingSetFixtureSnapshot(
       },
       flaggedAt: spec.kind === 'followup' ? iso(at + 2 * MIN) : null,
       setAsideAt: spec.kind === 'aside' ? iso(at + 10 * MIN) : null,
+      attention: waving
+        ? {
+            message: 'Should the held-out split be by user or by date? I can do either.',
+            raisedAt: iso(at + 2 * MIN),
+          }
+        : null,
     });
   };
 

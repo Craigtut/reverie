@@ -3,6 +3,7 @@ import { useEffect, useRef } from 'react';
 import { errorMessage } from '../domain';
 import type { ShellSession } from '../domain';
 import { useNavigationStore, useShellStore, useUiStore } from '../store';
+import { listen } from '../services/runtime';
 import type { TerminalSession } from './useTerminalSession';
 import type { WorkspaceModel } from './useWorkspaceModel';
 
@@ -143,6 +144,33 @@ export function useShellNavigation({ model, terminal }: ShellNavigationOptions) 
     selectedTerminalBinding,
     isLaunchingSelectedSession,
   ]);
+
+  // Clicking a system notification ("this session needs you") brings the window
+  // forward natively; the backend then asks us to open that session. The ref
+  // keeps the long-lived listener on the latest render's navigation closures.
+  const openFromNoticeRef = useRef(openSessionFromDashboard);
+  openFromNoticeRef.current = openSessionFromDashboard;
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    void listen<{ sessionId: string }>('notice_open_session', event => {
+      const session = useShellStore
+        .getState()
+        .shell.sessions.find(s => s.id === event.payload.sessionId);
+      if (session) openFromNoticeRef.current(session);
+    })
+      .then(fn => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {
+        // The browser harness has no Tauri event bus.
+      });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
 
   return {
     selectSessionTab,

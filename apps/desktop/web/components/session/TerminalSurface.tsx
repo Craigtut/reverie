@@ -3,11 +3,19 @@ import { AnimatePresence } from 'motion/react';
 import { type ReactNode, type Ref, useEffect, useRef, useState } from 'react';
 import { css } from '../../styled-system/css';
 import { agentLabel, isResumeLaunch } from '../../domain';
-import { useTerminalStore, useUiStore } from '../../store';
-import type { ActivityPermissionRequest, SessionTerminalBinding, ShellSession } from '../../domain';
+import { useShellStore, useTerminalStore, useUiStore } from '../../store';
+import type {
+  ActivityPermissionRequest,
+  SessionAttention,
+  SessionTerminalBinding,
+  ShellSession,
+} from '../../domain';
+import { dismissSessionAttention } from '../../services/shellApi';
 import type { TerminalSession } from '../../hooks';
 import { Typography } from '../primitives/Typography';
 import { ApprovalActions } from './ApprovalActions';
+import { SessionAttentionBanner } from './AttentionBanner';
+import { sessionBannerBodyClass, sessionBannerClass } from './sessionBanner';
 import { SessionIdleLaunchCard, SessionResumeOverlay } from './SessionLaunchOverlay';
 import { TerminalContextMenu } from './TerminalContextMenu';
 import { TerminalScrollbar } from './TerminalScrollbar';
@@ -49,6 +57,9 @@ export interface TerminalSurfaceProps {
   scrollbackRowCount: number;
   scrollbackMaxRows: number;
   permissionRequest: ActivityPermissionRequest | null;
+  // The agent's pending attention request, if any. Shown only when there is no
+  // permission banner: a blocking gate is the more urgent thing to answer.
+  attention: SessionAttention | null;
   launching: boolean;
   busy: boolean;
   terminal: TerminalSurfaceHandle;
@@ -69,6 +80,7 @@ export function TerminalSurface({
   scrollbackRowCount,
   scrollbackMaxRows,
   permissionRequest,
+  attention,
   launching,
   busy,
   terminal,
@@ -213,6 +225,19 @@ export function TerminalSurface({
             agentKind={session.agentKind}
           />
         </SessionPermissionBanner>
+      ) : attention ? (
+        <SessionAttentionBanner
+          key={attention.raisedAt}
+          agent={agentLabel(session.agentKind)}
+          attention={attention}
+          onDismiss={async () => {
+            try {
+              useShellStore.getState().setShell(await dismissSessionAttention(session.id));
+            } catch (error) {
+              console.error('Dismiss attention failed', error);
+            }
+          }}
+        />
       ) : null}
       {terminal.documentPreview ? (
         <div className={documentPreviewClass} data-testid="terminal-document-preview">
@@ -239,13 +264,13 @@ export function SessionPermissionBanner({
 }) {
   return (
     <div
-      className={permissionBannerClass}
+      className={sessionBannerClass}
       data-testid="session-permission-banner"
       role="status"
       onWheel={event => event.stopPropagation()}
     >
       <ShieldWarning size={14} weight="fill" />
-      <div className={permissionBannerBodyClass}>
+      <div className={sessionBannerBodyClass}>
         <Typography as="strong" variant="caption" tone="default">
           {agent} wants to {toolName}
         </Typography>
@@ -450,41 +475,6 @@ const diagnosticsClass = css({
 // floating tab band, burying the summary and colliding the approve/deny buttons
 // with the auto-approve chip; and it shrank the terminal viewport, which
 // SIGWINCH'd the CLI and made it redraw the very prompt it had just asked.
-const permissionBannerClass = css({
-  position: 'absolute',
-  top: 'calc(var(--reverie-shell-pad) + 54px)',
-  left: '50%',
-  transform: 'translateX(-50%)',
-  width: 'min(760px, calc(100% - 32px))',
-  // Above the canvas (2), the edge fades (3) and the jump button (4); level with
-  // the tab band (5), which it clears vertically.
-  zIndex: 5,
-  display: 'flex',
-  alignItems: 'center',
-  gap: '10px',
-  minWidth: 0,
-  padding: '9px 12px 10px 13px',
-  borderRadius: '12px',
-  borderWidth: '1px',
-  borderStyle: 'solid',
-  borderLeftWidth: '3px',
-  background: 'color-mix(in srgb, var(--warn) 15%, var(--surface-1))',
-  borderColor: 'color-mix(in srgb, var(--warn) 38%, var(--line))',
-  borderLeftColor: 'var(--warn)',
-  boxShadow: '0 12px 32px color-mix(in srgb, black 38%, transparent)',
-  backdropFilter: 'blur(14px)',
-  '& > svg': { color: 'var(--warn)', flexShrink: 0 },
-});
-
-const permissionBannerBodyClass = css({
-  display: 'flex',
-  flexDirection: 'column',
-  gap: '2px',
-  minWidth: 0,
-  overflowWrap: 'anywhere',
-  flex: 1,
-});
-
 const permissionBannerSummaryClass = css({
   maxHeight: 'min(24vh, 180px)',
   overflowY: 'auto',

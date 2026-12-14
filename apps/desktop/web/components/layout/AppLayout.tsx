@@ -112,6 +112,7 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
     selectedTerminalContentReady,
     isLaunchingSelectedSession,
     selectedPermissionRequest,
+    selectedAttention,
     inheritedLaunchPolicy,
     launchPolicyLocked,
     runningLabel,
@@ -502,6 +503,7 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
                     scrollbackRowCount={scrollbackRowCount}
                     scrollbackMaxRows={scrollbackContract.maxRenderedHistoryRows}
                     permissionRequest={selectedPermissionRequest}
+                    attention={selectedAttention}
                     launching={isLaunchingSelectedSession}
                     busy={busy}
                     terminal={terminal}

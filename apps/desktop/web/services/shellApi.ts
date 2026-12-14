@@ -5,6 +5,7 @@ import type {
   CreateFocusRequest,
   CreateProjectRequest,
   CreateSessionRecordRequest,
+  NoticePreferences,
   ProjectFolderSelection,
   WorkspaceShellSnapshot,
 } from '../domain';
@@ -112,4 +113,25 @@ export function resolvePermission(
   return invoke<boolean>('resolve_permission', {
     request: { shellSessionId, requestId, decision },
   });
+}
+
+// Clear an agent's attention request without replying (the banner's Dismiss).
+export function dismissSessionAttention(shellSessionId: string) {
+  return invoke<WorkspaceShellSnapshot>('dismiss_session_attention', {
+    request: { shellSessionId },
+  });
+}
+
+// Persist which "a session needs you" system notifications the user wants.
+export function setNoticePreferences(preferences: NoticePreferences) {
+  return invoke<WorkspaceShellSnapshot>('set_notice_preferences', {
+    request: { preferences },
+  });
+}
+
+// Send a sample system notification. Resolves to the delivery backend:
+// "native" (macOS app bundle), "script" (macOS dev binary), "toast" (Windows),
+// or "unsupported".
+export function sendTestNotice() {
+  return invoke<string>('send_test_notice');
 }
