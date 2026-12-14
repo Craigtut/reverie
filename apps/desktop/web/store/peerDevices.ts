@@ -102,6 +102,7 @@ export interface PeerDevice {
 export interface PeerState {
   viewerEpoch: number;
   localName: string;
+  linkStopped?: boolean;
   loadFailed?: boolean;
   resetToken?: string;
   devices: PeerDevice[];
@@ -178,6 +179,7 @@ async function read() {
       !state.devices.length &&
       previous.localName === state.localName &&
       previous.viewerEpoch === state.viewerEpoch &&
+      previous.linkStopped === state.linkStopped &&
       previous.loadFailed === state.loadFailed &&
       previous.resetToken === state.resetToken &&
       previous.error === state.error;

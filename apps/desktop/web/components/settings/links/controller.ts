@@ -91,7 +91,9 @@ export interface Display {
   message?: string;
 }
 
-function outcome(progress: Progress) {
+type PanelRole = 'owner' | 'viewer';
+
+function outcome(progress: Progress, role: PanelRole) {
   if (progress.phase === 'uncertain')
     return 'The save could not be confirmed. Check saved devices before trying again.';
   if (progress.saved)
@@ -100,8 +102,11 @@ function outcome(progress: Progress) {
       : 'Saved here. Pairing on the other device is unconfirmed.';
   if (progress.phase === 'expired')
     return 'The invitation expired. Start again with a new invitation.';
-  if (progress.phase === 'failed')
-    return 'Pairing stopped. Check saved devices on both screens. If neither saved the pairing, try showing a new invitation on the other device.';
+  if (progress.phase === 'failed') {
+    if (role === 'viewer')
+      return 'Pairing stopped. If you reset this device, remove its old entry in Settings → Devices on the computer. Then show a new invitation on the computer and try again.';
+    return 'Pairing stopped. Check saved devices on both screens. After a reset, remove the old entry on the other computer. If neither saved the pairing and both are computers, try showing a new invitation on the other device.';
+  }
   return undefined;
 }
 
@@ -111,7 +116,7 @@ function finished(phase: Phase) {
 
 // One instance per open Settings panel. No persistence, event bus or global
 // store. Never save pasted text, raw Tauri errors or a previous decision.
-export function createPanel(send: Send) {
+export function createPanel(send: Send, role: PanelRole = 'owner') {
   const state = createStore<Display>(() => ({
     busy: false,
     unavailable: false,
@@ -149,7 +154,7 @@ export function createPanel(send: Send) {
         pending,
         snapshot: result,
         unavailable: false,
-        message: previous && same && !active ? outcome(attempt) : read().message,
+        message: previous && same && !active ? outcome(attempt, role) : read().message,
       });
     } catch {
       if (current === generation) {
@@ -216,7 +221,7 @@ export function createPanel(send: Send) {
               pending && !finished(result.attempt.phase)
                 ? { operation: pending.operation, phase: result.attempt.phase }
                 : undefined,
-            message: outcome(result.attempt),
+            message: outcome(result.attempt, role),
           });
           break;
         case 'refreshed':
@@ -227,11 +232,13 @@ export function createPanel(send: Send) {
         case 'removed':
           update({
             message:
-              result.durable !== 'committed'
-                ? 'Access is suspended. Removal is unconfirmed and the device may return after restart.'
-                : result.cleanupComplete
-                  ? 'Device removed.'
-                  : 'Access revoked. Local cleanup is still pending.',
+              result.durable === 'failed'
+                ? 'Access is suspended. Retry removal before restarting or the device may regain access.'
+                : result.durable === 'unknown'
+                  ? 'Access is suspended. Removal is unconfirmed and the device may return after restart.'
+                  : result.cleanupComplete
+                    ? 'Device removed.'
+                    : 'Access revoked. Local cleanup is still pending.',
           });
           break;
       }

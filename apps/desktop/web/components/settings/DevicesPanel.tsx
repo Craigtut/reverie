@@ -12,6 +12,13 @@ export function DevicesPanel() {
   const { native, state, busy, error, run } = usePeerState();
   if (!native)
     return <Typography variant="smallBody">Open the desktop app to pair devices.</Typography>;
+  if (state?.linkStopped) {
+    return (
+      <Typography role="alert" variant="smallBody" tone="warn">
+        Device links stopped. Restart Reverie to reconnect, then check your saved devices.
+      </Typography>
+    );
+  }
   if (state?.loadFailed) {
     return (
       <DeviceRecovery

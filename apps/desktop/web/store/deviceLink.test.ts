@@ -1,10 +1,16 @@
+import { ViewerRemoval } from '../components/viewer/ViewerRemoval';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPanel, type Send, type Snapshot } from '../components/settings/links/controller';
 import { PairDialog } from '../components/settings/links/PairDialog';
+import { DevicesPanel } from '../components/settings/DevicesPanel';
 import { DeviceContext } from '../services/device';
 import { DeviceList } from '../components/settings/links/LinkedDevices';
+
+vi.mock('../hooks/usePeerState', () => ({
+  usePeerState: () => ({ native: true, state: { linkStopped: true } }),
+}));
 
 vi.mock('../services/runtime', () => ({ invoke: vi.fn() }));
 
@@ -56,6 +62,12 @@ describe('Device link settings', () => {
     vi.setSystemTime(1800000000000);
   });
   afterEach(() => vi.useRealTimers());
+
+  it('I14 shows a stopped service instead of offering an ineffective retry', () => {
+    const screen = renderToStaticMarkup(createElement(DevicesPanel));
+    expect(screen).toContain('Restart Reverie');
+    expect(screen).not.toContain('Try again');
+  });
 
   it('waits for the installed device list before enabling pairing', async () => {
     const send = vi
@@ -220,6 +232,20 @@ describe('Device link settings', () => {
     stop();
   });
 
+  it('guides a reset viewer to the old computer entry without asking the viewer to host', async () => {
+    const send = vi.fn<Send>(async request =>
+      request.action === 'join' ? { result: 'started', operation: 'one' } : status('failed', 'one'),
+    );
+    const panel = createPanel(send, 'viewer');
+    await panel.run({ action: 'join', invitation: invitation.text });
+    const stop = panel.watch();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(panel.state.getState().message).toContain('Settings → Devices');
+    expect(panel.state.getState().message).toMatch(/reset.*remove.*computer/i);
+    expect(panel.state.getState().message).not.toContain('other device');
+    stop();
+  });
+
   it('suggests reversing the invitation only after checking both device lists', async () => {
     const send = vi.fn<Send>(async request =>
       request.action === 'join' ? { result: 'started', operation: 'one' } : status('failed', 'one'),
@@ -228,6 +254,7 @@ describe('Device link settings', () => {
     await panel.run({ action: 'join', invitation: invitation.text });
     const stop = panel.watch();
     await vi.advanceTimersByTimeAsync(1000);
+    expect(panel.state.getState().message).toMatch(/reset.*remove.*computer/i);
     expect(panel.state.getState().message).toMatch(/both screens.*neither saved.*other device/);
     expect(panel.state.getState().pending).toBeUndefined();
     stop();
@@ -298,7 +325,21 @@ describe('Device link settings', () => {
       'Unfinished pairing',
       'Remove Incomplete',
       'Access suspended',
+      'Retry removal of Removed',
     ])
       expect(screen).toContain(label);
+    const unknown = renderToStaticMarkup(
+      createElement(DeviceList, {
+        panel,
+        view: { ...panel.state.getState(), snapshot: { ...snapshot, uncertain: true } },
+      }),
+    );
+    expect(unknown).not.toContain('Retry removal of Removed');
+    for (const uncertain of [false, true]) {
+      const viewer = renderToStaticMarkup(
+        createElement(ViewerRemoval, { grant: snapshot.grants[3], panel, busy: false, uncertain }),
+      );
+      expect(viewer.includes('Retry removal of Removed')).toBe(!uncertain);
+    }
   });
 });

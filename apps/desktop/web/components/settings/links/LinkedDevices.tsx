@@ -89,24 +89,28 @@ export function DeviceList({ panel, view }: { panel: Panel; view: Display }) {
               </Typography>
               <GrantStatus grant={grant} />
             </div>
-            {removing !== grant.pairing && (
+            {removing !== grant.pairing && !(grant.suspended && snapshot.uncertain) && (
               <button
                 type="button"
-                disabled={busy || grant.suspended}
+                disabled={busy || unavailable}
                 className={secondaryComposerButtonClass}
-                aria-label={`Remove ${grant.name}`}
+                aria-label={
+                  grant.suspended ? `Retry removal of ${grant.name}` : `Remove ${grant.name}`
+                }
                 onClick={() => setRemoving(grant.pairing)}
               >
                 <Typography variant="caption" tone="inherit">
-                  Remove
+                  {grant.suspended ? 'Retry removal' : 'Remove'}
                 </Typography>
               </button>
             )}
           </div>
-          {removing === grant.pairing && (
+          {removing === grant.pairing && !(grant.suspended && snapshot.uncertain) && (
             <>
               <Typography variant="smallBody">
-                Remove this device? Its views will close. Agents running here will keep working.
+                {grant.suspended
+                  ? 'Retry saving this removal? Access will stay suspended.'
+                  : 'Remove this device? Its views will close. Agents running here will keep working.'}
               </Typography>
               <div className={row}>
                 <button
@@ -116,7 +120,7 @@ export function DeviceList({ panel, view }: { panel: Panel; view: Display }) {
                   onClick={() => setRemoving(undefined)}
                 >
                   <Typography variant="caption" tone="inherit">
-                    Keep device
+                    {grant.suspended ? 'Cancel' : 'Keep device'}
                   </Typography>
                 </button>
                 <button
@@ -134,7 +138,7 @@ export function DeviceList({ panel, view }: { panel: Panel; view: Display }) {
                   }}
                 >
                   <Typography variant="caption" tone="inherit">
-                    Remove device
+                    {grant.suspended ? 'Retry removal' : 'Remove device'}
                   </Typography>
                 </button>
               </div>
