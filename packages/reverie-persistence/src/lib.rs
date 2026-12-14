@@ -370,6 +370,13 @@ const MIGRATIONS: &[&str] = &[
     "UPDATE sessions SET sort_order = -sort_order;",
     // v34 -> v35: ordered mailbox, submissions and persisted collaboration scope.
     include_str!("mailbox.sql"),
+    // v35 -> v36: agent-raised attention and notification preferences.
+    // `attention_json` holds the agent's latest "please look at me" (message plus
+    // when it was raised), stored verbatim; whether it still stands is derived
+    // against the state timeline. `notice_preferences_json` holds which notices
+    // the user wants; '{}' decodes to the defaults.
+    "ALTER TABLE sessions ADD COLUMN attention_json TEXT;
+     ALTER TABLE workspace ADD COLUMN notice_preferences_json TEXT NOT NULL DEFAULT '{}';",
 ];
 
 const CONNECTION_COLUMNS: &str = "id, participant_a, participant_b, initiator_json, status, \
@@ -382,7 +389,7 @@ const CONNECTION_MESSAGE_COLUMNS: &str =
 const SESSION_COLUMNS: &str = "id, focus_id, title, agent_kind, cwd, native_session_ref_json, \
      launch_mode, launch_policy_override, status, last_exit_code, \
      latest_activity_json, archived, sort_order, last_viewed_at, state_timeline_json, \
-     custom_title, flagged_at, reentry_summary_json, set_aside_at";
+     custom_title, flagged_at, reentry_summary_json, set_aside_at, attention_json";
 
 pub struct SqliteWorkspaceRepository {
     writer: Mutex<()>,
@@ -467,9 +474,9 @@ impl WorkspaceRepository for SqliteWorkspaceRepository {
                      crt_enabled, voice_enabled, voice_language,
                      voice_push_to_talk, dispatch_shortcut, dispatch_default_voice,
                      dispatch_window_x, dispatch_window_y, voice_input_device,
-                     fullscreen_agent_kinds)
+                     fullscreen_agent_kinds, notice_preferences_json)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                     ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+                     ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
                 params![
                     seed.id.to_string(),
                     seed.name,
@@ -493,6 +500,7 @@ impl WorkspaceRepository for SqliteWorkspaceRepository {
                     seed.dispatch_window_y.map(i64::from),
                     seed.voice_input_device,
                     agent_kinds_to_db(&seed.fullscreen_agent_kinds)?,
+                    json_to_db(&seed.notice_preferences)?,
                 ],
             )
             .map_err(backend)?;
@@ -511,9 +519,9 @@ impl WorkspaceRepository for SqliteWorkspaceRepository {
                  crt_enabled, voice_enabled, voice_language,
                  voice_push_to_talk, dispatch_shortcut, dispatch_default_voice,
                  dispatch_window_x, dispatch_window_y, voice_input_device,
-                 fullscreen_agent_kinds)
+                 fullscreen_agent_kinds, notice_preferences_json)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                 ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+                 ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 general_label = excluded.general_label,
@@ -535,7 +543,8 @@ impl WorkspaceRepository for SqliteWorkspaceRepository {
                 dispatch_window_x = excluded.dispatch_window_x,
                 dispatch_window_y = excluded.dispatch_window_y,
                 voice_input_device = excluded.voice_input_device,
-                fullscreen_agent_kinds = excluded.fullscreen_agent_kinds",
+                fullscreen_agent_kinds = excluded.fullscreen_agent_kinds,
+                notice_preferences_json = excluded.notice_preferences_json",
             params![
                 workspace.id.to_string(),
                 workspace.name,
@@ -559,6 +568,7 @@ impl WorkspaceRepository for SqliteWorkspaceRepository {
                 workspace.dispatch_window_y.map(i64::from),
                 workspace.voice_input_device,
                 agent_kinds_to_db(&workspace.fullscreen_agent_kinds)?,
+                json_to_db(&workspace.notice_preferences)?,
             ],
         )
         .map_err(backend)?;
@@ -865,6 +875,7 @@ fn write_session_row(conn: &Connection, session: &Session, mode: RowWrite) -> Re
     };
     let state_timeline_json = state_timeline_to_db(&session.state_timeline)?;
     let reentry_summary_json = reentry_summary_to_db(&session.reentry_summary)?;
+    let attention_json = session.attention.as_ref().map(json_to_db).transpose()?;
     let conflict = match mode {
         RowWrite::Insert => "",
         RowWrite::Upsert => {
@@ -883,12 +894,13 @@ fn write_session_row(conn: &Connection, session: &Session, mode: RowWrite) -> Re
             custom_title = excluded.custom_title,
             flagged_at = excluded.flagged_at,
             reentry_summary_json = excluded.reentry_summary_json,
-            set_aside_at = excluded.set_aside_at"
+            set_aside_at = excluded.set_aside_at,
+            attention_json = excluded.attention_json"
         }
     };
     conn.execute(
         &format!("INSERT INTO sessions ({SESSION_COLUMNS})
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
             {conflict}"),
         params![
             session.id.to_string(),
@@ -914,6 +926,7 @@ fn write_session_row(conn: &Connection, session: &Session, mode: RowWrite) -> Re
             session.flagged_at,
             reentry_summary_json,
             session.set_aside_at,
+            attention_json,
         ],
     )
     .map_err(backend)?;
@@ -1143,7 +1156,7 @@ fn load_workspace(conn: &Connection) -> RepoResult<Workspace> {
                 crt_enabled, voice_enabled, voice_language,
                 voice_push_to_talk, dispatch_shortcut, dispatch_default_voice,
                 dispatch_window_x, dispatch_window_y, voice_input_device,
-                fullscreen_agent_kinds
+                fullscreen_agent_kinds, notice_preferences_json
          FROM workspace LIMIT 1",
         [],
         |row| {
@@ -1171,6 +1184,8 @@ fn load_workspace(conn: &Connection) -> RepoResult<Workspace> {
                 dispatch_window_y: row.get::<_, Option<i64>>(19)?.map(|value| value as i32),
                 voice_input_device: row.get::<_, Option<String>>(20)?,
                 fullscreen_agent_kinds: agent_kinds_from_db(&row.get::<_, String>(21)?),
+                notice_preferences: lenient_json_from_db(row.get::<_, Option<String>>(22)?)
+                    .unwrap_or_default(),
             })
         },
     )
@@ -1263,6 +1278,7 @@ fn read_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         flagged_at: row.get::<_, Option<String>>(16)?,
         reentry_summary: reentry_summary_from_db(row.get::<_, Option<String>>(17)?)?,
         set_aside_at: row.get::<_, Option<String>>(18)?,
+        attention: lenient_json_from_db(row.get::<_, Option<String>>(19)?),
     })
 }
 
@@ -1375,6 +1391,19 @@ fn activity_state_from_db(value: Option<String>) -> rusqlite::Result<Option<Acti
             .map_err(conversion_failure),
         _ => Ok(None),
     }
+}
+
+fn json_to_db<T: serde::Serialize>(value: &T) -> RepoResult<String> {
+    serde_json::to_string(value).map_err(|err| PersistenceError::Serialization(err.to_string()))
+}
+
+/// Decode an optional JSON column, treating a missing, empty or unreadable value
+/// as absent. Used for advisory state (attention, preferences) where a bad row
+/// must never fail the whole snapshot load.
+fn lenient_json_from_db<T: serde::de::DeserializeOwned>(value: Option<String>) -> Option<T> {
+    value
+        .filter(|text| !text.is_empty())
+        .and_then(|text| serde_json::from_str(&text).ok())
 }
 
 fn reentry_summary_to_db(value: &Option<ReentrySummary>) -> RepoResult<Option<String>> {
@@ -1555,9 +1584,20 @@ mod tests {
             dismissed: false,
             schema_version: 1,
         });
+        session.attention = Some(
+            reverie_core::attention::SessionAttention::new(
+                "Which schema?",
+                "2026-06-06T15:13:00.000Z".to_owned(),
+            )
+            .unwrap(),
+        );
         repo.upsert_session(&session).unwrap();
 
         let loaded = repo.get_session(session.id).unwrap().unwrap();
+        assert_eq!(
+            loaded.attention.as_ref().map(|a| a.message.as_str()),
+            Some("Which schema?")
+        );
         assert_eq!(loaded.launch_mode, LaunchMode::Resume);
         assert_eq!(loaded.status, SessionStatus::Restorable);
         assert_eq!(
@@ -1856,6 +1896,23 @@ mod tests {
         let loaded = repo.load_snapshot().unwrap().workspace;
         assert!(loaded.keep_awake_enabled);
         assert!(loaded.keep_display_awake);
+    }
+
+    #[test]
+    fn save_workspace_round_trips_notice_preferences() {
+        let repo = seeded();
+        let workspace = repo.load_snapshot().unwrap().workspace;
+        assert_eq!(
+            workspace.notice_preferences,
+            reverie_core::notice::NoticePreferences::default()
+        );
+        let mut workspace = workspace;
+        workspace.notice_preferences.finished = true;
+        workspace.notice_preferences.sound = false;
+        repo.save_workspace(&workspace).unwrap();
+        let loaded = repo.load_snapshot().unwrap().workspace;
+        assert!(loaded.notice_preferences.finished);
+        assert!(!loaded.notice_preferences.sound);
     }
 
     #[test]

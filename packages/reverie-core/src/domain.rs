@@ -129,6 +129,10 @@ pub struct Workspace {
     /// adapters that report `supports_fullscreen_toggle` honor it; read at launch.
     #[serde(default)]
     pub fullscreen_agent_kinds: Vec<AgentKind>,
+    /// Which "a session needs you" notices the user wants outside the window.
+    /// See [`crate::notice`].
+    #[serde(default)]
+    pub notice_preferences: crate::notice::NoticePreferences,
 }
 
 impl Workspace {
@@ -160,6 +164,7 @@ impl Workspace {
             dispatch_window_y: None,
             voice_input_device: None,
             fullscreen_agent_kinds: Vec::new(),
+            notice_preferences: Default::default(),
         }
     }
 }
@@ -471,6 +476,11 @@ pub struct Session {
     /// the first such rest, and for pre-feature persisted rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reentry_summary: Option<ReentrySummary>,
+    /// The agent's latest "please look at me" (the `attention` bridge tool), or
+    /// `None`. Stored verbatim; whether it still stands is derived against the
+    /// state timeline (see [`crate::attention::SessionAttention::is_pending`]).
+    #[serde(default)]
+    pub attention: Option<crate::attention::SessionAttention>,
 }
 
 /// The "where did I leave off" catch-up artifact shown above the terminal when a
@@ -609,6 +619,7 @@ impl Session {
     pub fn set_aside(&mut self, at: Option<String>) {
         if let Some(time) = &at {
             self.flagged_at = None;
+            self.attention = None;
             self.last_viewed_at = Some(time.clone());
         }
         self.set_aside_at = at;
@@ -643,6 +654,7 @@ impl Session {
             flagged_at: None,
             set_aside_at: None,
             reentry_summary: None,
+            attention: None,
         }
     }
 

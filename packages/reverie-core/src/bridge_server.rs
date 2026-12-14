@@ -271,6 +271,7 @@ pub fn dispatch_request(
                 ),
             }
         }
+        methods::ATTENTION => dispatch_attention(service, session, request),
         methods::LIST_PEERS => dispatch_list_peers(service, session, request),
         methods::PEER_STATUS => dispatch_peer_status(service, session, request),
         methods::REQUEST_CONNECTION => {
@@ -290,6 +291,37 @@ pub fn dispatch_request(
                 error_codes::METHOD_NOT_FOUND,
                 format!("unknown method: {unknown}"),
             ),
+        ),
+    }
+}
+
+/// Route an agent's `attention` call to the desktop's handler. The session is
+/// the authenticated caller: an agent can only raise attention on itself.
+fn dispatch_attention(
+    service: &ConnectionService,
+    session: &BridgeSession,
+    request: &BridgeRequest,
+) -> BridgeResponse {
+    let call = match crate::attention::AttentionCall::from_params(&request.params) {
+        Ok(call) => call,
+        Err(message) => {
+            return BridgeResponse::err(
+                request.id,
+                BridgeError::new(error_codes::INVALID_PARAMS, message),
+            );
+        }
+    };
+    let Some(handler) = service.attention_handler() else {
+        return BridgeResponse::err(
+            request.id,
+            BridgeError::new(error_codes::INTERNAL_ERROR, "attention is unavailable"),
+        );
+    };
+    match handler.handle(session.session_id, call) {
+        Ok(value) => BridgeResponse::ok(request.id, &value),
+        Err(error) => BridgeResponse::err(
+            request.id,
+            BridgeError::new(error_codes::INVALID_PARAMS, error.to_string()),
         ),
     }
 }
@@ -858,6 +890,50 @@ mod tests {
         let resp = dispatch_request(&svc, &FixedClock::new("t0"), &session, &req);
         let err = resp.error.expect("error");
         assert_eq!(err.code, error_codes::METHOD_NOT_FOUND);
+    }
+
+    #[test]
+    fn dispatch_attention_routes_the_caller_to_the_handler() {
+        use crate::attention::{AttentionCall, AttentionHandler};
+        use std::sync::Mutex;
+        #[derive(Default)]
+        struct Recording(Mutex<Vec<(SessionId, AttentionCall)>>);
+        impl AttentionHandler for Recording {
+            fn handle(&self, session: SessionId, call: AttentionCall) -> anyhow::Result<Value> {
+                self.0.lock().unwrap().push((session, call));
+                Ok(serde_json::json!({"raised": true}))
+            }
+        }
+        let svc = service_with(&[(session_id(0x01), "s1", address(0x10, "Claude"))]);
+        let session = BridgeSession {
+            session_id: session_id(0x01),
+            address: address(0x10, "Claude"),
+        };
+        let raise = BridgeRequest::new(
+            1,
+            methods::ATTENTION,
+            &serde_json::json!({"message": "Need a decision"}),
+        );
+        // No handler registered yet: unavailable, not a crash.
+        let resp = dispatch_request(&svc, &FixedClock::new("t0"), &session, &raise);
+        assert_eq!(resp.error.unwrap().code, error_codes::INTERNAL_ERROR);
+
+        let handler = Arc::new(Recording::default());
+        svc.set_attention_handler(handler.clone());
+        let resp = dispatch_request(&svc, &FixedClock::new("t0"), &session, &raise);
+        assert!(resp.is_ok());
+        let bad = BridgeRequest::new(2, methods::ATTENTION, &serde_json::json!({}));
+        let resp = dispatch_request(&svc, &FixedClock::new("t0"), &session, &bad);
+        assert_eq!(resp.error.unwrap().code, error_codes::INVALID_PARAMS);
+        assert_eq!(
+            handler.0.lock().unwrap().as_slice(),
+            &[(
+                session_id(0x01),
+                AttentionCall::Raise {
+                    message: "Need a decision".into()
+                }
+            )]
+        );
     }
 
     #[test]

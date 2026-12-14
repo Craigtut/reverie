@@ -265,6 +265,9 @@ pub struct ConnectionService {
     pair_denials: Mutex<HashMap<(SessionId, SessionId), PairDenialRecord>>,
     decisions: Condvar,
     observer: Mutex<Option<ConnectionObserver>>,
+    /// Receives agent `attention` calls. The bridge routes them here because it
+    /// already authenticates the calling session; the handler owns the rest.
+    attention: Mutex<Option<Arc<dyn crate::attention::AttentionHandler>>>,
 }
 
 /// Compare two byte strings without short-circuiting on the first mismatch, so
@@ -305,7 +308,19 @@ impl ConnectionService {
             pair_denials: Mutex::new(HashMap::new()),
             decisions: Condvar::new(),
             observer: Mutex::new(None),
+            attention: Mutex::new(None),
         }
+    }
+
+    /// Register the handler for agent `attention` calls. Wired once at startup,
+    /// before the bridge accepts connections; unset in tests and headless builds,
+    /// where the call reports that attention is unavailable.
+    pub fn set_attention_handler(&self, handler: Arc<dyn crate::attention::AttentionHandler>) {
+        *self.attention.lock().expect("attention mutex") = Some(handler);
+    }
+
+    pub fn attention_handler(&self) -> Option<Arc<dyn crate::attention::AttentionHandler>> {
+        self.attention.lock().expect("attention mutex").clone()
     }
 
     /// Register the observer that receives every [`ConnectionEvent`]. Replaces

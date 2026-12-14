@@ -572,6 +572,39 @@ impl WorkspaceService {
         })
     }
 
+    /// Record an agent's "please look at me" on its own session, replacing any
+    /// earlier one. The message is validated and normalized by
+    /// [`crate::attention::SessionAttention::new`]; `raised_at` is the desktop
+    /// clock. Returns the stored attention and the refreshed snapshot.
+    pub fn raise_session_attention(
+        &self,
+        session_id: SessionId,
+        message: &str,
+        raised_at: String,
+    ) -> Result<(crate::attention::SessionAttention, WorkspaceSnapshot)> {
+        let attention = crate::attention::SessionAttention::new(message, raised_at)?;
+        let stored = attention.clone();
+        let snapshot = self.update_session(session_id, |session| {
+            session.attention = Some(stored);
+        })?;
+        Ok((attention, snapshot))
+    }
+
+    /// Clear a session's attention flag (the user dismissed it, or the agent
+    /// withdrew it). Clearing an absent flag is a no-op.
+    pub fn clear_session_attention(&self, session_id: SessionId) -> Result<WorkspaceSnapshot> {
+        self.update_session(session_id, |session| session.attention = None)
+    }
+
+    /// Persist which notices the user wants. The desktop's notice router reads
+    /// the same value at startup and is updated alongside.
+    pub fn set_notice_preferences(
+        &self,
+        preferences: crate::notice::NoticePreferences,
+    ) -> Result<WorkspaceSnapshot> {
+        self.update_workspace(|workspace| workspace.notice_preferences = preferences)
+    }
+
     /// Mark a session "done for now", or undo that. Setting it also clears the
     /// follow-up flag (the two say opposite things) and stamps the session as
     /// viewed, so an unseen result the user dismissed stops reading as "Ready for

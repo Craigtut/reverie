@@ -231,7 +231,7 @@ fn exercise(modern: bool) {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap_or_default())
         .collect();
-    assert_eq!(names, ["peers", "send", "inbox", "status"]);
+    assert_eq!(names, ["peers", "send", "inbox", "attention", "status"]);
     // Response 3: tools/call returns a CallToolResult whose text body
     // contains the ListPeersResult JSON; the inner peers array MUST contain
     // exactly the one peer registered in the same focus.

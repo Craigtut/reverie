@@ -204,6 +204,8 @@ pub mod methods {
     pub const CLOSE_CONNECTION: &str = "close_connection";
     pub const LIST_CONNECTIONS: &str = "list_connections";
     pub const GET_CONNECTION: &str = "get_connection";
+    /// Raise or withdraw the calling session's attention flag.
+    pub const ATTENTION: &str = "session.attention";
 }
 
 /// Notification names emitted by the desktop to bridge clients. The only one
