@@ -3,36 +3,38 @@
 //! Only an admitted [Link] can open an application stream. These examples
 //! exercise the private boundaries from a separate consumer crate (I13).
 //!
-//! ```compile_fail
+//! ```compile_fail,E0599
 //! fn before_review(offer: device_link::Invitation) {
 //!     let _ = offer.open(device_link::Kind::Control);
 //! }
 //! ```
-//! ```compile_fail
+//! ```compile_fail,E0521
 //! fn keep_display(offer: &device_link::Invitation) -> &str {
-//!     offer.display(|text| text).unwrap()
+//!     let mut keep = None;
+//!     offer.display(|text| keep = Some(text)).unwrap();
+//!     keep.unwrap()
 //! }
 //! ```
-//! ```compile_fail
+//! ```compile_fail,E0599
 //! fn before_saving(review: device_link::Review) {
 //!     let _ = review.open(device_link::Kind::Control);
 //! }
 //! ```
-//! ```compile_fail
+//! ```compile_fail,E0599
 //! fn during_preface(binding: &device_link::Binding) {
 //!     let _ = binding.open(device_link::Kind::Control);
 //! }
 //! ```
-//! ```compile_fail
+//! ```compile_fail,E0603
 //! fn private_driver() { use device_link::driver::session::Negotiation; }
 //! ```
-//! ```compile_fail
+//! ```compile_fail,E0616
 //! fn raw_transport(link: device_link::Link) { let _ = link.live; }
 //! ```
-//! ```compile_fail
+//! ```compile_fail,E0616
 //! fn leak(identity: device_link::Identity) { let _ = identity.source; }
 //! ```
-//! ```compile_fail
+//! ```compile_fail,E0616
 //! fn raw_stream(channel: device_link::Channel) { let _ = channel.stream; }
 //! ```
 #![forbid(unsafe_code)]

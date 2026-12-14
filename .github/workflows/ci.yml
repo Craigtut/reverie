@@ -58,6 +58,8 @@ jobs:
         run: cargo clippy --workspace --all-targets
       - name: test
         run: cargo test --workspace
+      - name: Check device-link public API diagnostics
+        run: python3 packages/device-link/tests/compile_fail.py
       - name: Test direct links with disposable peers
         run: cargo test --locked --features device-link/discovery,reverie-core/device-link-loopback -- --test-threads=2
 
