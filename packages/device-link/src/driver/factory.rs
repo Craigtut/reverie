@@ -1,7 +1,7 @@
 //! The only location allowed to construct a native endpoint.
 use std::{
     io::ErrorKind,
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::Arc,
     time::Duration,
 };
@@ -11,6 +11,7 @@ use iroh::{
     endpoint::{BindError, Builder, PortmapperConfig, QuicTransportConfig},
 };
 use rustls::NamedGroup;
+use socket2::{Domain, Protocol, Socket, Type};
 use tokio::time::{sleep, timeout};
 use zeroize::Zeroizing;
 
@@ -167,9 +168,10 @@ pub(super) async fn retire(endpoint: Endpoint) -> Result<Vec<SocketAddr>> {
     drop(endpoint);
     timeout(Duration::from_secs(5), async {
         loop {
+            // Hold every probe at once, so the whole set was free together.
             match addresses
                 .iter()
-                .map(UdpSocket::bind)
+                .map(probe)
                 .collect::<std::io::Result<Vec<_>>>()
             {
                 Ok(_) => return Ok(addresses),
@@ -182,6 +184,22 @@ pub(super) async fn retire(endpoint: Endpoint) -> Result<Vec<SocketAddr>> {
     })
     .await
     .map_err(|_| Error::Cleanup)?
+}
+
+/// Bind the way the endpoint binds (netwatch): an IPv6 socket is IPv6 only.
+/// A default IPv6 wildcard is dual-stack on Linux and Android, where it
+/// collides with an IPv4 probe on the same port and never succeeds.
+fn probe(address: &SocketAddr) -> std::io::Result<Socket> {
+    let socket = Socket::new(
+        Domain::for_address(*address),
+        Type::DGRAM,
+        Some(Protocol::UDP),
+    )?;
+    if address.is_ipv6() {
+        socket.set_only_v6(true)?;
+    }
+    socket.bind(&(*address).into())?;
+    Ok(socket)
 }
 
 struct Ephemeral(Zeroizing<[u8; 32]>);
