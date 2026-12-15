@@ -936,6 +936,14 @@ The reviewer found that both displays lacked the peer name and access descriptio
 - Host and Android ARM64 Clippy passed with warnings denied. Rust formatting and the six targeted Biome checks passed. WP7 does not change the desktop invariant results or add Android evidence for I1 through I14.
 - Still open on physical hardware: permission denial and approval, invitation paste and both confirmations, echo, background and foreground, reconnect, mDNS reception, vault reuse and failure handling, backup and transfer exclusion and logs. A browsing indicator does not prove that a multicast advertisement arrived. Repeat with the old route unavailable. No Android installation was made. No measurement from these checks contradicts the design.
 
+### Mobile app on an Android emulator
+
+2026-12-14. The [mobile app](../../mobile-apps.md) (not the probe) on an API 36 arm64 emulator against the dev desktop over the emulator's network. Not a physical device, so the Android 17 local network grant and multicast reception stay unmeasured.
+
+- Paste, both confirmations, Home with the desktop's workspace, a remote launch, terminal input and suspend and resume all ran. The seed is in the Keystore-wrapped file.
+- I14 found a Linux-only fault. A dial-only node retires its endpoint whenever an attempt ends, and `factory::retire` proved its ports free by holding an IPv4 wildcard probe and a std (dual-stack) IPv6 wildcard probe at once. Linux refuses that pair, so the wait ran out and returned `Cleanup`, which ends the node. Every expired or declined attempt on Android left the phone refusing all actions until restart. macOS accepts the pair, so neither the desktop nor the Mac host tests saw it, and `i8_i14_dual_stack_collision_falls_back_and_releases_both_ports` is ignored by default. The first correction probed each address alone; after review the probes bind like the endpoint (netwatch sets `IPV6_V6ONLY`) and are held together again. With the first correction on the emulator the same expiry then ended as `Expired` and a second pairing in the same process succeeded and connected. With the final probes the emulator retired its endpoint after two failed attempts and the next pairing in the same process succeeded. The ignored test passes on macOS and now runs on Linux in CI.
+- The [independent mobile review](device-links-mobile-review.md) raised nine findings. Its disposition table records each correction and check. Saved routes, the recovery screen, per-channel installations, the Android vault fix and network change reports were exercised on the emulator or the simulators; the retirement probe now binds like netwatch and its ignored test runs on Linux in CI.
+
 ## Reconnect and pairing follow-up
 
 2026-12-14, macOS. The [independent review](device-links-reconnect-review.md) covered the working tree. These checks used disposable identities, temporary directories and loopback. They do not establish results on installed phones or a real tailnet.

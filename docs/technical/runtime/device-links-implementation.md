@@ -80,9 +80,12 @@ Reverie side, all behind the `device-link` feature:
 | --- | --- |
 | `packages/reverie-peer/src/link/` | Stream kinds, frame codecs, the application preface. No I/O. |
 | `packages/reverie-peer/src/viewer/` | The async viewer driver over a `Link`. Must build without `reverie-core`, because the mobile app uses it. |
+| `packages/reverie-peer/src/viewer/phone.rs` | `PhoneSessions`: a phone's viewers, one per desktop grant. Can accept a paired link and never serves owner requests. `viewer/devices.rs` builds the device list both apps return. |
 | `packages/reverie-core/src/peer/link/` | Owner-side stream handlers. They call the existing projection, launch, resume and control code. |
 | `packages/device-link-bonjour/` | Private Apple DNS-SD binding for viewer discovery. Only names for known keys are resolved. The device-link driver owns the browser lifetime and address policy. |
-| `apps/desktop/src-tauri/src/peers/` | Identity source over the vault, trust store over a file, the Reverie secret, the enrollment validator, Tauri commands. |
+| `packages/reverie-link/` | Tauri-free glue both apps share: the installation (`KeyStore`, machine ID, recovery), the file trust store, owner-only files, the pairing controller behind `device_link_action`, invitation QR rows, the viewer terminal registry and the saved observations and peer address reports per pairing (`routes.rs`, kept apart from trust and fed back through `hint`). |
+| `apps/desktop/src-tauri/src/peers/` | The Keychain and DPAPI key stores, the launch item, startup and quit, the desktop sessions, Tauri commands. |
+| `apps/mobile/src-tauri/src/links/`, `vault/` | The phone's startup (one installation per release channel), the same Tauri commands over `PhoneSessions`, network change reports (`network.rs`) and its key store: the Keychain on iOS, a Keystore-wrapped file on Android (`DeviceVault.kt`). |
 | `apps/desktop/src-tauri/src/terminal/runtime/remote.rs` | The bounded terminal command queue and lease. |
 | `apps/desktop/web/` | Stream-based `peerTerminal.ts`, Add a device dialog, Devices panel states. |
 
