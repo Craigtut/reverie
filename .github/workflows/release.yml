@@ -231,7 +231,8 @@ jobs:
           path: android
       - name: Install APK signing tools
         if: needs.android.result == 'success'
-        run: sdkmanager "build-tools;36.0.0"
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
       - name: Sign and verify the Android viewer
         if: needs.android.result == 'success'
         env:
