@@ -7,21 +7,30 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-14
+
+Reverie now runs on Apple Silicon Macs and Windows x64. Upgrade both computers to 0.9.0 before pairing. If you tried an earlier SSH development build, create a new invitation.
+
 ### Added
 
-- Pair two trusted computers directly over a local network or Tailscale. Compare the six digits and approve on both computers. Earlier SSH development pairings need a new invitation. Now shows active sessions together and Projects groups them by device. Start or resume eligible sessions on the other computer. Live sessions open in the main workspace with the same tabs and shortcuts as local sessions.
-- Find paired sessions in search and Earlier. Rename them, mark them for follow-up or choose Done for now. Closing a running tab asks before stopping and archiving that session on its computer.
-- Start a session in the other computer's General topic. Compatible Cortex installations support interactive launches.
-- Answer pending tool requests from a paired computer. Agents can also ask to exchange messages across devices through the MCP bridge.
-- Windows supports local terminal sessions, paired devices and automatic updates. Choose Relaunch to update to keep compatible sessions running.
+- Pair two computers on a local network or Tailscale. Compare the six digits and approve the connection on both computers.
+- Open a paired computer's sessions alongside local tabs. Create topics, start or resume sessions, and answer pending tool requests. Closing a running remote tab asks before stopping and archiving the session on its computer.
+- Find paired sessions in search and Earlier. Rename them, mark them for follow-up or choose Done for now.
+- Get system notifications when an agent needs attention. Choose which requests to hear about in Settings.
+- Shift-click a local path or linked document in a terminal to open it.
+- Install Reverie on Windows with the x64 installer. Windows may show an unknown publisher warning. Reverie verifies the signature on automatic updates on both platforms.
 
 ### Changed
 
-- Closing the window leaves agents running. Reopen Reverie after a crash or compatible update to reconnect to the same processes. Quit stops local sessions.
+- Closing a window leaves agents running. Reopen Reverie after a crash or compatible update to reconnect to the same processes. Quit stops local sessions.
+- The sidebar separates Recent and Projects. Topics show their newest sessions first.
+- New workspaces start with Auto permissions. You can override the default for each session.
+- Agent messages persist in inboxes, and a message can wake a Codex session. Agents can request permission to exchange messages across devices.
 - The tray shows sessions that need recovery and offers a retry. A damaged host record no longer prevents healthy sessions from reopening.
 
 ### Fixed
 
+- Windows status checks and completions no longer open a console window.
 - Hiding a remote terminal clears pending input immediately, even if the viewer is still waiting for a reply.
 - The Mac updater rejects packages with conflicting files or an unexpected desktop executable before installation.
 
@@ -483,7 +492,10 @@ Targets macOS (Apple Silicon).
 - Pre-commit linting/formatting (Biome, rustfmt) and Conventional Commit
   validation (commitlint) via Husky.
 
-[Unreleased]: https://github.com/Craigtut/reverie/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/Craigtut/reverie/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/Craigtut/reverie/compare/v0.8.0...v0.9.0
+[0.8.0]: https://github.com/Craigtut/reverie/compare/v0.7.1...v0.8.0
+[0.7.1]: https://github.com/Craigtut/reverie/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/Craigtut/reverie/compare/v0.6.15...v0.7.0
 [0.6.15]: https://github.com/Craigtut/reverie/compare/v0.6.14...v0.6.15
 [0.6.12]: https://github.com/Craigtut/reverie/compare/v0.6.11...v0.6.12
