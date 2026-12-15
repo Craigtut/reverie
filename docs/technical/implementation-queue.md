@@ -194,7 +194,7 @@ Current status:
 - Cortex metadata parsing is in core via `CortexSessionMetadata`.
 - The desktop shell can explicitly attach a Cortex native session ref from `~/.cortex/sessions/{sessionId}/meta.json` once the session id is known.
 - The runtime can now infer the likely Cortex session id after launch by selecting the latest matching Cortex metadata for the Reverie session cwd inside the launch window, avoiding brittle terminal scraping as the first implementation path.
-- Local Cortex CLI behavior is verified for `/opt/homebrew/bin/cortex` v0.2.4: `cortex`, `cortex --resume [session-id]`, `--model`, and `--yolo` are supported.
+- The Cortex CLI v0.2.4 checks covered `cortex`, `cortex --resume [session-id]`, `--model` and `--yolo`.
 - Desktop UI click-through has exercised the real Cortex adapter path: selected-session launch produced `cortex --resume <session-id>`, Canvas focus accepted keyboard input, and the session remained controllable through resize and terminate.
 - Window resize during an active Cortex session did not wedge the process or runtime control path; the follow-up terminated run persisted the captured session back to `restorable` with a non-zero exit code instead of making it look dead.
 - Native session refs now serialize to the Tauri/frontend boundary as camelCase while still decoding earlier snake_case JSON-store records.
@@ -274,10 +274,10 @@ multi-source merge). Two engines exist:
    at launch capture and at boot for already-running sessions, and unregisters at
    exit.
 
-**Why one engine serves both file CLIs:** snapshot-vs-append-log is one transport
-(file-watch) with two derivations. Cortex pre-computes a tiny snapshot (re-read is
-O(1)); Codex makes us fold a growing log (a 177 MB log folds in hundreds of ms, so
-the incremental tail keeps it O(new bytes), ×N sessions on one thread).
+One watcher thread handles both file formats. Cortex replaces a small snapshot
+on each update, so the watcher reads it in full. Codex appends events to a
+growing log. The watcher saves a byte offset for each session and reads only
+the new bytes on the next update.
 
 ### Phase 1: Claude Code (landed)
 

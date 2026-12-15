@@ -2,7 +2,7 @@
 
 > How Reverie helps you re-find agent work by content, not just by title: "I was working on something with some agent, I don't remember which session or where, surface it for me and let me jump back in." This doc covers the job to be done, the on-disk research that shapes the design, the architecture (a Reverie-owned conversation index), discovered/external sessions, and the unified command-palette UX.
 >
-> Status: design. Validated against real on-disk CLI session files (see "Research findings"). Not yet built.
+> This design proposal draws on the CLI session formats described in section 3.
 
 ## 1. The job to be done
 
@@ -30,12 +30,12 @@ The instinct is to index History B (clean, role-tagged, semantic) and leave Hist
 
 ## 3. Research findings: native-file completeness is not uniform
 
-Validated by inspecting real session files on this machine (`~/.claude`, `~/.codex`, `~/.cortex`) and the Cortex source (`/Users/user/Code/cortex-mono`).
+The table summarizes the session formats observed in the versions reviewed. Compaction can change the active context without removing earlier records from disk.
 
 | CLI | On-disk shape | Complete history? | How turns are tagged | Notes |
 | --- | --- | --- | --- | --- |
-| **Claude Code** | `~/.claude/projects/{escaped-cwd}/{session-id}.jsonl` | **Yes.** Append-only. One file = one self-rooted session (every inspected file starts at `parentUuid: null`). Compaction is recorded inline (`isCompactSummary`), never truncates the file. | `type: "user"` / `"assistant"`, content under `.message.content`. | Rich envelope per record: `cwd`, `gitBranch`, `sessionId`, `timestamp`, `version`. Bonus semantic records: `ai-title` (generated titles) and `last-prompt`. |
-| **Codex CLI** | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` | **Yes.** Append-only event log. In a 90,577-line / 177 MB sample, `context_compacted` appears 77 times as a **bare marker** (no text) interleaved with all original records still present; first compaction is at line 1,127. Nothing is deleted. | `payload.type: "user_message"` (human), `"agent_message"` (assistant), `"message"` (model-facing, role-tagged), plus `reasoning`, `function_call*`. | First line is `session_meta` with `id`, `cwd`, `cli_version`, `git`. Files get large; must tail incrementally. |
+| **Claude Code** | `~/.claude/projects/{escaped-cwd}/{session-id}.jsonl` | Yes. Claude appends summaries marked `isCompactSummary` and retains earlier turns. | `type: "user"` or `"assistant"`, with text under `.message.content`. | Records include `cwd`, `gitBranch`, `sessionId`, `timestamp` and `version`. The log can also contain `ai-title` and `last-prompt` records. |
+| **Codex CLI** | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` | Yes. The append-only log retains earlier records. The `context_compacted` marker contains no message text. | `payload.type` distinguishes `user_message`, `agent_message`, role-tagged `message`, `reasoning` and `function_call*` events. | The first record is `session_meta` with `id`, `cwd`, `cli_version` and `git`. Read new bytes incrementally as the log grows. |
 | **Cortex Code** | `~/.cortex/sessions/{id}/history.json` (+ `meta.json`, `observations.json`, `activity/events.jsonl`) | **No (lossy for long sessions).** `history.json` is the agent's **current in-context message array**, fully overwritten on every save, and **mutated in place by compaction**: classic summarization replaces older turns with one `<compaction-summary>` (keeps ~6 recent verbatim); observational mode deletes observed messages entirely. Complete only for short, never-compacted sessions. | `AgentMessage { role, content, ... }`, plain JSON. `details` is stripped on save. | The only append-only file is `activity/events.jsonl`, which carries event metadata + short summaries, not full message text (see [`technical/cortex-activity-contract.md`](../technical/cortex-activity-contract.md)). |
 
 **The load-bearing conclusion:** we cannot make Reverie's search quality depend on each vendor's persistence choices. Two of three CLIs keep complete logs; one compacts in place. And any of these formats can change between CLI versions. So the design must not *delegate the completeness guarantee* to the CLIs.
@@ -201,10 +201,10 @@ Dependency note: B1 gates content quality for Claude/Codex, but the **byte-trans
 
 ## 9. Open items to validate during implementation
 
-- Claude resume/fork edge cases: confirm whether resuming ever forks a logical conversation across multiple files (inspected files were all self-rooted; `isCompactSummary` is rare). If so, key on `sessionId` and follow `leafUuid`.
+- Check whether resuming Claude Code can split a conversation across files. Test sessions that start with `parentUuid: null` and sessions with a parent. If a conversation spans files, key on `sessionId` and follow `leafUuid`.
 - Codex turn extraction: dedupe between `message` (model-facing) and `user_message`/`agent_message` (surfaced) so a turn is not indexed twice; decide whether `reasoning` is ever indexed.
 - Cortex: decide if/when to build continuous `history.json` delta capture (4.2 upgrade path) for higher-fidelity external Cortex sessions; until then, label them "partial history".
-- Indexer cost on very large Codex rollouts (177 MB observed): confirm byte-offset tailing keeps reindex bounded.
+- Append the same amount of text to short and long Codex rollouts. Verify the indexer reads only the bytes after the saved offset in both cases.
 - cwd matching rule for discovery: exact project path vs descendant; confirm the descendant rule is the right default.
 
 ## 10. Guardrail check

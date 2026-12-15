@@ -302,7 +302,7 @@ Capture strategy options:
 
 ### Claude Code adapter
 
-Command semantics from the public Claude Code CLI reference; this machine does not currently expose `claude` on `PATH`, so the next validation pass still needs an installed-CLI click-through before marking it as hardened:
+These commands come from the Claude Code CLI reference. Verify launch and resume through the desktop UI with the installed CLI before signing off on the adapter.
 
 ```text
 claude
@@ -314,7 +314,7 @@ claude --continue
 claude --fork-session --resume <session-id>
 ```
 
-Known local session state shape from existing transcripts:
+Claude Code stores session transcripts under the project directory in its CLI home.
 
 ```text
 ~/.claude/projects/{cwd-with-slashes-escaped-as-dashes}/{session-id}.jsonl
@@ -324,7 +324,7 @@ The JSONL filename is the native session id. Conversation records carry `session
 
 ### Codex CLI adapter
 
-Initial command semantics verified against `/opt/homebrew/bin/codex` / `codex-cli 0.133.0`:
+The initial launch and resume checks used Codex CLI 0.133.0.
 
 ```text
 codex --cd <cwd>
