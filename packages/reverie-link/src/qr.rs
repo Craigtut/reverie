@@ -4,7 +4,7 @@ use qrcodegen::{QrCode, QrCodeEcc};
 
 const BORDER: i32 = 4;
 
-pub(super) fn rows(text: &str) -> Option<Vec<String>> {
+pub fn rows(text: &str) -> Option<Vec<String>> {
     let code = QrCode::encode_text(text, QrCodeEcc::Medium).ok()?;
     let range = -BORDER..code.size() + BORDER;
     Some(

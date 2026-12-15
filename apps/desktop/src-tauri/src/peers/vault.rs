@@ -3,10 +3,7 @@
 use anyhow::{Result, ensure};
 use uuid::Uuid;
 
-pub(super) trait Store {
-    fn load(&self, id: Uuid) -> Result<Option<[u8; 32]>>;
-    fn insert(&self, id: Uuid, key: &[u8; 32]) -> Result<()>;
-}
+pub(super) use reverie_link::KeyStore as Store;
 
 pub(super) struct Item(&'static str);
 

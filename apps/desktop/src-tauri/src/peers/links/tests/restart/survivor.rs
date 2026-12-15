@@ -55,7 +55,7 @@ async fn participant(case: usize, host: bool) {
     let name = if host { "host" } else { "joiner" };
     let (links, _incoming) = start(name, host, step, !case.is_multiple_of(2)).await;
     approve(&links, host, pipe).await;
-    let mut status = links.node.status();
+    let mut status = links.node().status();
     let snapshot = loop {
         let now = status.snapshot();
         if matches!(
@@ -79,7 +79,7 @@ async fn participant(case: usize, host: bool) {
     assert_eq!(snapshot.attempt.peer_confirmed, step == 5);
     assert_eq!(snapshot.trust.active, usize::from(active));
     assert_eq!(snapshot.trust.grants.len(), usize::from(active));
-    links.node.shutdown().await.unwrap();
+    links.node().shutdown().await.unwrap();
 }
 
 const TEST: &str = concat!(

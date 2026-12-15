@@ -140,7 +140,7 @@ async fn i1_i4_i6_i7_saved_installation_requires_original_identity_but_survives_
         let id = authorize(&left, &right).await;
         let (x, y) = tokio::join!(a.recv(), b.recv());
         assert!(x.unwrap().context().pairing() == id && y.unwrap().context().pairing() == id);
-        left.node.shutdown().await.unwrap();
+        left.node().shutdown().await.unwrap();
         drop((left, a));
         let bytes = std::fs::read(root.join("link-list.v1")).unwrap();
         let original = vault.identity.0.lock().unwrap().value.take().unwrap();
@@ -171,8 +171,8 @@ async fn i1_i4_i6_i7_saved_installation_requires_original_identity_but_survives_
         ));
         let (x, y) = tokio::join!(incoming.recv(), b.recv());
         assert!(x.unwrap().context().pairing() == id && y.unwrap().context().pairing() == id);
-        again.node.shutdown().await.unwrap();
-        right.node.shutdown().await.unwrap();
+        again.stop_node().await.unwrap();
+        right.node().shutdown().await.unwrap();
     })
     .await
     .expect("installation test timeout");
@@ -281,14 +281,14 @@ async fn i5_i14_restart_and_network_change_without_discovery_or_invitation() {
         let (x, y) = (x.unwrap(), y.unwrap());
         assert!(x.context().pairing() == id && y.context().pairing() == id);
         if !network_change {
-            again.node.network_changed().await.unwrap();
+            again.node().network_changed().await.unwrap();
             y.context().disconnect();
         }
     }
-    again.node.remove(id).await.unwrap();
+    again.node().remove(id).await.unwrap();
     again.stop_node().await.unwrap();
     let saved: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.path().join("link-routes.v1")).unwrap()).unwrap();
     assert_eq!(saved["routes"], serde_json::json!([]));
-    host.node.shutdown().await.unwrap();
+    host.node().shutdown().await.unwrap();
 }

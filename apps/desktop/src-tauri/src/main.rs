@@ -31,7 +31,9 @@ mod path_env;
 mod peers;
 mod power;
 mod reentry_summary;
-mod session_files;
+// Owner-only records and locks in the app's private directories. The device
+// link store shares these helpers, so they live with it.
+use reverie_link::private_files as session_files;
 mod shutdown_marker;
 mod speech_commands;
 mod state;

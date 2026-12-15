@@ -4,7 +4,7 @@ use tempfile::tempdir;
 use tokio::time::{Duration, timeout};
 
 async fn wait(links: &DesktopLinks, phase: Phase) {
-    let mut status = links.node.status();
+    let mut status = links.node().status();
     timeout(Duration::from_secs(8), async {
         while status.snapshot().attempt.phase != phase {
             status.changed().await.unwrap();
@@ -19,13 +19,6 @@ fn machine() -> Machine {
         id: Uuid::new_v4(),
         kind: DeviceKind::Desktop,
     }
-}
-
-#[test]
-fn i4_comparison_preserves_leading_zeroes() {
-    assert_eq!(comparison(0), "000000");
-    assert_eq!(comparison(7), "000007");
-    assert_eq!(comparison(999_999), "999999");
 }
 
 async fn displayed(links: &DesktopLinks, operation: Uuid) -> (Uuid, String) {
@@ -139,7 +132,7 @@ async fn i3_i4_i6_i7_desktop_confirm_cancel_remove_and_reopen() {
         .await,
         Err(Error::Retired)
     ));
-    assert_eq!(host.node.status().snapshot().trust.active, 0);
+    assert_eq!(host.node().status().snapshot().trust.active, 0);
     joiner
         .perform(Action::Approve {
             decision: approve_b,
@@ -162,7 +155,7 @@ async fn i3_i4_i6_i7_desktop_confirm_cancel_remove_and_reopen() {
     let (owner, viewer) = (owner.unwrap(), viewer.unwrap());
     assert!(owner.id() == viewer.id());
     assert_eq!(owner.context().pairing().as_bytes(), pairing.as_bytes());
-    let mut status = host.node.status();
+    let mut status = host.node().status();
     timeout(Duration::from_secs(2), async {
         while !status.snapshot().is_connected(owner.context().pairing()) {
             status.changed().await.unwrap();
@@ -228,8 +221,8 @@ async fn i3_i4_i6_i7_desktop_confirm_cancel_remove_and_reopen() {
     assert_ne!(attempt.attempt, prior.attempt);
     assert_eq!(prior.phase, "cancelled");
     assert_eq!(prior.saved, None);
-    let local = host.node.peer();
-    let remote = joiner.node.peer();
+    let local = host.node().peer();
+    let remote = joiner.node().peer();
     assert!(matches!(
         host.perform(Action::Remove { pairing }).await.unwrap(),
         Reply::Removed {
@@ -239,8 +232,8 @@ async fn i3_i4_i6_i7_desktop_confirm_cancel_remove_and_reopen() {
         }
     ));
     assert!(owner.context().try_reserve(|| ()).is_err());
-    host.node.shutdown().await.unwrap();
-    joiner.node.shutdown().await.unwrap();
+    host.node().shutdown().await.unwrap();
+    joiner.node().shutdown().await.unwrap();
     let removed = store::FileStore::open(left.path(), local)
         .unwrap()
         .load()
@@ -360,7 +353,7 @@ fn i7_private_diagnostics_cover_workers_commands_and_provider_panics() {
                 let status =
                     serde_json::to_string(&links.perform(Action::Status).await.unwrap()).unwrap();
                 assert!(!status.contains("fixture-"));
-                links.node.shutdown().await.unwrap();
+                links.node().shutdown().await.unwrap();
                 failure
             })
             .await
@@ -395,7 +388,7 @@ async fn authorize(a: &DesktopLinks, b: &DesktopLinks) -> PairingId {
         .unwrap();
     wait(a, Phase::Done).await;
     wait(b, Phase::Done).await;
-    a.node.status().snapshot().attempt.saved.unwrap()
+    a.node().status().snapshot().attempt.saved.unwrap()
 }
 
 mod enrollment;
@@ -416,7 +409,7 @@ async fn i14_stopped_service_cannot_report_a_healthy_device_list() {
     .await
     .unwrap();
     drop(incoming);
-    let mut status = links.node.status();
+    let mut status = links.node().status();
     timeout(Duration::from_secs(4), async {
         while status.changed().await.is_ok() {}
     })
@@ -426,5 +419,5 @@ async fn i14_stopped_service_cannot_report_a_healthy_device_list() {
         links.perform(Action::Status).await,
         Err(Error::Offline)
     ));
-    links.node.shutdown().await.unwrap();
+    links.node().shutdown().await.unwrap();
 }

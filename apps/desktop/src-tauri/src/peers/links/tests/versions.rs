@@ -37,14 +37,14 @@ async fn exercise(older_host: bool) {
     } else {
         authorize(&current, &old).await
     };
-    let mut changes = current.node.status();
+    let mut changes = current.node().status();
     while !changes.snapshot().version_mismatch(id) {
         changes.changed().await.unwrap();
     }
 
     // Only the side which checked the incompatible preface has evidence.
     // A closed connection on the other side is ambiguous.
-    assert!(!old.node.status().snapshot().version_mismatch(id));
+    assert!(!old.node().status().snapshot().version_mismatch(id));
     let visible = serde_json::to_value(current.perform(Action::Status).await.unwrap()).unwrap();
     let saved = &visible["grants"][0];
     assert_eq!(saved["name"], "Older");
@@ -69,8 +69,8 @@ async fn exercise(older_host: bool) {
             ..
         }
     ));
-    let snapshot = current.node.status().snapshot();
+    let snapshot = current.node().status().snapshot();
     assert!(snapshot.trust.grants.is_empty() && !snapshot.version_mismatch(id));
-    current.node.shutdown().await.unwrap();
-    old.node.shutdown().await.unwrap();
+    current.node().shutdown().await.unwrap();
+    old.node().shutdown().await.unwrap();
 }

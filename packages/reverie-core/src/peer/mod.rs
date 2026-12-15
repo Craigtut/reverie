@@ -6,8 +6,8 @@ mod resume;
 pub use launch::LaunchGrant;
 
 use crate::WorkspaceSnapshot;
-use reverie_peer::{Action, Control, Receipt, Viewing, terminal::TerminalAction};
-use serde::Serialize;
+pub use reverie_peer::Devices;
+use reverie_peer::{Action, Control, Receipt, terminal::TerminalAction};
 use uuid::Uuid;
 
 pub trait Controller: Send + Sync {
@@ -44,28 +44,4 @@ pub trait Terminal: Send {
         queue: &link::TerminalPermit<'_>,
     ) -> Result<link::HostReply, device_link::Error>;
     fn drain(&mut self) -> anyhow::Result<Vec<Vec<u8>>>;
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Devices {
-    pub local_name: String,
-    devices: Vec<Device>,
-    pub error: Option<&'static str>,
-}
-impl Devices {
-    pub fn empty(local_name: String, error: Option<&'static str>) -> Self {
-        Self {
-            local_name,
-            devices: vec![],
-            error,
-        }
-    }
-}
-#[derive(Serialize)]
-struct Device {
-    id: Uuid,
-    name: String,
-    #[serde(flatten)]
-    view: Viewing,
 }

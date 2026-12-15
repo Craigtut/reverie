@@ -5,6 +5,7 @@ members = [
     "packages/device-link-bonjour",
     "packages/reverie-core",
     "packages/reverie-peer",
+    "packages/reverie-link",
     "packages/reverie-persistence",
     "packages/reverie-speech",
 ]

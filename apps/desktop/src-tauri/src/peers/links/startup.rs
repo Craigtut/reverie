@@ -325,9 +325,9 @@ async fn open(
         if let Some(runtime) = runtime.as_ref()
             && shutdown.get() == Shutdown::Open
         {
-            let (sessions, service) = DesktopSessions::bind(&links.node, owner, incoming);
+            let (sessions, service) = DesktopSessions::bind(links.node(), owner, incoming);
             links.sessions = Some(sessions);
-            let notifier = links.node.network_notifier();
+            let notifier = links.node().network_notifier();
             if !app.manage(links) {
                 return Err(Error::Policy);
             }
@@ -340,7 +340,7 @@ async fn open(
         }
         links
     };
-    dispose(&mut binding, unpublished.node.shutdown()).await
+    dispose(&mut binding, unpublished.node().shutdown()).await
 }
 
 async fn dispose(

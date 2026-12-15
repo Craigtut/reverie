@@ -1,8 +1,8 @@
 //! Disposable terminal host. Exercise the same registry, frame window,
 //! acknowledgements and binary history as the main-window commands.
 use super::*;
-use crate::peers::links::terminal::{Action as Input, Target};
 use reverie_core::peer::link::{HostReply, TerminalPermit};
+use reverie_link::terminal::{Action as Input, Target};
 use reverie_peer::terminal::TerminalAction;
 use tokio::sync::{Notify, mpsc};
 

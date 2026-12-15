@@ -162,7 +162,7 @@ impl Desktop {
 
     fn close(self, runtime: &Runtime) {
         let links = self.app.state::<DesktopLinks>();
-        let status = links.node.status();
+        let status = links.node().status();
         crate::peers::links::shutdown(self.app.handle()).unwrap();
         runtime.block_on(self.task).unwrap();
         let last = status.snapshot();

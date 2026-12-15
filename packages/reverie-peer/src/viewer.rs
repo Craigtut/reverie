@@ -24,7 +24,11 @@ pub enum Phase {
     Incompatible,
 }
 
+mod devices;
 mod driver;
+mod phone;
+pub use devices::Devices;
 pub use driver::{Viewer, ViewerSession};
+pub use phone::PhoneSessions;
 mod terminal;
 pub use terminal::{Frames, HistoryClient, Input};

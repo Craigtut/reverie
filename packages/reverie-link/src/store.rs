@@ -1,7 +1,7 @@
 //! Single-owner trust storage. Only the blocking trust writer calls this adapter.
 //! A durable removal intent contains only an ID to retire. Replaying one can
 //! never install a grant, even if the original process died before replacement.
-use crate::session_files;
+use crate::private_files as session_files;
 use device_link::{
     AttemptId, Binding, CommitPermit, List, Outcome, PairingId, PeerId, Record, State, StoreError,
     TrustStore,
@@ -20,7 +20,7 @@ const MAX_BYTES: u64 = 3 * 1024 * 1024;
 const MAX_GENERATIONS: usize = 65_536;
 const LIST: &str = "link-list.v1";
 const INTENT: &str = "link-removal.v1";
-pub(super) const STAGED: &str = "link-staged.v1";
+pub const STAGED: &str = "link-staged.v1";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -165,6 +165,8 @@ fn unpack(local: PeerId, stored: Stored) -> Result<List, StoreError> {
             attempt: AttemptId::from_bytes(*r.attempt.as_bytes()),
             pairing: PairingId::from_bytes(*r.pairing.as_bytes()),
             digest: r.digest,
+            // V1 approves the device kind. A phone remains a viewer even
+            // when both sides can reconnect. Keep its original digest.
             role: machine.kind.role(),
             binding,
             state,
@@ -217,7 +219,7 @@ fn apply_intent(local: PeerId, list: &mut List, bytes: &[u8]) -> Result<bool, St
     Ok(false)
 }
 
-pub(super) struct FileStore {
+pub struct FileStore {
     root: PathBuf,
     local: PeerId,
     owner: Mutex<OwnerLock>,
@@ -234,28 +236,28 @@ impl Drop for OwnerLock {
 }
 
 #[derive(PartialEq)]
-pub(super) struct SavedFiles {
+pub struct SavedFiles {
     list: Option<Vec<u8>>,
     intent: Option<Vec<u8>>,
     staged: Option<Vec<u8>>,
 }
 
-pub(super) struct Ownership {
+pub struct Ownership {
     root: PathBuf,
     lock: OwnerLock,
 }
 
 impl Ownership {
-    pub(super) fn acquire(root: &Path) -> io::Result<Self> {
+    pub fn acquire(root: &Path) -> io::Result<Self> {
         let lock = session_files::lock_file(&root.join("link-owner.lock"), true)?;
-        lock.try_lock()?;
+        session_files::try_lock(&lock)?;
         Ok(Self {
             root: root.to_owned(),
             lock: OwnerLock(lock),
         })
     }
 
-    pub(super) fn has_records(&self) -> io::Result<bool> {
+    pub fn has_records(&self) -> io::Result<bool> {
         for name in [LIST, INTENT, STAGED] {
             match fs::symlink_metadata(self.root.join(name)) {
                 Ok(_) => return Ok(true),
@@ -266,7 +268,7 @@ impl Ownership {
         Ok(false)
     }
 
-    pub(super) fn snapshot(&self) -> Result<SavedFiles, StoreError> {
+    pub fn snapshot(&self) -> Result<SavedFiles, StoreError> {
         let files = SavedFiles {
             list: read(&self.root.join(LIST), MAX_BYTES)?,
             intent: read(&self.root.join(INTENT), 56)?,
@@ -302,7 +304,7 @@ impl Ownership {
         Ok(())
     }
 
-    pub(super) fn clear_if_unchanged(self, expected: &SavedFiles) -> Result<(), StoreError> {
+    pub fn clear_if_unchanged(self, expected: &SavedFiles) -> Result<(), StoreError> {
         self.prepare_clear(expected)?;
         for (name, exists) in [
             (STAGED, expected.staged.is_some()),
@@ -319,7 +321,7 @@ impl Ownership {
         Ok(())
     }
 
-    pub(super) fn bind(self, local: PeerId) -> FileStore {
+    pub fn bind(self, local: PeerId) -> FileStore {
         FileStore {
             root: self.root,
             local,
@@ -352,8 +354,8 @@ fn read_current(root: &Path, local: PeerId) -> Result<List, StoreError> {
 }
 
 impl FileStore {
-    #[cfg(test)]
-    pub(super) fn open(root: &Path, local: PeerId) -> io::Result<Self> {
+    /// Open without the startup checks. For tests and fixtures.
+    pub fn open(root: &Path, local: PeerId) -> io::Result<Self> {
         Ok(Ownership::acquire(root)?.bind(local))
     }
 

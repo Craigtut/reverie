@@ -29,14 +29,13 @@ tauri-build = { version = "2", features = [] }
 cc = "1"
 
 [dependencies]
-getrandom = "0.4"
 zeroize = "1"
-qrcodegen = "1.8"
 device-link = { path = "../../../packages/device-link", features = ["discovery"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"], optional = true }
 reverie-peer = { path = "../../../packages/reverie-peer" }
+reverie-link = { path = "../../../packages/reverie-link" }
 tiny_http = "0.12"
 anyhow = "1"
 crossbeam-channel = "0.5"
@@ -110,7 +109,6 @@ windows = { version = "0.62", features = ["Networking_Connectivity"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_RemoteDesktop", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"
 
 [workspace]

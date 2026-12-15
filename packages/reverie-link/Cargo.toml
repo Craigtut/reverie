@@ -1,0 +1,34 @@
+[package]
+name = "reverie-link"
+version = "0.8.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# Reverie's node over device links, shared by the desktop and the mobile app.
+# It must never depend on reverie-core, reverie-persistence, Tauri, PTY,
+# Ghostty or speech code: the mobile app links it.
+
+[dependencies]
+anyhow = "1"
+device-link = { path = "../device-link" }
+getrandom = "0.4"
+qrcodegen = "1.8"
+reverie-peer = { path = "../reverie-peer" }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+uuid.workspace = true
+zeroize = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
+
+[features]
+# Two-endpoint tests over loopback. Never enabled in an app build.
+test-loopback = ["device-link/test-loopback"]

@@ -127,10 +127,10 @@ async fn inspect(
         assert!(after.entries == before.entries);
     } else {
         let (reopened, _incoming) = restored.unwrap();
-        let snapshot = reopened.node.status().snapshot();
+        let snapshot = reopened.node().status().snapshot();
         assert_eq!(snapshot.attempt.phase, Phase::Idle);
         assert!(!snapshot.listening && snapshot.trust.grants.is_empty());
-        reopened.node.shutdown().await.unwrap();
+        reopened.node().shutdown().await.unwrap();
         assert_eq!(source.0.load(Ordering::SeqCst), 0);
         let after = read();
         assert_eq!(after.revision, revision + u64::from(expected.is_some()));

@@ -1,4 +1,5 @@
-//! Durable records and locks inside the channel's private session directory.
+//! Durable records and locks inside an app's private directory: owner-only,
+//! never through a link, replaced atomically.
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
@@ -39,6 +40,23 @@ pub fn lock_file(path: &Path, create: bool) -> io::Result<File> {
         return Err(io::Error::other("invalid lock file"));
     }
     Ok(file)
+}
+
+/// Take the file's exclusive advisory lock without waiting. It is released
+/// when the file closes. Android's standard library has no `try_lock`, so
+/// it takes the same `flock` directly.
+pub fn try_lock(file: &File) -> io::Result<()> {
+    #[cfg(target_os = "android")]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the descriptor belongs to `file`, which outlives the call.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "android"))]
+    file.try_lock().map_err(io::Error::from)
 }
 
 pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {

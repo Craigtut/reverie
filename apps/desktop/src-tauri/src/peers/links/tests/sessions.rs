@@ -1,4 +1,5 @@
 mod ipc;
+mod phone;
 mod screen;
 use super::*;
 use crate::peers::control::{OwnerControl, RunHost};
@@ -162,7 +163,7 @@ impl Desktop {
         let control = ObservedControl(control, delivery.clone());
         let owner = Owner::new(machine.id, repo.clone(), Arc::new(control), None);
         notify.set(Arc::downgrade(&owner)).unwrap();
-        let (sessions, service) = DesktopSessions::bind(&links.node, owner, incoming);
+        let (sessions, service) = DesktopSessions::bind(links.node(), owner, incoming);
         links.sessions = Some(sessions.clone());
         let task = tokio::spawn(async move {
             let Some(pause) = pause else {
@@ -197,7 +198,7 @@ impl Desktop {
     }
 
     async fn close(self) {
-        self.links.node.shutdown().await.unwrap();
+        self.links.node().shutdown().await.unwrap();
         self.task.await.unwrap();
     }
 }
@@ -367,7 +368,7 @@ async fn dropping_registry_clears_the_view_even_with_a_retained_session() {
                 .is_err()
         );
         // Closing the last receiver already stops the node.
-        a.links.node.shutdown().await.unwrap();
+        a.links.node().shutdown().await.unwrap();
         b.close().await;
     })
     .await

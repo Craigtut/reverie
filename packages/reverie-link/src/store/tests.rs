@@ -187,10 +187,10 @@ fn i6_missing_staging_file_after_durable_intent_finishes_removal_on_reopen() {
     assert!(recovered.entries.is_empty() && recovered.retired.contains(&id));
 }
 
-#[cfg(feature = "device-link-loopback")]
+#[cfg(feature = "test-loopback")]
 #[tokio::test]
 async fn i6_removal_fences_access_through_file_failure_and_lost_commit_result() {
-    use super::super::{Action, Actions, DesktopLinks, Reply};
+    use crate::pairing::{Action, Pairing, Reply};
     use device_link::{Config, Discovery, Network, PairedNode, ReleaseChannel};
     use std::sync::Arc;
 
@@ -242,18 +242,11 @@ async fn i6_removal_fences_access_through_file_failure_and_lost_commit_result() 
         let (node, _incoming) = PairedNode::start(&tokio::runtime::Handle::current(), config)
             .await
             .unwrap();
-        let desktop = DesktopLinks {
-            terminals: crate::peers::links::terminal::Terminals::new(
-                tokio::runtime::Handle::current(),
-            ),
-            node: Arc::new(node),
-            routes: tokio::sync::Mutex::new(None),
-            sessions: None,
-            actions: tokio::sync::Mutex::new(Actions::default()),
-        };
-        assert!(desktop.node.route_target(peer, id).await.is_ok());
+        let desktop = Pairing::new(node, DeviceKind::Desktop);
+        let perform = |action| desktop.perform(action, |_| async { true });
+        assert!(desktop.node().route_target(peer, id).await.is_ok());
         let pairing = Uuid::from_bytes(*id.as_bytes());
-        let Reply::Status { grants, .. } = desktop.perform(Action::Status).await.unwrap() else {
+        let Reply::Status { grants, .. } = perform(Action::Status).await.unwrap() else {
             panic!()
         };
         assert_eq!(grants.len(), 1);
@@ -266,16 +259,16 @@ async fn i6_removal_fences_access_through_file_failure_and_lost_commit_result() 
             durable,
             suspended,
             cleanup_complete,
-        } = desktop.perform(Action::Remove { pairing }).await.unwrap()
+        } = perform(Action::Remove { pairing }).await.unwrap()
         else {
             panic!()
         };
         assert_eq!(durable, if written { "unknown" } else { "failed" });
         assert!(suspended && cleanup_complete);
-        assert!(desktop.node.route_target(peer, id).await.is_err());
+        assert!(desktop.node().route_target(peer, id).await.is_err());
         let Reply::Status {
             grants, uncertain, ..
-        } = desktop.perform(Action::Status).await.unwrap()
+        } = perform(Action::Status).await.unwrap()
         else {
             panic!()
         };
@@ -286,25 +279,25 @@ async fn i6_removal_fences_access_through_file_failure_and_lost_commit_result() 
         assert!(!grants[0].connected);
         if written {
             assert!(matches!(
-                desktop.perform(Action::Host).await,
+                perform(Action::Host).await,
                 Err(device_link::Error::Uncertain)
             ));
         }
         if written {
-            assert!(desktop.perform(Action::Remove { pairing }).await.is_err());
+            assert!(perform(Action::Remove { pairing }).await.is_err());
         } else {
             fs::remove_dir(root.join(blocked).with_extension("pending")).unwrap();
             assert!(matches!(
-                desktop.perform(Action::Remove { pairing }).await,
+                perform(Action::Remove { pairing }).await,
                 Ok(Reply::Removed {
                     durable: "committed",
                     suspended: false,
                     ..
                 })
             ));
-            assert!(desktop.node.route_target(peer, id).await.is_err());
+            assert!(desktop.node().route_target(peer, id).await.is_err());
         }
-        desktop.node.shutdown().await.unwrap();
+        desktop.node().shutdown().await.unwrap();
         let reopened = FileStore::open(root, local).unwrap().load().unwrap();
         assert!(reopened.retired.contains(&id));
         assert!(reopened.entries.is_empty());
@@ -362,6 +355,7 @@ fn i6_interrupted_missing_key_reset_preserves_a_retryable_retired_list() {
     assert!(!root.join(LIST).exists());
 }
 
+#[cfg(feature = "test-loopback")]
 #[tokio::test]
 async fn i5_saved_route_is_available_after_the_host_is_offline_for_ten_minutes() {
     use device_link::{Config, Discovery, Network, PairedNode, ReleaseChannel};
@@ -381,7 +375,7 @@ async fn i5_saved_route_is_available_after_the_host_is_offline_for_ten_minutes()
         &serde_json::to_vec(&saved).unwrap(),
     )
     .unwrap();
-    let routes = super::super::installation::SavedRoutes::open(root);
+    let routes = crate::SavedRoutes::open(root);
     let machine = Machine {
         id: Uuid::new_v4(),
         kind: DeviceKind::Desktop,

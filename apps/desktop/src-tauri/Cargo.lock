@@ -1293,6 +1293,7 @@ dependencies = [
  "noq",
  "rustls",
  "sha2 0.11.1",
+ "socket2",
  "subtle",
  "tokio",
  "tokio-stream",
@@ -6144,7 +6145,6 @@ dependencies = [
  "device-link",
  "dirs",
  "flate2",
- "getrandom 0.4.2",
  "libc",
  "libghostty-vt",
  "libghostty-vt-sys",
@@ -6158,8 +6158,8 @@ dependencies = [
  "percent-encoding",
  "plist",
  "portable-pty",
- "qrcodegen",
  "reverie-core",
+ "reverie-link",
  "reverie-peer",
  "reverie-persistence",
  "reverie-speech",
@@ -6186,6 +6186,23 @@ dependencies = [
  "uuid",
  "windows 0.62.2",
  "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "reverie-link"
+version = "0.8.0"
+dependencies = [
+ "anyhow",
+ "device-link",
+ "getrandom 0.4.2",
+ "libc",
+ "qrcodegen",
+ "reverie-peer",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
  "zeroize",
 ]
 

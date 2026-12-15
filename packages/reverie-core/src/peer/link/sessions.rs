@@ -1,12 +1,9 @@
 //! One owner for the lifetime of a desktop node. Each grant keeps its
 //! own viewer across connection changes, including an outstanding lookup.
-use super::{
-    super::{Device, Devices},
-    Owner,
-};
+use super::{super::Devices, Owner};
 use device_link::{Error, LinkContext, LinkReceiver, PairedNode, PairingId};
 use reverie_peer::{
-    Command, Phase, Viewer,
+    Command, Viewer,
     link::{DeviceKind, Machine},
 };
 use std::{collections::HashMap, sync::Arc};
@@ -156,47 +153,8 @@ impl DesktopSessions {
         peer.viewer.clone()
     }
 
-    /// Selection and read markers belong to the grant. The projection
-    /// keeps the owner's separate machine ID for remote commands.
     pub fn devices(&self, local_name: String, snapshot: &device_link::Snapshot) -> Devices {
-        let mut devices = Devices::empty(local_name, None);
-        for grant in snapshot.trust.grants.iter() {
-            let Ok((machine, name)) = Machine::approved(&grant.binding) else {
-                continue;
-            };
-            if machine.kind != DeviceKind::Desktop {
-                continue;
-            }
-            let mut view = self
-                .viewer(grant.pairing)
-                .map(|v| v.view())
-                .unwrap_or_default();
-            if grant.suspended
-                || snapshot.version_mismatch(grant.pairing)
-                || !snapshot.is_connected(grant.pairing)
-            {
-                view.workspace = None;
-                (view.phase, view.error) = if grant.suspended {
-                    (
-                        Phase::Blocked,
-                        Some("Device access is suspended. Check Devices in Settings."),
-                    )
-                } else if snapshot.version_mismatch(grant.pairing) {
-                    (
-                        Phase::Incompatible,
-                        Some("Update both devices to the same version."),
-                    )
-                } else {
-                    (Phase::Offline, None)
-                };
-            }
-            devices.devices.push(Device {
-                id: Uuid::from_bytes(*grant.pairing.as_bytes()),
-                name: name.to_owned(),
-                view,
-            });
-        }
-        devices
+        Devices::list(local_name, snapshot, |id| self.viewer(id))
     }
 
     pub fn command(&self, command: Command) -> Result<(), &'static str> {

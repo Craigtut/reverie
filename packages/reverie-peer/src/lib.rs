@@ -86,4 +86,6 @@ pub struct Workspace {
     pub control: Option<Control>,
 }
 
-pub use viewer::{Frames, HistoryClient, Input, Phase, Viewer, ViewerSession, Viewing};
+pub use viewer::{
+    Devices, Frames, HistoryClient, Input, Phase, PhoneSessions, Viewer, ViewerSession, Viewing,
+};
