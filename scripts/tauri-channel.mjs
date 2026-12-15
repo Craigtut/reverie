@@ -55,6 +55,13 @@ if (channel === 'dev') {
     process.exit(1);
   }
   env.TAURI_CONFIG = raw;
+  // Sign the dev desktop with a stable identity before it runs, so the
+  // Keychain stops prompting after every rebuild (see dev-sign-run.sh).
+  if (process.platform === 'darwin') {
+    const runner = join(repoRoot, 'scripts/dev-sign-run.sh');
+    env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER ??= runner;
+    env.CARGO_TARGET_X86_64_APPLE_DARWIN_RUNNER ??= runner;
+  }
 } else if (channel !== 'prod') {
   console.error(`tauri-channel: unknown channel "${channel}" (expected dev or prod)`);
   process.exit(2);
