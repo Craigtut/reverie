@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 reverie-core.workspace = true
-rusqlite = { workspace = true, features = ["backup"] }
+rusqlite = { workspace = true, features = ["backup", "fallible_uint"] }
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true

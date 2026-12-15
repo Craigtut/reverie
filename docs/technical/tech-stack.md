@@ -42,7 +42,7 @@ reverie/
 | Terminal emulation | **`libghostty-vt` 0.2.0** | Ghostty VT core (parsing, state, scrollback, reflow). Pre-1.0; **requires Zig `0.15.x` on `PATH`** to build. |
 | Speech / STT | **`fluidaudio-rs`** (Parakeet TDT on the Apple Neural Engine) + `cpal` (mic) + `rubato` (resample) | On-device dictation. `fluidaudio-rs` static-links a Swift `FluidAudioBridge` over CoreML, so it **requires a Swift toolchain (Xcode CLT) to build**. The ~500MB model is downloaded at runtime, not bundled. |
 | PTY / process | **`portable-pty` 0.9** | Cross-platform process spawn + PTY for macOS/Windows/Linux |
-| Local persistence | **`rusqlite` 0.32** (`bundled`) | SQLite is the live store: the `reverie-persistence` crate implements `WorkspaceRepository` with one long-lived connection behind a `Mutex`, incremental by-id writes, and ordered migrations keyed on `PRAGMA user_version` (WAL, foreign keys on). It lives in the Tauri app-data dir. |
+| Local persistence | **`rusqlite` 0.41** (`bundled`) | SQLite is the live store: the `reverie-persistence` crate implements `WorkspaceRepository` with one long-lived connection behind a `Mutex`, incremental by-id writes, and ordered migrations keyed on `PRAGMA user_version` (WAL, foreign keys on). It lives in the Tauri app-data dir. |
 | Serialization | `serde`, `serde_json` | Domain records, native-session refs, Tauri boundary |
 | Errors | `anyhow`, `thiserror` | App-level vs. library-level error handling |
 | IDs | `uuid` (v4) | Reverie-owned session/record IDs |

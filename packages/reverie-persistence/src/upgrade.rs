@@ -4,7 +4,7 @@
 use std::fs::{self, OpenOptions};
 use std::path::Path;
 
-use rusqlite::{Connection, DatabaseName, OpenFlags};
+use rusqlite::{Connection, MAIN_DB, OpenFlags, backup::NO_PROGRESS};
 use uuid::Uuid;
 
 use super::{MIGRATIONS, PersistenceError, RepoResult, backend};
@@ -87,7 +87,7 @@ fn backup_workspace(conn: &Connection, path: &Path, current: usize) -> RepoResul
     let result = (|| {
         // SQLite includes committed WAL pages. Copying the main file alone
         // could lose the latest agent identity or activity.
-        conn.backup(DatabaseName::Main, &staging, None)
+        conn.backup(MAIN_DB, &staging, NO_PROGRESS)
             .map_err(backend)?;
         let snapshot = Connection::open_with_flags(&staging, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(backend)?;

@@ -24,5 +24,5 @@ reverie-core.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 cpal = { version = "0.15", optional = true }
 rubato = { version = "0.16", optional = true }
-ringbuf = { version = "0.4", optional = true }
+ringbuf = { version = "0.5.2", optional = true }
 fluidaudio-rs = { git = "https://github.com/FluidInference/fluidaudio-rs", tag = "v0.14.1", optional = true }
