@@ -2,6 +2,12 @@ name: Release
 
 # Pushing a version tag (e.g. v0.1.0) kicks off the release builds.
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Retry an existing tag after a workflow or bundle verification fix
+        required: true
+        type: string
   push:
     tags:
       - "v*"
@@ -9,8 +15,11 @@ on:
 permissions:
   contents: read
 
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -20,14 +29,23 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - name: Check versions, tag and changelog
         run: |
           npm run version:check
-          test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
-          node scripts/changelog-extract.mjs "$GITHUB_REF_NAME" > /dev/null
+          test "$RELEASE_TAG" = "v$(node -p 'require("./package.json").version')"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            test "$GITHUB_REF" = refs/heads/main
+            # A retry may correct packaging checks, never the tagged app.
+            git merge-base --is-ancestor "refs/tags/$RELEASE_TAG" HEAD
+            git diff --exit-code "refs/tags/$RELEASE_TAG" HEAD -- . \
+              ':(exclude).github/workflows/release.yml' \
+              ':(exclude)scripts/verify-macos-bundle.sh'
+          fi
+          node scripts/changelog-extract.mjs "$RELEASE_TAG" > /dev/null
 
   windows:
     needs: preflight
@@ -222,8 +240,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          node scripts/changelog-extract.mjs "$GITHUB_REF_NAME" > notes.md
-          node scripts/release-feed.mjs
+          node scripts/changelog-extract.mjs "$RELEASE_TAG" > notes.md
+          GITHUB_REF_NAME="$RELEASE_TAG" node scripts/release-feed.mjs
       - uses: actions/download-artifact@v4
         if: needs.android.result == 'success'
         with:
@@ -246,7 +264,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
+          tag="$RELEASE_TAG"
           if ! gh release view "$tag" --json isDraft > /dev/null; then
             gh release create "$tag" --draft --verify-tag --title "Reverie $tag" --notes-file notes.md
           fi

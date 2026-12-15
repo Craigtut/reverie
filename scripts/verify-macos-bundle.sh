@@ -14,6 +14,6 @@ for name in reverie-desktop reverie-bridge reverie-bridge-preturn-hook reverie-c
     echo "Missing executable $name" >&2
     exit 1
   fi
-  /usr/bin/lipo -verify_arch arm64 "$binary"
+  /usr/bin/lipo "$binary" -verify_arch arm64
 done
-/usr/bin/lipo -verify_arch arm64 "$contents/Frameworks/libghostty-vt.dylib"
+/usr/bin/lipo "$contents/Frameworks/libghostty-vt.dylib" -verify_arch arm64
