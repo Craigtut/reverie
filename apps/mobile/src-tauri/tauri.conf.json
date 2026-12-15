@@ -1,0 +1,37 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Reverie",
+  "version": "0.8.0",
+  "identifier": "com.muselab.reverie.mobile",
+  "build": {
+    "beforeDevCommand": "REVERIE_WEB_PORT=1430 npm --prefix ../.. run dev:web",
+    "beforeBuildCommand": "npm --prefix ../.. run build:web",
+    "devUrl": "http://localhost:1430",
+    "frontendDist": "../../desktop/web/dist"
+  },
+  "bundle": {
+    "active": true,
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.png"],
+    "iOS": {
+      "minimumSystemVersion": "16.0",
+      "frameworks": ["Network", "SystemConfiguration", "libresolv.tbd"]
+    },
+    "android": {
+      "minSdkVersion": 26
+    }
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Reverie",
+        "width": 430,
+        "height": 900,
+        "backgroundColor": "#0B0A09"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'"
+    }
+  }
+}

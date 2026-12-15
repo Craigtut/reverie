@@ -11,7 +11,8 @@
       "**",
       "!**/package-lock.json",
       "!apps/desktop/web/terminal-canvas-renderer.js",
-      "!**/src-tauri/gen"
+      "!**/src-tauri/gen",
+      "!**/src-tauri/patches"
     ]
   },
   "formatter": {

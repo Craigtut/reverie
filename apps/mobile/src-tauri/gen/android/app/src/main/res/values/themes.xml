@@ -1,0 +1,7 @@
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- Base application theme. -->
+    <style name="Theme.reverie_mobile" parent="Theme.Material3.DayNight.NoActionBar">
+        <!-- Reverie's dark backdrop (the web bg token), so launch never flashes white. -->
+        <item name="android:windowBackground">@color/reverie_bg</item>
+    </style>
+</resources>

@@ -1,0 +1,8 @@
+{
+  "name": "reverie-mobile",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "tauri": "tauri"
+  }
+}

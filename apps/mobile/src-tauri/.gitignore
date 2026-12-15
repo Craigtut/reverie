@@ -1,0 +1,6 @@
+# Generated at build time; the desktop ignores its gen/ the same way.
+/gen/schemas/
+/patches/*/.tauri/
+
+# Local iOS signing team
+/tauri.ios.conf.json

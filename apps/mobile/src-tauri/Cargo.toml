@@ -1,0 +1,62 @@
+[package]
+name = "reverie-mobile"
+version = "0.8.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# The phone and tablet viewer. It must never depend on reverie-core,
+# reverie-persistence, Ghostty, speech or PTY code: see
+# docs/technical/mobile-apps.md (M5) and the device-links mobile rule.
+
+[lib]
+name = "reverie_mobile_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1"
+device-link = { path = "../../../packages/device-link", features = ["discovery"] }
+reverie-link = { path = "../../../packages/reverie-link" }
+reverie-peer = { path = "../../../packages/reverie-peer" }
+serde = { version = "1", features = ["derive"] }
+tauri = { version = "2", features = [] }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+uuid = { version = "1", features = ["serde"] }
+zeroize = "1"
+
+# Scans a computer's invitation QR code when pairing. Mobile only.
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+tauri-plugin-barcode-scanner = "2"
+
+# This device's link key: the Keychain on iOS, a Keystore-wrapped file on Android.
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6"
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "UIDevice"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString", "NSURL", "NSValue"] }
+block2 = "0.6"
+libc = "0.2"
+security-framework = "3.7"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
+# Its own workspace, like the desktop crate, so the root `cargo test` never
+# builds Tauri.
+[workspace]
+
+# A debug build installs on phones and emulators with little free space:
+# keep line tables for backtraces in our code and drop the rest.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# A local copy of tauri-plugin-barcode-scanner 2.5.3 with one fix: on iOS a
+# cancel during camera setup crashed the app (force-unwrapped session). See
+# patches/tauri-plugin-barcode-scanner/ios/Sources/BarcodeScannerPlugin.swift.
+[patch.crates-io]
+tauri-plugin-barcode-scanner = { path = "patches/tauri-plugin-barcode-scanner" }
