@@ -9,7 +9,7 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [0.9.0] - 2026-12-14
 
-Reverie now runs on Apple Silicon Macs and Windows x64. Upgrade both computers to 0.9.0 before pairing. If you tried an earlier SSH development build, create a new invitation.
+Reverie now runs on Apple Silicon Macs and Windows x64. Upgrade both computers to 0.9.0 before pairing. If you paired devices using a development build or the first 0.9.0 draft, remove the old pairing on any device that still lists it and create a new invitation.
 
 ### Added
 
@@ -22,6 +22,7 @@ Reverie now runs on Apple Silicon Macs and Windows x64. Upgrade both computers t
 
 ### Changed
 
+- Restoring a workspace no longer restores the list of computers allowed to connect. Each desktop keeps that list separately.
 - Closing a window leaves agents running. Reopen Reverie after a crash or compatible update to reconnect to the same processes. Quit stops local sessions.
 - The sidebar separates Recent and Projects. Topics show their newest sessions first.
 - New workspaces start with Auto permissions. You can override the default for each session.
