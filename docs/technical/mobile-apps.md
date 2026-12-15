@@ -110,10 +110,18 @@ Depends on the device-link work reaching Gate B. Coordinate with that work befor
 
 ### Phase 8. Distribution
 
-- Android: use a release keystore held as repository secrets and attach a signed arm64 APK to the GitHub release. Desktop updates ship independently. D9 still requires matching app versions to connect.
-- Before distributing Android builds, extend `scripts/set-version.mjs` to update the mobile manifest and derive the Android version code from the version.
-- Mobile CI builds and checks of the separate mobile dependency lockfile are deferred (owner decision, 2026-12-14).
-- iOS: device installs with development signing. TestFlight or ad hoc distribution is a later owner decision.
+On pull requests and pushes to main, [Android CI](../../.github/workflows/android.yml) builds an unsigned arm64 release APK. It checks the package identity, version, native library, alignment and release mode. The Rust advisory workflow includes the mobile lockfile. CI has no signing keys.
+
+The viewer and desktop must have matching versions to connect. Run `npm run version:set -- X.Y.Z` at the repository root to update both. Tauri sets the Android version code to `X * 1000000 + Y * 1000 + Z`. Each published APK needs a higher code than the previous one.
+
+#### Include Android in a release draft
+
+1. Keep one dedicated Android release keystore and back it up securely. Reuse the signing key for every upgrade. Store the base64-encoded keystore in the GitHub Actions repository secret `ANDROID_KEYSTORE_BASE64`. Set `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` from that keystore. Keep all four values out of the checkout.
+2. Set the Actions repository variable `REVERIE_ANDROID_RELEASE` to `true` before pushing the version tag. Leave it unset for desktop-only releases.
+3. The [release workflow](../../.github/workflows/release.yml) builds the APK from the tag. The draft job signs it and verifies the signature before uploading `Reverie_X.Y.Z_arm64.apk` and its `.sha256` file. A failed Android build or missing key blocks the draft when Android is enabled.
+4. Before publishing, check the checksum and test installation, pairing and reconnect on a physical device. Test an upgrade over the previous signed APK when one exists. The desktop updater feed only covers Windows and macOS. Android users install the matching APK manually.
+
+iOS still uses development signing for device installs. TestFlight or ad hoc distribution remains open.
 
 ## Open questions for the owner
 
@@ -138,7 +146,7 @@ Mobile dev serves Vite on port 1430 (HMR on 1431), so it runs beside desktop dev
 One-time setup on a Mac:
 
 - JDK 17 or newer: `brew install openjdk@17`, or Android Studio's bundled JBR.
-- Android SDK: the Homebrew `android-commandlinetools` cask or Android Studio, with platform 36 or newer, build tools and NDK 28 (`sdkmanager "ndk;28.2.13676358"`). Gradle fetches any newer compile SDK the project asks for.
+- Android SDK: the Homebrew `android-commandlinetools` cask or Android Studio, with the same packages as CI. Run `sdkmanager "platforms;android-36" "platforms;android-37.0" "build-tools;36.0.0" "ndk;28.2.13676358"`.
 - Rust targets: `rustup target add aarch64-linux-android aarch64-apple-ios aarch64-apple-ios-sim`. `tauri android init` also adds the 32-bit and x86 Android targets.
 - For physical iOS devices, enable Developer Mode and sign in to Xcode. Set `APPLE_DEVELOPMENT_TEAM` locally or put `{"bundle":{"iOS":{"developmentTeam":"YOUR_TEAM_ID"}}}` in the ignored `apps/mobile/src-tauri/tauri.ios.conf.json`. Keep team IDs out of the shared configuration and generated Xcode files.
 - `apps/mobile/package.json` exists only so the generated Gradle and Xcode build steps can call back into the Tauri CLI through `npm run tauri`. Re-running `tauri android init` or `tauri ios init` must go through that script, or the generated projects call a CLI path that does not exist.

@@ -24,7 +24,7 @@ Start here, then drill down. `docs/README.md` is the full index.
 
 ## Repo structure
 
-Hybrid Rust + TypeScript monorepo building one macOS desktop app (Apple Silicon).
+Hybrid Rust + TypeScript monorepo for macOS (Apple Silicon), Windows x64 and the Android and iOS viewer.
 
 ```
 reverie/
@@ -51,7 +51,7 @@ npm run dev:harness       # browser-only React UI loop (Vite + Panda); load harn
 npm run dev:reset         # wipe the dev channel's data (only ever the com.muselab.reverie.dev folder)
 npm run check             # frontend typecheck/build + Rust tests/checks
 npm run build             # PRODUCTION desktop build (base identity; install/test prod locally)
-npm run version:set -- X  # bump version across all 6 manifests in lockstep (x.y.z | patch | minor | major)
+npm run version:set -- X  # bump version across manifests and lockfiles (x.y.z | patch | minor | major)
 npm run icon:dev          # regenerate the badged dev icon after the production icon changes
 cargo test                # core Rust tests
 ```
@@ -110,10 +110,11 @@ Do not broaden this into production. The bridge must stay behind all gates: `deb
 
 ### Releases
 
-Releases are cut by pushing a `vX.Y.Z` tag, which triggers `.github/workflows/release.yml` (macOS, Apple Silicon: Reverie's only target). Read [`docs/technical/packaging-and-distribution.md`](docs/technical/packaging-and-distribution.md) before cutting one. Before tagging:
+Releases are cut by pushing a `vX.Y.Z` tag, which triggers `.github/workflows/release.yml` (macOS arm64, Windows x64 and optionally Android arm64). Read [`docs/technical/packaging-and-distribution.md`](docs/technical/packaging-and-distribution.md) before cutting one. Before tagging:
 
 - Update `CHANGELOG.md`: move `Unreleased` items into a new `## [X.Y.Z]` section, summarizing the commits since the previous tag (`git log <prev-tag>..HEAD`), grouped by Conventional Commit type. Commit as `docs(release): changelog for vX.Y.Z`.
-- Bump the version with `npm run version:set -- <x.y.z | patch | minor | major>`, which updates `package.json`, `apps/desktop/src-tauri/tauri.conf.json`, and every crate `Cargo.toml` in lockstep (then run `npm run check` to refresh `Cargo.lock`).
+- Run `npm run version:set -- <x.y.z | patch | minor | major>` to update desktop, mobile and shared crate versions and lockfiles together. Verify with `npm run version:check`, `npm run check` and `npm run test:unit`.
+- Android distribution is opt-in. See [Android release signing](docs/technical/mobile-apps.md#phase-8-distribution) before enabling it.
 - macOS signing/notarization needs these repo secrets: `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`. Without them the build is unsigned.
 - Auto-updates need the Tauri minisign keypair (separate from Apple signing): the public key in `tauri.conf.json` (`plugins.updater.pubkey`) and the `TAURI_SIGNING_PRIVATE_KEY` + `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` repo secrets. Publishing a release (not just drafting it) is what makes an update live, since the updater endpoint resolves `latest`. See [`docs/technical/packaging-and-distribution.md`](docs/technical/packaging-and-distribution.md).
 

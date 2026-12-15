@@ -25,8 +25,8 @@ At the reviewed commit the viewer directory contained removal and pairing panel 
 
 ## Owner decisions, 2026-12-14
 
-- Desktop releases may ship before an Android download is available. D9 still requires exact app versions to connect. A phone on an older version must wait for the matching update. Signing and mobile version labels remain [Android distribution work](../mobile-apps.md#phase-8-distribution).
-- Defer mobile CI builds and the separate mobile dependency checks. Existing workspace and desktop checks stay in place.
+- Desktop releases may ship before an Android download is available. D9 still requires exact app versions to connect. A phone on an older version must wait for the matching update.
+- The later release work added [Android CI and optional APK signing](../mobile-apps.md#phase-8-distribution) and included the mobile lockfile in the dependency checks.
 
 ## Missing implementation
 

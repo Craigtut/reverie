@@ -1,0 +1,48 @@
+name: Android viewer
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    name: Build and verify Android arm64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Install Android SDK and NDK
+        run: |
+          sdkmanager "platforms;android-36" "platforms;android-37.0" "build-tools;36.0.0" "ndk;28.2.13676358"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/mobile/src-tauri
+      - run: npm ci
+      - name: Build unsigned release APK
+        run: |
+          npm run mobile:android:build -- --ci
+          git diff --exit-code -- apps/mobile/src-tauri/Cargo.lock
+      - name: Verify package, version and native libraries
+        run: bash scripts/android-apk.sh apps/mobile/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-arm64-unsigned
+          overwrite: true
+          path: apps/mobile/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk
+          if-no-files-found: error

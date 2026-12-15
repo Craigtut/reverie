@@ -6,6 +6,8 @@ Use the latest release installer once if the existing Windows build predates in-
 
 ## Build the installer
 
+Pull requests, pushes to main and version tags use the same production installer job. CI saves an unsigned installer and checksum. The release draft job signs the update separately.
+
 Use the [manual Windows workflow](../../../.github/workflows/windows-installer.yml) with the installer option checked. Choose the `dev` channel for [side-by-side testing](../packaging-and-distribution.md#test-two-installed-dev-builds) or leave `production` selected for the normal package. It builds the selected revision and saves the installer and SHA-256 checksum as a workflow artifact. It has read-only repository access and uses no release credentials. It creates no release. With the option unchecked it runs the disposable trial below and uploads nothing.
 
 On x64 Windows with the toolchain below, run `npm ci` and `npm run bundle`. The installer appears under `apps/desktop/src-tauri/target/release/bundle/nsis/`. Use this build for the normal Reverie installation. The trial packages have a different application identity.

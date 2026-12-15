@@ -8,7 +8,7 @@
 
 For every kind of work, not just engineering.
 
-[Download for macOS](https://github.com/Craigtut/reverie/releases/latest) · [Overview](#run-the-whole-fleet) · [Features](#why-youll-keep-it-open)
+[Downloads](https://github.com/Craigtut/reverie/releases/latest) · [Overview](#run-the-whole-fleet) · [Features](#why-youll-keep-it-open)
 
 </div>
 
@@ -16,7 +16,7 @@ For every kind of work, not just engineering.
 
 ## Run the whole fleet
 
-Reverie is a local-first desktop app for running, organizing, and resuming many terminal-based AI agents at once. Point it at any folder on your Mac, launch agents using the CLI tools you already use, and stay on top of everything they are working on from one place.
+Reverie is a local-first desktop app for running, organizing, and resuming many terminal-based AI agents at once. Point it at any folder on your computer, launch agents using the CLI tools you already use, and stay on top of everything they are working on from one place.
 
 It was born out of a simple need: a place to run a whole fleet of agentic CLI tools side by side, each one working on a different task at the same time, with a way to keep track of all of them and step in on whichever one needs me.
 
@@ -68,17 +68,17 @@ Every session is stored as you go. Close the app, come back tomorrow, and pick u
 
 ## Get Reverie
 
-Reverie is a native macOS app for **Apple Silicon** (M1 and later). It is built with [Tauri](https://tauri.app/) and rides on the system WebView instead of bundling a browser engine, so the whole app is a native download under 25 MB.
+Reverie runs on Apple Silicon Macs and Windows x64. Both desktop builds use [Tauri](https://tauri.app/) and the system WebView.
 
-### [⬇︎ Download the latest release](https://github.com/Craigtut/reverie/releases/latest)
+### [Download the latest release](https://github.com/Craigtut/reverie/releases/latest)
 
-You will want at least one supported agent CLI installed so Reverie has something to launch.
+Choose the `.dmg` for macOS or the x64 `setup.exe` for Windows when available. Windows may show an unknown publisher warning because the installer lacks an Authenticode signature. Installed copies verify automatic updates with Reverie's updater key.
 
-> macOS only, Apple Silicon only, for now.
+Install at least one supported agent CLI on the computer where you want to run sessions. The [mobile viewer](docs/technical/mobile-apps.md) connects to a paired computer running the same Reverie version.
 
 ## Run it from source
 
-Prefer to build it yourself? You will need a Mac on Apple Silicon with [Rust](https://rustup.rs/), [Node.js](https://nodejs.org/), and [Zig 0.15.x](https://ziglang.org/) installed (Zig powers the terminal core). Then:
+For Windows, follow the [x64 build instructions](docs/technical/runtime/windows-release.md#build-the-installer). On an Apple Silicon Mac, install [Rust](https://rustup.rs/), [Node.js](https://nodejs.org/), [Zig 0.15.x](https://ziglang.org/) and the Xcode Command Line Tools. Then run the following commands.
 
 ```bash
 git clone https://github.com/Craigtut/reverie.git

@@ -14,10 +14,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  windows:
-    name: Build Windows x64 installer
-    runs-on: windows-2022
-    timeout-minutes: 90
+  preflight:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,22 +23,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.15.2
-      - run: npm ci
-      # Normal production NSIS build, without Authenticode or updater keys.
-      - run: npm run bundle
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows-x64
-          overwrite: true
-          path: apps/desktop/src-tauri/target/release/bundle/nsis/Reverie_*_x64-setup.exe
-          if-no-files-found: error
+      - name: Check versions, tag and changelog
+        run: |
+          npm run version:check
+          test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
+          node scripts/changelog-extract.mjs "$GITHUB_REF_NAME" > /dev/null
+
+  windows:
+    needs: preflight
+    uses: ./.github/workflows/windows-installer.yml
+
+  android:
+    needs: preflight
+    if: vars.REVERIE_ANDROID_RELEASE == 'true'
+    uses: ./.github/workflows/android.yml
 
   macos:
+    needs: preflight
     name: Build macOS (Apple Silicon)
     # Pinned to macos-15 (arm64). macos-26 was tried and does not work: on that
     # image Zig 0.15.2 cannot link its own build runner against libSystem, so
@@ -62,10 +61,6 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - name: Check the release tag and changelog before building
-        run: |
-          test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
-          node scripts/changelog-extract.mjs "$GITHUB_REF_NAME" > /dev/null
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin
@@ -196,8 +191,12 @@ jobs:
             apps/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Reverie.app.tar.gz.sig
 
   draft:
-    name: Sign the Windows update and stage both platforms
-    needs: [windows, macos]
+    name: Sign and stage the release draft
+    needs: [windows, macos, android]
+    if: >-
+      !cancelled() && needs.windows.result == 'success' && needs.macos.result == 'success' &&
+      (needs.android.result == 'success' ||
+       (needs.android.result == 'skipped' && vars.REVERIE_ANDROID_RELEASE != 'true'))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -212,7 +211,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - uses: actions/download-artifact@v4
         with:
-          name: windows-x64
+          name: Reverie-Windows-x64-unsigned
           path: windows
       - uses: actions/download-artifact@v4
         with:
@@ -225,6 +224,22 @@ jobs:
         run: |
           node scripts/changelog-extract.mjs "$GITHUB_REF_NAME" > notes.md
           node scripts/release-feed.mjs
+      - uses: actions/download-artifact@v4
+        if: needs.android.result == 'success'
+        with:
+          name: android-arm64-unsigned
+          path: android
+      - name: Install APK signing tools
+        if: needs.android.result == 'success'
+        run: sdkmanager "build-tools;36.0.0"
+      - name: Sign and verify the Android viewer
+        if: needs.android.result == 'success'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: bash scripts/android-apk.sh android/app-universal-release-unsigned.apk --sign release
       - name: Upload verified packages before the feed
         env:
           GH_TOKEN: ${{ github.token }}
@@ -240,7 +255,11 @@ jobs:
           while IFS= read -r asset; do
             test -f "release/$asset" || { echo "Unexpected draft asset $asset" >&2; exit 1; }
           done < <(jq -r '.assets[].name' draft.json)
-          gh release upload "$tag" release/*.dmg release/*.tar.gz release/*.exe release/*.sig --clobber
+          packages=(release/*.dmg release/*.tar.gz release/*.exe release/*.sig)
+          if [[ -d android ]]; then
+            packages+=(release/*.apk release/*.apk.sha256)
+          fi
+          gh release upload "$tag" "${packages[@]}" --clobber
           gh release upload "$tag" release/latest.json --clobber
           gh release view "$tag" --json isDraft,assets > draft.json
           jq -e '.isDraft' draft.json

@@ -34,6 +34,7 @@
     "mobile:ios:dev": "cd apps/mobile && npm run tauri -- ios dev --config src-tauri/tauri.dev.conf.json",
     "mobile:ios:build": "cd apps/mobile && npm run tauri -- ios build",
     "mobile:icons": "python3 scripts/make-mobile-icons.py",
+    "version:check": "node scripts/set-version.mjs --check",
     "version:set": "node scripts/set-version.mjs",
     "stage:bridge": "node scripts/stage-bridge.mjs",
     "build": "npm run build:desktop",

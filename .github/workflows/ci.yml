@@ -13,6 +13,12 @@ permissions:
   contents: read
 
 jobs:
+  windows:
+    uses: ./.github/workflows/windows-installer.yml
+
+  android:
+    uses: ./.github/workflows/android.yml
+
   frontend:
     name: Frontend (lint, typecheck, build, tests)
     runs-on: ubuntu-latest
@@ -22,6 +28,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - run: npm run version:check
       - run: npm ci
       # Hard gate: lint rules are clean today, so this blocks NEW lint errors.
       - name: Biome lint
@@ -70,7 +77,7 @@ jobs:
 
   desktop:
     name: Desktop crate (macOS)
-    # Reverie targets macOS (Apple Silicon) only; macos-15 is arm64. Kept in step
+    # macos-15 is arm64. Kept in step
     # with the release workflow, which cannot move to macos-26 because Zig 0.15.2
     # fails to link libghostty-vt there; see the comment in release.yml.
     runs-on: macos-15

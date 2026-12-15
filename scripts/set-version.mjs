@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// set-version.mjs — set the app version in every manifest that declares it, in
+// set-version.mjs sets the app version in every manifest that declares it, in
 // one step, so package.json, the Tauri config, and the Rust crates never drift.
 //
 //   node scripts/set-version.mjs 0.2.0     # set an explicit version
@@ -8,8 +8,7 @@
 //   node scripts/set-version.mjs major     # bump X.0.0
 //
 // package.json is the source of truth for the current version when bumping.
-// Cargo.lock is intentionally not edited here: the next `cargo build`/`check`
-// refreshes it (the crates are path deps, so no network is involved).
+// Use --check to report drift in any shipped manifest or lockfile without writing.
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -24,11 +23,17 @@ const TARGETS = [
   { path: 'package-lock.json', kind: 'npm-lock' },
   { path: 'apps/desktop/src-tauri/tauri.conf.json', kind: 'json' },
   { path: 'apps/desktop/src-tauri/Cargo.toml', kind: 'cargo' },
+  { path: 'apps/mobile/src-tauri/tauri.conf.json', kind: 'json' },
+  { path: 'apps/mobile/src-tauri/Cargo.toml', kind: 'cargo' },
+  { path: 'packages/reverie-link/Cargo.toml', kind: 'cargo' },
   { path: 'packages/reverie-core/Cargo.toml', kind: 'cargo' },
   { path: 'packages/reverie-peer/Cargo.toml', kind: 'cargo' },
   { path: 'packages/reverie-persistence/Cargo.toml', kind: 'cargo' },
   { path: 'packages/reverie-speech/Cargo.toml', kind: 'cargo' },
   { path: 'apps/reverie-bridge/Cargo.toml', kind: 'cargo' },
+  { path: 'Cargo.lock', kind: 'cargo-lock' },
+  { path: 'apps/desktop/src-tauri/Cargo.lock', kind: 'cargo-lock' },
+  { path: 'apps/mobile/src-tauri/Cargo.lock', kind: 'cargo-lock' },
 ];
 
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -58,7 +63,7 @@ function resolveTarget(arg) {
   throw new Error(`"${arg}" is neither a semver nor patch|minor|major`);
 }
 
-// Top-level "version" is the first such key in both JSON files (it precedes any
+// Top-level "version" is the first such key in these JSON files (it precedes any
 // dependency block), and dependencies are keyed by package name, not "version",
 // so a first-match replace is safe and preserves all hand formatting.
 function setJsonVersion(content, version) {
@@ -76,9 +81,8 @@ function setJsonVersion(content, version) {
 function setNpmLockVersion(content, version) {
   const lock = JSON.parse(content);
   lock.version = version;
-  if (lock.packages && lock.packages['']) {
-    lock.packages[''].version = version;
-  }
+  if (!lock.packages?.['']) throw new Error('missing root package in package-lock.json');
+  lock.packages[''].version = version;
   return `${JSON.stringify(lock, null, 2)}\n`;
 }
 
@@ -106,33 +110,51 @@ function setCargoVersion(content, version) {
   return lines.join('\n');
 }
 
+// Cargo puts source immediately after version for registry and git dependencies.
+// Only local reverie-* packages follow the app version. The reusable device-link
+// crates keep their own version.
+function setCargoLockVersion(content, version) {
+  const local = /^(name = "reverie-[^"]+"\nversion = )"[^"]+"(?=\n)(?!\nsource = )/gm;
+  if (!local.test(content)) throw new Error('no local Reverie packages in Cargo.lock');
+  return content.replace(local, `$1"${version}"`);
+}
+
+const editors = {
+  json: setJsonVersion,
+  cargo: setCargoVersion,
+  'npm-lock': setNpmLockVersion,
+  'cargo-lock': setCargoLockVersion,
+};
+
 const arg = process.argv[2];
 if (!arg) {
-  console.error('set-version: usage: set-version.mjs <x.y.z | patch | minor | major>');
+  console.error('set-version: usage: set-version.mjs <x.y.z | patch | minor | major | --check>');
   process.exit(2);
 }
 
-let version;
+const check = arg === '--check';
+const from = currentVersion();
 try {
-  version = resolveTarget(arg);
+  const version = resolveTarget(check ? from : arg);
+  const changes = [];
+  for (const { path, kind } of TARGETS) {
+    const full = join(repoRoot, path);
+    const before = readFileSync(full, 'utf8');
+    const normalized = before.replaceAll('\r\n', '\n');
+    const edited = editors[kind](normalized, version);
+    const after = before.includes('\r\n') ? edited.replaceAll('\n', '\r\n') : edited;
+    if (before !== after) changes.push({ path, full, after });
+  }
+
+  if (check && changes.length) {
+    throw new Error(`Expected ${version} in ${changes.map(file => file.path).join(', ')}`);
+  }
+  for (const { path, full, after } of changes) {
+    writeFileSync(full, after);
+    console.log(`  ${path}`);
+  }
+  console.log(`Version ${version} across ${TARGETS.length} manifests and lockfiles.`);
 } catch (err) {
   console.error(`set-version: ${err.message}`);
   process.exit(1);
 }
-
-const from = currentVersion();
-for (const { path, kind } of TARGETS) {
-  const full = join(repoRoot, path);
-  const before = readFileSync(full, 'utf8');
-  const after =
-    kind === 'json'
-      ? setJsonVersion(before, version)
-      : kind === 'npm-lock'
-        ? setNpmLockVersion(before, version)
-        : setCargoVersion(before, version);
-  writeFileSync(full, after);
-  console.log(`  ${path}`);
-}
-
-console.log(`\nset-version: ${from} -> ${version} across ${TARGETS.length} manifests.`);
-console.log('Next: run `npm run check` (refreshes Cargo.lock) and update CHANGELOG.md.');

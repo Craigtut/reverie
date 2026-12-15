@@ -5,7 +5,7 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    # New advisories can arrive while both lockfiles are unchanged.
+    # New advisories can arrive while all lockfiles are unchanged.
     - cron: '17 13 * * *'
 
 permissions:
@@ -22,15 +22,16 @@ jobs:
           sparse-checkout: |
             /Cargo.lock
             /apps/desktop/src-tauri/Cargo.lock
+            /apps/mobile/src-tauri/Cargo.lock
       - uses: dtolnay/rust-toolchain@stable
       - name: Install RustSec client
         working-directory: ${{ runner.temp }}
         run: cargo install cargo-audit --version 0.23.0 --locked
-      - name: Check published RustSec notices for both lockfiles
+      - name: Check published RustSec notices for all lockfiles
         working-directory: ${{ runner.temp }}
         run: |
           status=0
-          for lockfile in Cargo.lock apps/desktop/src-tauri/Cargo.lock; do
+          for lockfile in Cargo.lock apps/desktop/src-tauri/Cargo.lock apps/mobile/src-tauri/Cargo.lock; do
             echo "::group::$lockfile"
             cargo audit --file "$GITHUB_WORKSPACE/$lockfile" || status=1
             echo "::endgroup::"
