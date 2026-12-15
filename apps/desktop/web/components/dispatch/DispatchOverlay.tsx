@@ -867,5 +867,5 @@ const spinnerClass = css({
   width: '26px',
   height: '26px',
   display: 'block',
-  animation: 'dispatchSpin 0.8s linear infinite',
+  animation: 'reverieSpin 0.8s linear infinite',
 });

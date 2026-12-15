@@ -18,6 +18,14 @@ body,
   overscroll-behavior: none;
 }
 
+/* While a phone scans an invitation, the camera draws beneath the WebView, so
+ * every root layer must be see-through (ScanScreen sets the attribute). */
+html[data-scanning],
+html[data-scanning] body,
+html[data-scanning] #root {
+  background: transparent;
+}
+
 /* App-wide scrollbar treatment. Every real scroll surface in the shell (the nav
  * list, settings, dashboard, command palette, session history) is an inner
  * overflow:auto region. Left unstyled, WKWebView falls back to the system legacy
@@ -72,8 +80,9 @@ body,
   }
 }
 
-/* Dispatch action button: a racing ring while the transcript is processed. */
-@keyframes dispatchSpin {
+/* A racing ring while something is in flight: Dispatch transcribing, a phone
+   waiting on its computer while pairing. */
+@keyframes reverieSpin {
   to {
     transform: rotate(360deg);
   }

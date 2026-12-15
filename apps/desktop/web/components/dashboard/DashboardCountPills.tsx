@@ -1,5 +1,5 @@
 import { css, cx } from '../../styled-system/css';
-import type { GroupedSessions } from '../../domain';
+import type { SessionState } from '../../domain';
 import { liveHaloClass } from '../glyphs';
 import { Typography } from '../primitives/Typography';
 
@@ -8,7 +8,12 @@ import { Typography } from '../primitives/Typography';
 // Each pill lights its dot only when its bucket is non-empty, so the row reads as
 // status at a glance rather than a wall of numbers. The topic view keeps its own
 // active/archived caption instead, so it does not use these.
-export function DashboardCountPills({ groups }: { groups: GroupedSessions }) {
+// Only the bucket sizes matter, so local and remote sessions both fit.
+export function DashboardCountPills({
+  groups,
+}: {
+  groups: Record<SessionState, readonly unknown[]>;
+}) {
   // "Need attention" rolls the two act-now tiers (errored + blocked) into one
   // tally, matching how the nav rollup counts them, so the pill reads as a single
   // "this many need you" number.

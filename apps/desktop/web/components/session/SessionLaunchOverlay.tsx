@@ -153,14 +153,15 @@ const launchCardClass = css({
   background: 'color-mix(in srgb, var(--surface-1) 84%, transparent)',
   border: '1px solid var(--line)',
   boxShadow: '0 24px 70px -28px rgba(0,0,0,0.55)',
-  minWidth: '320px',
-  maxWidth: '420px',
+  minWidth: 'min(320px, calc(100vw - 32px))',
+  maxWidth: 'min(420px, calc(100vw - 32px))',
   textAlign: 'center',
   backdropFilter: 'blur(10px)',
 });
 
+// Break long paths anywhere, but prefer word boundaries for prose.
 const launchCardMetaClass = css({
-  wordBreak: 'break-all',
+  overflowWrap: 'anywhere',
 });
 
 const primaryLaunchButtonClass = css({

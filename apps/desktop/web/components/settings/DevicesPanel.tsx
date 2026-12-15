@@ -37,12 +37,29 @@ export function DevicesPanel() {
   );
 }
 
-function DeviceRecovery({
+const COPY = {
+  computer: {
+    confirm:
+      'Remove all pairings from this computer? Your projects and running agents stay unchanged. Remove this computer from each other device before pairing again.',
+    advice:
+      'If you can restore the key, do that first and try again. Reset pairings only if the key is permanently lost.',
+  },
+  // A phone's key lives in its own secure storage and can't be restored by hand.
+  viewer: {
+    confirm:
+      "Remove all pairings from this device? Remove it from each computer's Devices list before pairing again.",
+    advice: "Try again first. Reset pairings only if this device's key is permanently lost.",
+  },
+};
+
+/** Shown in place of the device list when the saved pairings can't be opened. */
+export function DeviceRecovery({
   token,
   message,
   busy,
   run,
-}: Actions & { token?: string; message?: string | null }) {
+  local = 'computer',
+}: Actions & { token?: string; message?: string | null; local?: keyof typeof COPY }) {
   const [confirm, setConfirm] = useState(false);
   return (
     <section className={group} aria-labelledby="devices-recovery">
@@ -54,9 +71,7 @@ function DeviceRecovery({
       </Typography>
       {token && (
         <Typography variant="caption" tone="muted">
-          {confirm
-            ? 'Remove all pairings from this computer? Your projects and running agents stay unchanged. Remove this computer from each other device before pairing again.'
-            : 'If you can restore the key, do that first and try again. Reset pairings only if the key is permanently lost.'}
+          {confirm ? COPY[local].confirm : COPY[local].advice}
         </Typography>
       )}
       <div className={row}>

@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { useEffect, useLayoutEffect, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { css } from '../../styled-system/css';
@@ -69,7 +70,16 @@ export function takePeerResume(
   if (offer) return resumeAction(offer);
 }
 
-export function PeerWorkspaceStage({ selection }: { selection: RemoteRoute }) {
+// `toolbar`, when given, replaces the tab strip: the stage renders its session
+// controls (the permission mode) into that element instead. A phone uses it to
+// put them in its own header, where there is no room for sibling tabs.
+export function PeerWorkspaceStage({
+  selection,
+  toolbar,
+}: {
+  selection: RemoteRoute;
+  toolbar?: HTMLElement | null;
+}) {
   const peers = usePeerState();
   const tree = useDeviceTrees().find(t => t.device.id === selection.deviceId);
   // Offline peers stay in the roster. Only a successful read that no longer
@@ -90,7 +100,7 @@ export function PeerWorkspaceStage({ selection }: { selection: RemoteRoute }) {
       />
     );
   }
-  return <PeerStage selection={selection} peers={peers} tree={tree} />;
+  return <PeerStage selection={selection} peers={peers} tree={tree} toolbar={toolbar} />;
 }
 
 // The selection belongs to navigation. Only a live offer for that selection
@@ -99,10 +109,12 @@ export function PeerStage({
   selection,
   tree,
   peers,
+  toolbar,
 }: {
   selection: RemoteSelection;
   tree: DeviceTree | undefined;
   peers: ReturnType<typeof usePeerState>;
+  toolbar?: HTMLElement | null;
 }) {
   const open = useNavigationStore(s => s.openRemote);
   const home = useNavigationStore(s => s.setSurfaceMode);
@@ -321,38 +333,43 @@ export function PeerStage({
         ? 'allow'
         : 'deny'
       : null;
+  const policy = session && (
+    <SessionLaunchPolicy
+      key={session.id}
+      value={session.launchPolicyOverride ?? {}}
+      inherited={topic.launchPolicy ?? {}}
+      live={!!terminal}
+      locked={pending || !!opening || session.status === 'Running'}
+      onApply={policy => changeRemote(device.id, session, { kind: 'setLaunchPolicy', policy })}
+    />
+  );
   return (
     <>
-      <SessionTabStrip
-        tabs={topic.sessions.map(s => ({
-          id: s.id,
-          label: s.title,
-          agentKind: peerAgentKind(s.agent),
-          state: remoteCell(s),
-          value: s,
-        }))}
-        selectedSessionId={selection.sessionId}
-        onSelect={select}
-        onClose={(event, tab) => {
-          event.stopPropagation();
-          archiveRemote(device.id, tab);
-        }}
-        canCreate={!pending}
-        onCreateSession={() => open({ deviceId: device.id, topicId: topic.id, backTo: selection })}
-      >
-        {session && (
-          <SessionLaunchPolicy
-            key={session.id}
-            value={session.launchPolicyOverride ?? {}}
-            inherited={topic.launchPolicy ?? {}}
-            live={!!terminal}
-            locked={pending || !!opening || session.status === 'Running'}
-            onApply={policy =>
-              changeRemote(device.id, session, { kind: 'setLaunchPolicy', policy })
-            }
-          />
-        )}
-      </SessionTabStrip>
+      {toolbar !== undefined ? (
+        toolbar && policy && createPortal(policy, toolbar)
+      ) : (
+        <SessionTabStrip
+          tabs={topic.sessions.map(s => ({
+            id: s.id,
+            label: s.title,
+            agentKind: peerAgentKind(s.agent),
+            state: remoteCell(s),
+            value: s,
+          }))}
+          selectedSessionId={selection.sessionId}
+          onSelect={select}
+          onClose={(event, tab) => {
+            event.stopPropagation();
+            archiveRemote(device.id, tab);
+          }}
+          canCreate={!pending}
+          onCreateSession={() =>
+            open({ deviceId: device.id, topicId: topic.id, backTo: selection })
+          }
+        >
+          {policy}
+        </SessionTabStrip>
+      )}
       {session && approval && (
         <RemoteApproval
           key={JSON.stringify([control.connection, approval.terminalId, approval.requestId])}
@@ -373,8 +390,13 @@ export function PeerStage({
         !released && intent === terminal.run.terminalId && !failed ? (
           <RemoteTerminal
             key={JSON.stringify([terminal.runKey, control.connection])}
-            target={{ ...terminal.target, viewerEpoch, pairing: device.id }}
+            target={{
+              ...terminal.target,
+              viewerEpoch,
+              pairing: device.id,
+            }}
             agent={session.agent}
+            docked={toolbar !== undefined}
             onFailure={(message, reason) =>
               setFailure({
                 message,

@@ -1,4 +1,5 @@
 import { invokeBrowserFixture, subscribeFixtureEvent } from './fixtures';
+import { invokeViewerFixture, viewerFixtureHandles } from './viewerFixture';
 import {
   invokeTerminalBridge,
   listenTerminalBridge,
@@ -42,6 +43,7 @@ export async function invoke<T = unknown>(
     return invokeTerminalBridge<T>(command, args);
   }
 
+  if (viewerFixtureHandles(command)) return invokeViewerFixture<T>(command, args);
   return invokeBrowserFixture<T>(command, args);
 }
 

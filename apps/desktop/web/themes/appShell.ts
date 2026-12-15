@@ -1,17 +1,18 @@
-import { css } from '../styled-system/css';
+import { css, cx } from '../styled-system/css';
 
-// The app shell frame: the outer grid that lays the warm-neutral palette down
-// as CSS custom properties (dark by default, light under [data-theme="light"])
-// and paints the gradient backdrop. Everything below the shell reads color
-// through these vars, so this is the single source of truth for the palette and
-// the only place it is mounted onto the DOM.
+// The shell's palette and frame. Everything below a shell reads color through
+// the custom properties declared here, so this file is the single source of
+// truth for the palette.
 //
-// The palette is declared inline here on purpose: Panda's build-time extractor
-// does NOT resolve a spread of an imported object (flat or nested) into css(),
-// so the custom-property declarations have to live in this css() literal to be
+// The palette is declared inline on purpose: Panda's build-time extractor does
+// NOT resolve a spread of an imported object (flat or nested) into css(), so the
+// custom-property declarations have to live in this css() literal to be
 // emitted. See [[panda-cross-file-spread]].
 
-export const appShellClass = css({
+// The palette alone: the warm-neutral custom properties (dark by default,
+// light under [data-theme="light"]) plus base text color and type. Every
+// shell mounts it on its root: the desktop frame below and the viewer shell.
+export const appPaletteClass = css({
   '--bg': '#0B0A09',
   '--bg-deep': '#060605',
   '--surface-1': '#131210',
@@ -53,56 +54,7 @@ export const appShellClass = css({
   // re-enabled globally in main.css. The terminal manages its own selection.
   userSelect: 'none',
   WebkitUserSelect: 'none',
-  position: 'fixed',
-  inset: 0,
-  display: 'grid',
-  // The first column is the resizable left navigation panel. Its width is a CSS
-  // var seeded from the persisted workspace setting (see useSidebarResize); the
-  // 288px fallback is the default before the snapshot loads. The shell padding is
-  // exposed as a var too so the resize handle can anchor on the panel/stage
-  // boundary across breakpoints.
-  '--reverie-shell-pad': '20px',
-  gridTemplateColumns: 'var(--reverie-sidebar-width, 288px) minmax(0, 1fr)',
-  gridTemplateRows: 'minmax(0, 1fr)',
-  gap: '18px',
-  padding: 'var(--reverie-shell-pad)',
-  overflow: 'hidden',
-  // No radius of our own: the window is natively decorated and opaque, so AppKit
-  // clips the frame to the system corner radius. Rounding here as well would cut
-  // a second, tighter arc inside macOS's and leave the window's own background
-  // showing in the gap. Reverie used to run borderless + transparent purely to
-  // paint a 28px radius itself; that cost a full-window blend on every frame and
-  // gave up the native resize edges.
   color: 'var(--text)',
-  // An opaque base color always sits under the gradient so the shell can never go
-  // see-through. The `background` shorthand resets background-color to transparent,
-  // which the opaque gradient image hides; but switching to the terminal view then
-  // animates background-color from transparent to var(--bg) over the 0.45s
-  // transition while the gradient image flips off at once, opening a window where
-  // the bare window background shows through as a flash. (When the window was
-  // transparent that flash went all the way to the desktop.) Splitting color
-  // (opaque, constant) from image (the gradient) keeps the base solid through
-  // every transition and theme flip.
-  backgroundColor: 'var(--bg)',
-  backgroundImage:
-    'radial-gradient(circle at 18% 10%, var(--surface-2), transparent 30%), linear-gradient(135deg, var(--bg), var(--bg-deep))',
-  // In the terminal view the backdrop is a flat solid (no gradient) so the
-  // terminal panel reads seamlessly against it; the top-left lift comes from the
-  // glow overlay instead. Other surfaces (dashboard, etc.) keep the gradient. The
-  // base backgroundColor stays var(--bg), so dropping the image never exposes the
-  // frame.
-  '&[data-terminal-view="true"]': {
-    backgroundImage: 'none',
-    mdDown: {
-      position: 'fixed',
-      inset: 0,
-      minHeight: 'auto',
-      gridTemplateColumns: '260px minmax(0, 1fr)',
-      gridTemplateRows: 'minmax(0, 1fr)',
-      overflow: 'hidden',
-      borderRadius: 0,
-    },
-  },
   fontSize: '13px',
   lineHeight: '1.45',
   letterSpacing: '-0.005em',
@@ -135,6 +87,60 @@ export const appShellClass = css({
     '--shadow':
       '0 30px 60px -22px rgba(60, 40, 20, 0.18), 0 12px 28px -14px rgba(60, 40, 20, 0.18)',
   },
+});
+
+// The desktop frame: the outer grid with the sidebar column and the gradient
+// backdrop. Composed with the palette as appShellClass.
+const appFrameClass = css({
+  position: 'fixed',
+  inset: 0,
+  display: 'grid',
+  // The first column is the resizable left navigation panel. Its width is a CSS
+  // var seeded from the persisted workspace setting (see useSidebarResize); the
+  // 288px fallback is the default before the snapshot loads. The shell padding is
+  // exposed as a var too so the resize handle can anchor on the panel/stage
+  // boundary across breakpoints.
+  '--reverie-shell-pad': '20px',
+  gridTemplateColumns: 'var(--reverie-sidebar-width, 288px) minmax(0, 1fr)',
+  gridTemplateRows: 'minmax(0, 1fr)',
+  gap: '18px',
+  padding: 'var(--reverie-shell-pad)',
+  overflow: 'hidden',
+  // No radius of our own: the window is natively decorated and opaque, so AppKit
+  // clips the frame to the system corner radius. Rounding here as well would cut
+  // a second, tighter arc inside macOS's and leave the window's own background
+  // showing in the gap. Reverie used to run borderless + transparent purely to
+  // paint a 28px radius itself; that cost a full-window blend on every frame and
+  // gave up the native resize edges.
+  // An opaque base color always sits under the gradient so the shell can never go
+  // see-through. The `background` shorthand resets background-color to transparent,
+  // which the opaque gradient image hides; but switching to the terminal view then
+  // animates background-color from transparent to var(--bg) over the 0.45s
+  // transition while the gradient image flips off at once, opening a window where
+  // the bare window background shows through as a flash. (When the window was
+  // transparent that flash went all the way to the desktop.) Splitting color
+  // (opaque, constant) from image (the gradient) keeps the base solid through
+  // every transition and theme flip.
+  backgroundColor: 'var(--bg)',
+  backgroundImage:
+    'radial-gradient(circle at 18% 10%, var(--surface-2), transparent 30%), linear-gradient(135deg, var(--bg), var(--bg-deep))',
+  // In the terminal view the backdrop is a flat solid (no gradient) so the
+  // terminal panel reads seamlessly against it; the top-left lift comes from the
+  // glow overlay instead. Other surfaces (dashboard, etc.) keep the gradient. The
+  // base backgroundColor stays var(--bg), so dropping the image never exposes the
+  // frame.
+  '&[data-terminal-view="true"]': {
+    backgroundImage: 'none',
+    mdDown: {
+      position: 'fixed',
+      inset: 0,
+      minHeight: 'auto',
+      gridTemplateColumns: '260px minmax(0, 1fr)',
+      gridTemplateRows: 'minmax(0, 1fr)',
+      overflow: 'hidden',
+      borderRadius: 0,
+    },
+  },
   lgDown: {
     // Honor the persisted/dragged rail width here too; only the fallback and the
     // shell padding shrink at this breakpoint.
@@ -149,3 +155,5 @@ export const appShellClass = css({
     borderRadius: 0,
   },
 });
+
+export const appShellClass = cx(appPaletteClass, appFrameClass);

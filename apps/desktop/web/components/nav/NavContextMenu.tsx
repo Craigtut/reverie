@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 
 import { css, cx } from '../../styled-system/css';
 import { Typography } from '../primitives/Typography';
+import { useDevice } from '../../services/device';
+import { NavMenuSheet } from './NavMenuSheet';
 import { unfoldMenu } from './navMotion';
 
 // One row in a nav right-click menu. `icon` is the leading glyph (every item
@@ -23,13 +25,14 @@ export interface NavMenuModel {
   x: number;
   y: number;
   items: NavMenuItem[];
+  // What the menu acts on. The touch sheet shows it as its heading.
+  title?: string;
 }
 
 const VIEWPORT_MARGIN_PX = 8;
 
-// The left-nav right-click menu. Mirrors the terminal context menu's behavior so
-// the two feel identical: arrows move the highlight, Enter invokes, Escape or an
-// outside pointer-down closes, and the menu flips/clamps to stay on screen.
+// The left-nav menu. On a touchscreen it is a bottom sheet; otherwise a
+// popover at the pointer.
 export function NavContextMenu({
   model,
   onClose,
@@ -37,6 +40,15 @@ export function NavContextMenu({
   model: NavMenuModel | null;
   onClose: () => void;
 }) {
+  const { touch } = useDevice();
+  if (touch && model?.items.length) return <NavMenuSheet model={model} onClose={onClose} />;
+  return <NavPopoverMenu model={model} onClose={onClose} />;
+}
+
+// The right-click menu. Mirrors the terminal context menu's behavior so the
+// two feel identical: arrows move the highlight, Enter invokes, Escape or an
+// outside pointer-down closes, and the menu flips/clamps to stay on screen.
+function NavPopoverMenu({ model, onClose }: { model: NavMenuModel | null; onClose: () => void }) {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [position, setPosition] = useState({ x: 0, y: 0 });
   const [activeIndex, setActiveIndex] = useState(0);

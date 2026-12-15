@@ -1,6 +1,7 @@
 import type { LaunchPolicy } from '../domain';
 import { createStore } from 'zustand/vanilla';
 import { appRuntimeMode, invoke } from '../services/runtime';
+import { viewerFixtureEnabled } from '../services/viewerFixture';
 
 export interface PeerTarget {
   topicId: string;
@@ -144,7 +145,8 @@ const initial = {
 // between the sidebar and Settings, outside the local workspace stores.
 export const peerDevices = createStore(() => ({
   ...initial,
-  native: appRuntimeMode() === 'tauri',
+  // The viewer harness preview stands in for the native runtime's devices.
+  native: appRuntimeMode() === 'tauri' || viewerFixtureEnabled(),
   run,
 }));
 

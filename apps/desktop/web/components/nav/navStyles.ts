@@ -29,6 +29,16 @@ export const rowShellClass = css({
   // Topics are a taller row than sessions, so they read as their own kind of
   // item and carry their spacing whether open or closed (no jump on expand).
   '&[data-row-kind="topic"]': { minHeight: '34px' },
+  // Touch: rows grow to a 44px target, and hover-revealed actions stay hidden
+  // (a tap leaves :hover stuck, which would surface Close by accident). Touch
+  // layouts give those actions explicit buttons, swipes or a press-and-hold
+  // sheet instead.
+  '@media (pointer: coarse)': {
+    minHeight: '44px',
+    '&[data-row-kind="topic"]': { minHeight: '48px' },
+    '& [data-row-action]': { display: 'none' },
+    '& [data-row-meta]': { opacity: '1 !important' },
+  },
   // Keep a row's layout and style invalidation inside the row, so one topic
   // flipping state does not make WebKit re-check every other row in the rail.
   // Deliberately not `paint`: paint containment would clip the live halo that

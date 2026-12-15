@@ -98,6 +98,8 @@ describe('Device link settings', () => {
         {
           value: {
             platform,
+            role: 'owner',
+            touch: false,
             voice: false,
             keepAwake: false,
             powerStatus: false,
@@ -143,7 +145,7 @@ describe('Device link settings', () => {
     expect(markup()).not.toContain('Numbers match');
     await panel.run({ action: 'review', operation: 'one' });
     const screen = markup();
-    for (const label of ['Studio', '000029', 'Access description', 'Decline'])
+    for (const label of ['Studio', '000 029', 'Access description', 'Decline'])
       expect(screen).toContain(label);
     expect(screen).not.toContain('decision-marker');
     const vote = { action: 'approve', decision: 'decision-marker' } as const;
@@ -151,7 +153,7 @@ describe('Device link settings', () => {
     await Promise.all([panel.run(vote), panel.run(vote)]);
     await panel.run(vote);
     expect(send.mock.calls.filter(([req]) => req.action === 'approve')).toHaveLength(1);
-    expect(markup()).not.toContain('000029');
+    expect(markup()).not.toContain('000 029');
     expect(markup()).not.toContain('Device paired.');
     stop();
     expect(panel.state.getState().pending).toBeUndefined();

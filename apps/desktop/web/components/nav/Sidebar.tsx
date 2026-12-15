@@ -509,11 +509,13 @@ export function Sidebar({
 
       <SidebarViews
         key={shell.workspace.id}
-        runs={nowRuns}
-        earlierRuns={earlierRuns}
-        generalLabel={shell.workspace.generalLabel}
-        renderRow={renderListRow}
-        attention={workspaceRollup.attention}
+        local={{
+          runs: nowRuns,
+          earlierRuns,
+          generalLabel: shell.workspace.generalLabel,
+          renderRow: renderListRow,
+          attention: workspaceRollup.attention,
+        }}
       >
         <NavDndProvider shell={shell}>
           <ProjectGroup

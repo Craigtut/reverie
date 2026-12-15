@@ -65,15 +65,15 @@ describe('Recent view', () => {
       createElement(
         SidebarViews,
         {
-          runs: [local],
-          earlierRuns: [],
-          generalLabel: 'General',
-          renderRow: (session: ShellSession) =>
-            createElement('i', { key: session.id }, session.title),
-          attention: 0,
-        } as Omit<ComponentProps<typeof SidebarViews>, 'children'> as ComponentProps<
-          typeof SidebarViews
-        >,
+          local: {
+            runs: [local],
+            earlierRuns: [],
+            generalLabel: 'General',
+            renderRow: (session: ShellSession) =>
+              createElement('i', { key: session.id }, session.title),
+            attention: 0,
+          },
+        },
         null,
       ),
     );

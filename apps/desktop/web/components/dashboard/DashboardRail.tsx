@@ -58,6 +58,90 @@ export function DashboardRail({
   onCommitRename: (session: ShellSession, value: string) => void;
   onCancelRename: () => void;
 }) {
+  const isRows = variant === 'strip' || variant === 'compact';
+  return (
+    <RailFrame
+      sectionKey={sectionKey}
+      title={title}
+      icon={icon}
+      tone={tone}
+      variant={variant}
+      collapsible={collapsible}
+      defaultCollapsed={defaultCollapsed}
+      count={sessions.length}
+    >
+      {isRows
+        ? sessions.map(session => {
+            const activity = activityForSession(session, cortexActivity);
+            // Only at-rest idle rows carry the "last active" age; a working
+            // strip is active now, and fresh sessions have no activity to age.
+            const lastActiveAt =
+              sectionKey === 'idle'
+                ? lastActiveAtMs(timelineForSession(session, sessionTimelines), activity)
+                : null;
+            return (
+              <SessionRailRow
+                key={session.id}
+                session={session}
+                shell={shell}
+                isBound={Boolean(bindings[session.id])}
+                activity={activity}
+                tone={tone}
+                showStatus={variant === 'strip'}
+                lastActiveAt={lastActiveAt}
+                renaming={renamingSessionId === session.id}
+                onOpen={() => onOpenSession(session)}
+                onContextMenu={event => onContextMenuSession(event, session)}
+                onCommitRename={value => onCommitRename(session, value)}
+                onCancelRename={onCancelRename}
+              />
+            );
+          })
+        : sessions.map(session => (
+            <SessionDashboardCard
+              key={session.id}
+              session={session}
+              shell={shell}
+              isBound={Boolean(bindings[session.id])}
+              activity={activityForSession(session, cortexActivity)}
+              sessionTimelines={sessionTimelines}
+              tone={tone}
+              prominent={variant === 'prominent'}
+              renaming={renamingSessionId === session.id}
+              onOpen={() => onOpenSession(session)}
+              onContextMenu={event => onContextMenuSession(event, session)}
+              onCommitRename={value => onCommitRename(session, value)}
+              onCancelRename={onCancelRename}
+            />
+          ))}
+    </RailFrame>
+  );
+}
+
+// A labelled rail as pure presentation: the header, the optional disclosure,
+// and the container its variant calls for (cards, prominent cards or rows). The
+// local dashboard and the viewer's remote Home fill it with their own sessions.
+export function RailFrame({
+  sectionKey,
+  title,
+  icon,
+  tone,
+  variant,
+  collapsible,
+  defaultCollapsed,
+  count,
+  children,
+}: {
+  sectionKey: SessionState;
+  title: string;
+  icon?: ReactNode;
+  tone: DashboardStatus;
+  variant: DashboardRailVariant;
+  collapsible?: boolean;
+  defaultCollapsed?: boolean;
+  count: number;
+  children: ReactNode;
+}) {
   const [collapsed, setCollapsed] = useState(Boolean(defaultCollapsed));
   const isCollapsible = Boolean(collapsible);
   const showBody = !isCollapsible || !collapsed;
@@ -84,7 +168,7 @@ export function DashboardRail({
         {title}
       </Typography>
       <Typography as="span" variant="caption" tone="ghost" className={dashboardRailCountClass}>
-        {sessions.length}
+        {count}
       </Typography>
     </>
   );
@@ -111,58 +195,17 @@ export function DashboardRail({
       )}
 
       {showBody ? (
-        isRows ? (
-          <div className={dashboardRowsClass}>
-            {sessions.map(session => {
-              const activity = activityForSession(session, cortexActivity);
-              // Only at-rest idle rows carry the "last active" age; a working
-              // strip is active now, and fresh sessions have no activity to age.
-              const lastActiveAt =
-                sectionKey === 'idle'
-                  ? lastActiveAtMs(timelineForSession(session, sessionTimelines), activity)
-                  : null;
-              return (
-                <SessionRailRow
-                  key={session.id}
-                  session={session}
-                  shell={shell}
-                  isBound={Boolean(bindings[session.id])}
-                  activity={activity}
-                  tone={tone}
-                  showStatus={variant === 'strip'}
-                  lastActiveAt={lastActiveAt}
-                  renaming={renamingSessionId === session.id}
-                  onOpen={() => onOpenSession(session)}
-                  onContextMenu={event => onContextMenuSession(event, session)}
-                  onCommitRename={value => onCommitRename(session, value)}
-                  onCancelRename={onCancelRename}
-                />
-              );
-            })}
-          </div>
-        ) : (
-          <div
-            className={variant === 'prominent' ? dashboardProminentCardsClass : dashboardCardsClass}
-          >
-            {sessions.map(session => (
-              <SessionDashboardCard
-                key={session.id}
-                session={session}
-                shell={shell}
-                isBound={Boolean(bindings[session.id])}
-                activity={activityForSession(session, cortexActivity)}
-                sessionTimelines={sessionTimelines}
-                tone={tone}
-                prominent={variant === 'prominent'}
-                renaming={renamingSessionId === session.id}
-                onOpen={() => onOpenSession(session)}
-                onContextMenu={event => onContextMenuSession(event, session)}
-                onCommitRename={value => onCommitRename(session, value)}
-                onCancelRename={onCancelRename}
-              />
-            ))}
-          </div>
-        )
+        <div
+          className={
+            isRows
+              ? dashboardRowsClass
+              : variant === 'prominent'
+                ? dashboardProminentCardsClass
+                : dashboardCardsClass
+          }
+        >
+          {children}
+        </div>
       ) : null}
     </section>
   );

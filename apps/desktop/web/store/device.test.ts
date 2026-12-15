@@ -13,6 +13,8 @@ vi.mock('../services/runtime', () => ({ appRuntimeMode: () => 'tauri', invoke: v
 
 const windows = {
   platform: 'windows',
+  role: 'owner' as const,
+  touch: false,
   voice: false,
   keepAwake: false,
   powerStatus: false,

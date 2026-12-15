@@ -6,6 +6,10 @@ import { appRuntimeMode, invoke } from './runtime';
 // These flags never change the preferences stored with the workspace.
 interface DeviceCapabilities {
   platform: string;
+  // An owner runs a local workspace and agents. A viewer (phone or tablet)
+  // only browses paired computers and controls their sessions.
+  role: 'owner' | 'viewer';
+  touch: boolean;
   voice: boolean;
   keepAwake: boolean;
   powerStatus: boolean;
@@ -15,6 +19,8 @@ interface DeviceCapabilities {
 
 const textOnly: DeviceCapabilities = {
   platform: 'unknown',
+  role: 'owner',
+  touch: false,
   voice: false,
   keepAwake: false,
   powerStatus: false,
@@ -32,11 +38,23 @@ export async function loadDeviceCapabilities(): Promise<DeviceCapabilities> {
   if (appRuntimeMode() !== 'tauri') {
     // The browser harness defaults to its existing Mac fixture. Preview
     // either window with ?device=windows without changing host settings.
-    if (new URLSearchParams(window.location.search).get('device') === 'windows') {
+    // ?device=phone or ?device=tablet previews the viewer app.
+    const preview = new URLSearchParams(window.location.search).get('device');
+    if (preview === 'windows') {
       return { ...textOnly, platform: 'windows' };
+    }
+    if (preview === 'phone' || preview === 'tablet') {
+      return {
+        ...textOnly,
+        platform: preview === 'phone' ? 'android' : 'ios',
+        role: 'viewer',
+        touch: true,
+      };
     }
     return {
       platform: 'macos',
+      role: 'owner',
+      touch: false,
       voice: true,
       keepAwake: true,
       powerStatus: false,
@@ -45,7 +63,9 @@ export async function loadDeviceCapabilities(): Promise<DeviceCapabilities> {
     };
   }
   try {
-    return await invoke<DeviceCapabilities>('device_capabilities');
+    // Desktop builds that predate the role field are owners.
+    const reported = await invoke<Partial<DeviceCapabilities>>('device_capabilities');
+    return { ...textOnly, ...reported };
   } catch (error) {
     console.warn('[reverie] Device capabilities unavailable', error);
     return textOnly;

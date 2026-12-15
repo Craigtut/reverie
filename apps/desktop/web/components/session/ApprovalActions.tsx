@@ -124,6 +124,8 @@ const denyButtonClass = css({
   gap: '5px',
   height: '26px',
   padding: '0 11px',
+  // A finger-sized target on touch screens.
+  '@media (pointer: coarse)': { height: '38px', padding: '0 16px', borderRadius: '10px' },
   borderRadius: '7px',
   border: '1px solid var(--line-strong)',
   cursor: 'pointer',
@@ -145,6 +147,8 @@ const approveButtonClass = css({
   gap: '5px',
   height: '26px',
   padding: '0 11px',
+  // A finger-sized target on touch screens.
+  '@media (pointer: coarse)': { height: '38px', padding: '0 16px', borderRadius: '10px' },
   borderRadius: '7px',
   border: '1px solid color-mix(in srgb, var(--good) 40%, var(--line) 60%)',
   cursor: 'pointer',

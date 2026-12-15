@@ -281,6 +281,9 @@ export function createTerminalInteraction(options: TerminalInteractionOptions) {
   }
 
   function onPointerDown(event: PointerEvent) {
+    // A finger scrolls, and a tap focuses the input (the viewport's mousedown).
+    // Neither starts a selection nor reports a press to the app.
+    if (event.pointerType === 'touch') return;
     // A visible link is a viewer action, even when the CLI reports mouse events.
     const cell = event.button === 0 ? cellAtEvent(event) : null;
     const web = cell && onActivateLink ? port.linkAt(cell) : null;

@@ -1,4 +1,6 @@
 import { WorkspaceShell } from './WorkspaceShell';
+import { ViewerShell } from './ViewerShell';
+import { useDevice } from './services/device';
 import { DispatchOverlay } from './components/dispatch';
 import { StateCellDemo } from './components/glyphs';
 import { TauriTerminalStressProof } from './TauriTerminalStressProof';
@@ -11,6 +13,7 @@ import { CrtLoadingHarness } from './crtLoading';
 // boundaries, future theming context) would wrap the tree. Application logic
 // lives in WorkspaceShell and the hooks it composes, never here.
 export function App() {
+  const device = useDevice();
   // The dispatch capture popup runs in its own transparent window, loaded as
   // `index.html?dispatch=1`. It shares this bundle (stores, services, theme,
   // Typography) but renders only the overlay, never the workspace shell.
@@ -53,5 +56,7 @@ export function App() {
       return <CrtLoadingHarness variant={loading} />;
     }
   }
+  // Phones and tablets are viewers: no local workspace, only paired computers.
+  if (device.role === 'viewer') return <ViewerShell />;
   return <WorkspaceShell />;
 }

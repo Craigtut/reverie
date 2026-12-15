@@ -314,6 +314,7 @@ export function TerminalPanel({
   terminalLiveFollow,
   contentReady,
   remote,
+  docked,
   viewportOverlay,
   children,
 }: {
@@ -324,6 +325,9 @@ export function TerminalPanel({
   terminalLiveFollow: boolean;
   contentReady: boolean;
   remote?: boolean;
+  // The chrome sits above the terminal rather than floating over it (a phone's
+  // header), so there is nothing to fade under at either edge.
+  docked?: boolean;
   viewportOverlay?: ReactNode;
   children: ReactNode;
 }) {
@@ -392,8 +396,8 @@ export function TerminalPanel({
           Both fade from the terminal background, so the blend is seamless, and
           are click-through. A fullscreen app never scrolls and its grid runs
           down into that band, so it gets no bottom fade. */}
-        <div className={topFadeClass} aria-hidden="true" />
-        {fullscreenApp ? null : <div className={bottomFadeClass} aria-hidden="true" />}
+        {docked ? null : <div className={topFadeClass} aria-hidden="true" />}
+        {fullscreenApp || docked ? null : <div className={bottomFadeClass} aria-hidden="true" />}
         {/* Floating "jump to latest": only present once the user has scrolled up
           off the live tail. Anchored to the panel's bottom-right, it drops them
           back to the newest output. */}

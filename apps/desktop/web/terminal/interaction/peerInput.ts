@@ -22,6 +22,16 @@ interface Options {
   active: () => ReturnType<typeof openPeerTerminal> | undefined;
   fail: (message: string) => void;
   notice: (message: string) => void;
+  // A touchscreen's key bar holds Ctrl for the next key. Reported so the bar
+  // can show it held, and cleared once a key uses it.
+  onCtrl?: (held: boolean) => void;
+}
+
+export interface PeerInput {
+  // A key the soft keyboard lacks (Escape, Tab, arrows), from the key bar.
+  pressKey(key: string): void;
+  holdCtrl(held: boolean): void;
+  dispose(): void;
 }
 
 // Peer gestures have no local session fallback, path resolver or image paste.
@@ -35,11 +45,36 @@ export function bindPeerInput({
   active,
   fail,
   notice,
-}: Options) {
+  onCtrl,
+}: Options): PeerInput {
   const listeners = new AbortController();
   const { signal } = listeners;
   const wheel = new WheelReportAccumulator();
   let composing = false;
+  let ctrl = false;
+  function holdCtrl(held: boolean) {
+    if (ctrl === held) return;
+    ctrl = held;
+    onCtrl?.(held);
+  }
+  // A synthetic key through the same encoder as a real one, so cursor-key
+  // application mode and the kitty protocol still apply. A held Ctrl joins it.
+  function pressKey(name: string) {
+    const text = terminalInputForKey(
+      { key: name, metaKey: false, ctrlKey: ctrl, altKey: false },
+      controller.getLastFrameModes(),
+    );
+    holdCtrl(false);
+    if (text) send(text);
+  }
+  // Typed text with Ctrl held: the first character becomes its control code.
+  function sendTyped(text: string) {
+    if (ctrl && text) {
+      pressKey(text[0]);
+      text = text.slice(1);
+    }
+    send(text);
+  }
   function send(text: string, kind: 'input' | 'paste' | 'mouse' = 'input') {
     const peer = active();
     if (!text) return;
@@ -95,41 +130,78 @@ export function bindPeerInput({
     },
     { signal },
   );
+  // One wheel path for the mouse wheel and a finger drag: a mouse-reporting app
+  // gets SGR wheel reports, a normal screen scrolls its scrollback.
+  function wheelBy(
+    deltaPixels: number,
+    clientX: number,
+    clientY: number,
+    modifiers: { alt: boolean; ctrl: boolean; shift: boolean },
+  ) {
+    if (!active()) return;
+    const surface = controller.getSurface();
+    const modes = controller.getLastFrameModes();
+    if (modes?.mouseTracking && !modifiers.shift) {
+      const cell = terminalMouseCellFromClientPoint(clientX, clientY, canvas, surface);
+      if (!cell) return;
+      const count = wheel.take({
+        deltaPixels,
+        pixelsPerReport: surface.cellHeight * wheelRowsPerReport(agent),
+        maxReports: surface.rows,
+        now: performance.now(),
+      });
+      if (count)
+        send(
+          encodeSgrWheelEvent({
+            cell,
+            direction: count < 0 ? 'up' : 'down',
+            modifiers: { alt: modifiers.alt, ctrl: modifiers.ctrl },
+          }).repeat(Math.abs(count)),
+          'mouse',
+        );
+    } else {
+      wheel.reset();
+      if (!modes?.alternateScreen) controller.scrollBufferedPixels(deltaPixels);
+    }
+  }
   viewport.addEventListener(
     'wheel',
     event => {
       event.preventDefault();
-      if (!active()) return;
-      const surface = controller.getSurface();
-      const deltaPixels = terminalWheelDeltaPixels(event, surface);
-      const modes = controller.getLastFrameModes();
-      if (modes?.mouseTracking && !event.shiftKey) {
-        const cell = terminalMouseCellFromClientPoint(
-          event.clientX,
-          event.clientY,
-          canvas,
-          surface,
-        );
-        if (!cell) return;
-        const count = wheel.take({
-          deltaPixels,
-          pixelsPerReport: surface.cellHeight * wheelRowsPerReport(agent),
-          maxReports: surface.rows,
-          now: performance.now(),
-        });
-        if (count)
-          send(
-            encodeSgrWheelEvent({
-              cell,
-              direction: count < 0 ? 'up' : 'down',
-              modifiers: { alt: event.altKey, ctrl: event.ctrlKey },
-            }).repeat(Math.abs(count)),
-            'mouse',
-          );
-      } else {
-        wheel.reset();
-        if (!modes?.alternateScreen) controller.scrollBufferedPixels(deltaPixels);
-      }
+      wheelBy(
+        terminalWheelDeltaPixels(event, controller.getSurface()),
+        event.clientX,
+        event.clientY,
+        {
+          alt: event.altKey,
+          ctrl: event.ctrlKey,
+          shift: event.shiftKey,
+        },
+      );
+    },
+    { signal, passive: false },
+  );
+  // A finger on a normal screen scrolls the viewport natively. A fullscreen app
+  // that reports the mouse can't scroll that way, so the drag becomes wheel
+  // reports, finger up meaning scroll down, as on any touchscreen.
+  let touchY: number | null = null;
+  viewport.addEventListener(
+    'touchstart',
+    event => {
+      touchY = event.touches.length === 1 ? event.touches[0].clientY : null;
+    },
+    { signal, passive: true },
+  );
+  viewport.addEventListener(
+    'touchmove',
+    event => {
+      if (touchY == null || event.touches.length !== 1) return;
+      if (!controller.getLastFrameModes()?.mouseTracking) return;
+      event.preventDefault();
+      const touch = event.touches[0];
+      const delta = touchY - touch.clientY;
+      touchY = touch.clientY;
+      wheelBy(delta, touch.clientX, touch.clientY, { alt: false, ctrl: false, shift: false });
     },
     { signal, passive: false },
   );
@@ -157,6 +229,11 @@ export function bindPeerInput({
         return;
       }
     }
+    if (down && ctrl && event.key.length === 1 && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      pressKey(event.key);
+      return;
+    }
     const encode = down ? terminalInputForKey : terminalInputForKeyUp;
     const text = encode(event, controller.getLastFrameModes());
     if (text) {
@@ -179,7 +256,7 @@ export function bindPeerInput({
       composing = false;
       const text = event.data || input.value;
       input.value = '';
-      send(text);
+      sendTyped(text);
     },
     { signal },
   );
@@ -189,7 +266,26 @@ export function bindPeerInput({
       if (composing) return;
       const text = input.value;
       input.value = '';
-      send(text);
+      sendTyped(text);
+    },
+    { signal },
+  );
+  // Soft keyboards (Android's in particular) often send no usable keydown for
+  // Backspace or Enter, only an input event. With the field kept empty there
+  // is nothing for them to edit, so translate the intent into the key.
+  input.addEventListener(
+    'beforeinput',
+    event => {
+      if (composing || event.isComposing) return;
+      const key =
+        event.inputType === 'deleteContentBackward'
+          ? 'Backspace'
+          : event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph'
+            ? 'Enter'
+            : null;
+      if (!key) return;
+      event.preventDefault();
+      pressKey(key);
     },
     { signal },
   );
@@ -213,8 +309,12 @@ export function bindPeerInput({
     },
     { signal },
   );
-  return () => {
-    listeners.abort();
-    pointer.detach();
+  return {
+    pressKey,
+    holdCtrl,
+    dispose() {
+      listeners.abort();
+      pointer.detach();
+    },
   };
 }

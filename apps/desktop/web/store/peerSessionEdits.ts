@@ -1,6 +1,6 @@
 import { useNavigationStore } from './navigationStore';
 import { useOverlayStore } from './overlayStore';
-import { peerDevices, type PeerDevice, type SessionEdit } from './peerDevices';
+import { peerDevices, type PeerControl, type PeerDevice, type SessionEdit } from './peerDevices';
 import type { RemoteSession } from './peerNavigation';
 
 function toast(message: string) {
@@ -66,10 +66,33 @@ export function changeRemote(
   );
 }
 
+// Answer a permission request from outside the session, such as a Home card.
+// The offer is captured now; a changed connection rejects it like any edit.
+export function answerRemote(
+  deviceId: string,
+  session: RemoteSession,
+  approval: PeerControl['approvals'][number],
+  allow: boolean,
+) {
+  return sendSessionAction(
+    currentDevice(deviceId),
+    session,
+    {
+      kind: 'decide',
+      terminalId: approval.terminalId,
+      requestId: approval.requestId,
+      allow,
+    },
+    peerDevices.getState().state?.viewerEpoch,
+  );
+}
+
+type Decision = { kind: 'decide'; terminalId: string; requestId: string; allow: boolean };
+
 async function sendSessionAction(
   device: PeerDevice | undefined,
   session: RemoteSession,
-  change: SessionEdit | { kind: 'stop'; terminalId: string },
+  change: SessionEdit | { kind: 'stop'; terminalId: string } | Decision,
   viewerEpoch: number | undefined,
 ) {
   const workspace = device?.workspace;
@@ -96,7 +119,7 @@ async function sendSessionAction(
         connection,
         operationId,
         action:
-          change.kind === 'stop'
+          change.kind === 'stop' || change.kind === 'decide'
             ? { ...change, sessionId: session.id }
             : { kind: 'edit', sessionId: session.id, topicId: session.topicId, change },
       },
@@ -118,7 +141,9 @@ async function sendSessionAction(
       receipt.sessionId === session.id &&
         (change.kind === 'stop'
           ? receipt.status === 'stopped' && receipt.terminalId === change.terminalId
-          : receipt.status === 'edited'),
+          : change.kind === 'decide'
+            ? receipt.status === 'answered'
+            : receipt.status === 'edited'),
     );
   }
   function finish(ok: boolean) {

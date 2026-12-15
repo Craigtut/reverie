@@ -134,7 +134,8 @@ export interface TerminalControllerOptions {
   // chrome inset (terminalInsetPx), which reserves room under the floating tab
   // band and above the bottom fade. Tests pin a known inset so the scroll/paint
   // geometry is asserted in the same non-degenerate regime production runs in
-  // (real viewport height is far larger than the inset).
+  // (real viewport height is far larger than the inset). A remote terminal under
+  // docked chrome (a phone) passes DOCKED_INSET_PX.
   insetPx?: { top: number; bottom: number };
 }
 

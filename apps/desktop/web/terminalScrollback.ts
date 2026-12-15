@@ -42,6 +42,10 @@ export const TERMINAL_BOTTOM_INSET_PX = 64;
 // fade only cost it rows. It keeps a slim margin that lines up with the bottom
 // of the sidebar card instead. The top inset stays: the tabs still float there.
 export const FULLSCREEN_APP_BOTTOM_INSET_PX = 20;
+// With the chrome docked above the terminal instead of floating over it (the
+// phone's session header), only a slim margin is needed at either edge, and
+// every pixel of a phone's height is a row.
+export const DOCKED_INSET_PX = { top: 8, bottom: 8 };
 
 export function terminalInsetPx(surface: TerminalSurface) {
   return {

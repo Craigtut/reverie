@@ -64,6 +64,13 @@ const stackClass = css({
   alignItems: 'flex-end',
   gap: '8px',
   pointerEvents: 'none',
+  // A phone centers toasts above its floating tab bar.
+  '@media (max-width: 639px)': {
+    left: '12px',
+    right: '12px',
+    bottom: 'calc(env(safe-area-inset-bottom) + 84px)',
+    alignItems: 'stretch',
+  },
 });
 
 const toastClass = css({
@@ -73,7 +80,7 @@ const toastClass = css({
   gap: '14px',
   padding: '10px 12px 10px 16px',
   borderRadius: '12px',
-  minWidth: '260px',
+  minWidth: 'min(260px, 100%)',
   maxWidth: '380px',
   animation: 'reverieRiseIn 160ms cubic-bezier(0.22, 1, 0.36, 1)',
 });

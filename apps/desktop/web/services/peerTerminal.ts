@@ -1,4 +1,4 @@
-import { invoke } from './runtime';
+import { appRuntimeMode, invoke } from './runtime';
 
 export interface Target {
   pairing: string;
@@ -89,9 +89,9 @@ export function openPeerTerminal(
       receiving = true;
       onFrame(frame);
     };
-    const core = await import('@tauri-apps/api/core');
+    const core = appRuntimeMode() === 'tauri' ? await import('@tauri-apps/api/core') : null;
     if (closed) return;
-    const frames = new core.Channel<ArrayBuffer>(onmessage);
+    const frames = core ? new core.Channel<ArrayBuffer>(onmessage) : { onmessage };
     await invoke('device_link_terminal_open', { target, cols, rows, frames });
     opened = true;
     if (closed) return;

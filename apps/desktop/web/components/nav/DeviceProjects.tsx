@@ -3,18 +3,14 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { css } from '../../styled-system/css';
 import type { PeerDevice } from '../../hooks/usePeerState';
 import { Typography } from '../primitives/Typography';
-import { isInPlayState } from '../../domain';
-import { archiveRemote, changeRemote, stopRemote } from '../../store/peerSessionEdits';
+import { changeRemote } from '../../store/peerSessionEdits';
+import { useDevice } from '../../services/device';
+import { remoteSessionActions } from './remoteSessionActions';
+import { SwipeRow } from './SwipeRow';
 import { SessionRow } from './SessionRow';
-import { buildSessionMenuItems } from './sessionMenu';
 import { NavContextMenu, type NavMenuModel } from './NavContextMenu';
 import { useNavigationStore } from '../../store/navigationStore';
-import {
-  peerAgentKind,
-  remoteCell,
-  remoteFollowingUp,
-  remoteState,
-} from '../../store/peerNavigation';
+import { remoteCell } from '../../store/peerNavigation';
 import { TopicDot } from './FocusRow';
 import { ProjectGroup } from './ProjectGroup';
 import { NavReveal } from './navMotion';
@@ -254,7 +250,6 @@ export function RemoteRow({
   inNow?: boolean;
 }) {
   const state = online ? remoteCell(session) : 'idle';
-  const agent = peerAgentKind(session.agent);
   const active = useNavigationStore(
     s => s.remoteSelection?.deviceId === deviceId && s.remoteSelection.sessionId === session.id,
   );
@@ -265,59 +260,50 @@ export function RemoteRow({
   const status = permission ? 'Needs permission' : online ? session.status : 'Offline';
   const [renaming, setRenaming] = useState(false);
   const [menu, setMenu] = useState<NavMenuModel | null>(null);
-  const followingUp = remoteFollowingUp(session);
-  const inPlay = isInPlayState(remoteState(session));
-  const label = {
-    id: session.id,
-    title: session.title,
-    customTitle: session.customTitle ? session.title : undefined,
-    agentKind: agent,
-  };
+  const { touch } = useDevice();
+  const actions = remoteSessionActions(deviceId, session, {
+    inNow,
+    onRename: () => setRenaming(true),
+  });
+  const { label, followingUp, archive, aside } = actions;
   const rename = (title: string) => {
     setRenaming(false);
     changeRemote(deviceId, session, { kind: 'rename', title });
   };
-  const archive = () => archiveRemote(deviceId, session);
-  const aside = () => changeRemote(deviceId, session, { kind: 'setAside' });
+  const openMenu = (x: number, y: number) =>
+    setMenu({ x, y, title: session.title, items: actions.menu });
+  const row = (
+    <SessionRow
+      testId="remote-session-row"
+      session={label}
+      active={active}
+      statusTitle={`${session.agent} · ${status}`}
+      cellState={state}
+      followUp={followingUp}
+      readOnly={!online}
+      renaming={online && renaming}
+      onOpen={onOpen}
+      onClose={archive}
+      onSetAside={aside}
+      onStartRename={() => setRenaming(true)}
+      onCommitRename={rename}
+      onCancelRename={() => setRenaming(false)}
+      onContextMenu={event => {
+        event.preventDefault();
+        event.stopPropagation();
+        openMenu(event.clientX, event.clientY);
+      }}
+    />
+  );
   return (
     <>
-      <SessionRow
-        testId="remote-session-row"
-        session={label}
-        active={active}
-        statusTitle={`${session.agent} · ${status}`}
-        cellState={state}
-        followUp={followingUp}
-        readOnly={!online}
-        renaming={online && renaming}
-        onOpen={onOpen}
-        onClose={archive}
-        onSetAside={inNow && inPlay ? aside : undefined}
-        onStartRename={() => setRenaming(true)}
-        onCommitRename={rename}
-        onCancelRename={() => setRenaming(false)}
-        onContextMenu={event => {
-          event.preventDefault();
-          event.stopPropagation();
-          setMenu({
-            x: event.clientX,
-            y: event.clientY,
-            items: buildSessionMenuItems(
-              label,
-              { followingUp, inPlay },
-              {
-                onRename: () => setRenaming(true),
-                onUseAutomaticName: () => rename(''),
-                onToggleFollowUp: () =>
-                  changeRemote(deviceId, session, { kind: 'followUp', marked: !followingUp }),
-                onSetAside: aside,
-                onStop: session.terminalId ? () => stopRemote(deviceId, session) : undefined,
-                onArchive: archive,
-              },
-            ),
-          });
-        }}
-      />
+      {touch && online ? (
+        <SwipeRow actions={actions.swipe} onHold={point => openMenu(point.x, point.y)}>
+          {row}
+        </SwipeRow>
+      ) : (
+        row
+      )}
       {online && menu && <NavContextMenu model={menu} onClose={() => setMenu(null)} />}
     </>
   );

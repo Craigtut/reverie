@@ -27,6 +27,13 @@ export const sessionBannerClass = css({
   boxShadow: '0 12px 32px color-mix(in srgb, black 38%, transparent)',
   backdropFilter: 'blur(14px)',
   '& > svg': { color: 'var(--warn)', flexShrink: 0 },
+  // A phone has no room beside the summary: the actions drop to their own row.
+  '@media (max-width: 639px)': {
+    top: '8px',
+    flexWrap: 'wrap',
+    alignItems: 'flex-start',
+    '& > div:last-child': { flexBasis: '100%', display: 'flex', justifyContent: 'flex-end' },
+  },
 });
 
 export const sessionBannerBodyClass = css({

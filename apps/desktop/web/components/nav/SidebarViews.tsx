@@ -26,8 +26,9 @@ export interface LocalRecent {
 
 // The rail's two views of the same work: Recent (what is in play, per machine)
 // and Projects (the whole tree). Both navigate the same stage. Only the local
-// tree accepts workspace drops.
-export function SidebarViews({ children, ...local }: LocalRecent & { children: ReactNode }) {
+// tree accepts workspace drops. A viewer (phone or tablet) has no local
+// workspace: it passes no `local` and shows paired computers only.
+export function SidebarViews({ children, local }: { local?: LocalRecent; children?: ReactNode }) {
   const peers = usePeerState();
   const trees = useDeviceTrees();
   const roster =
@@ -48,9 +49,9 @@ export function SidebarViews({ children, ...local }: LocalRecent & { children: R
   const sessionsIn = (runs: NowRun<unknown>[]) =>
     runs.reduce((n, run) => n + run.sessions.length, 0);
   const count =
-    sessionsIn(local.runs) + remote.reduce((n, device) => n + sessionsIn(device.runs), 0);
+    sessionsIn(local?.runs ?? []) + remote.reduce((n, device) => n + sessionsIn(device.runs), 0);
   const attention =
-    local.attention +
+    (local?.attention ?? 0) +
     remote.reduce(
       (n, device) =>
         n +
@@ -89,7 +90,7 @@ export function SidebarViews({ children, ...local }: LocalRecent & { children: R
     setTab(next);
   }
 
-  const localRecent = (
+  const localRecent = local && (
     <RecentList
       runs={local.runs}
       earlierRuns={local.earlierRuns}
@@ -138,7 +139,7 @@ export function SidebarViews({ children, ...local }: LocalRecent & { children: R
               hidden={tab !== 'recent'}
             >
               <section aria-label="Recent" data-testid="now-section">
-                {count === 0 && !trees.length && !local.earlierRuns.length ? (
+                {count === 0 && !trees.length && !local?.earlierRuns.length ? (
                   <div className={emptyClass}>
                     <Typography variant="smallBody" tone="muted">
                       No sessions in play
@@ -156,7 +157,7 @@ export function SidebarViews({ children, ...local }: LocalRecent & { children: R
                 ) : null}
                 {trees.length ? (
                   <>
-                    <DeviceGroup name={localName}>{localRecent}</DeviceGroup>
+                    {local ? <DeviceGroup name={localName}>{localRecent}</DeviceGroup> : null}
                     {remote.map(device => (
                       <DeviceGroup
                         key={device.tree.device.id}
@@ -181,7 +182,11 @@ export function SidebarViews({ children, ...local }: LocalRecent & { children: R
               aria-labelledby="sidebar-tab-projects"
               hidden={tab !== 'projects'}
             >
-              {trees.length ? <DeviceGroup name={localName}>{children}</DeviceGroup> : children}
+              {!local ? null : trees.length ? (
+                <DeviceGroup name={localName}>{children}</DeviceGroup>
+              ) : (
+                children
+              )}
               {trees.map(tree => (
                 <RemoteProjects key={tree.device.id} tree={tree} open={open} />
               ))}
@@ -208,7 +213,7 @@ function RecentBadge({ count, attention }: { count: number; attention: number })
   );
 }
 
-function RemoteRecent({
+export function RemoteRecent({
   tree,
   runs,
   earlierRuns,

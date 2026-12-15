@@ -1,5 +1,6 @@
 import { usePeerViewed } from '../../hooks/usePeerState';
 import { useLayoutEffect, useRef, useState } from 'react';
+import type { PeerInput } from '../../terminal/interaction/peerInput';
 import { openPeerTerminal } from '../../services/peerTerminal';
 import { useDevice } from '../../services/device';
 import { useTerminalStore, useUiStore } from '../../store';
@@ -11,22 +12,29 @@ import {
 } from '../../terminal/terminalController';
 import { decodeRowBand, decodeTerminalFrame } from '../../terminal/wireDecode';
 import { MAX_PENDING_TERMINAL_FRAMES } from '../../terminal/frameBacklog';
-import { terminalSurfaceForBounds, type TerminalScrollMetrics } from '../../terminalScrollback';
+import {
+  DOCKED_INSET_PX,
+  terminalSurfaceForBounds,
+  type TerminalScrollMetrics,
+} from '../../terminalScrollback';
 import type { TerminalFrame } from '../../terminalTypes';
 import { TERMINAL_THEME } from '../../themes/terminalTheme';
 import { bindPeerInput } from '../../terminal/interaction/peerInput';
 import { Typography } from '../primitives/Typography';
+import { TerminalKeyBar } from './TerminalKeyBar';
 import { TerminalPanel } from './TerminalSurface';
 
 type Target = Parameters<typeof openPeerTerminal>[0];
 type Props = {
   target: Target;
   agent: string;
+  // The session's chrome sits above the terminal (a phone), not floating over it.
+  docked?: boolean;
   onFailure: (message: string, reason: 'offline' | 'stopped') => void;
 };
 
 // The parent keys this by run and connection. Each mount owns one lease.
-export function RemoteTerminal({ target, agent, onFailure }: Props) {
+export function RemoteTerminal({ target, agent, docked = false, onFailure }: Props) {
   const controllerRef = useRef<TerminalController | null>(null);
   const [metrics, setMetrics] = useState<TerminalScrollMetrics | null>(null);
   const [following, setFollowing] = useState(true);
@@ -42,11 +50,15 @@ export function RemoteTerminal({ target, agent, onFailure }: Props) {
   const [ready, setReady] = useState(false);
   usePeerViewed(target, ready);
   const [notice, setNotice] = useState('');
-  const { platform } = useDevice();
+  const { platform, touch } = useDevice();
+  const inputApi = useRef<PeerInput | null>(null);
+  const [ctrl, setCtrl] = useState(false);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
   // Snapshot the request once. Workspace refreshes must not create another lease.
-  const request = useRef({ target, agent, platform });
+  const request = useRef({ target, agent, platform, docked });
   useLayoutEffect(() => {
-    const { target, agent, platform } = request.current;
+    const { target, agent, platform, docked } = request.current;
+    const inset = docked ? DOCKED_INSET_PX : undefined;
     const viewport = viewportRef.current,
       canvas = canvasRef.current,
       input = inputRef.current;
@@ -67,16 +79,20 @@ export function RemoteTerminal({ target, agent, onFailure }: Props) {
     let refreshHistory = false;
     let waitingForPaint = false;
     const measure = () => {
-      const measured = terminalSurfaceForBounds(viewport.clientWidth, viewport.clientHeight, {
-        ...useTerminalStore.getState().terminalSurface,
-        fullscreenApp,
-      });
+      const surface = { ...useTerminalStore.getState().terminalSurface, fullscreenApp };
+      const measured = terminalSurfaceForBounds(
+        viewport.clientWidth,
+        viewport.clientHeight,
+        surface,
+        inset,
+      );
       const cols = Math.min(measured.cols, 500);
       const rows = Math.min(measured.rows, 250, Math.floor(64000 / cols));
       return { ...measured, cols, rows };
     };
     const controller = createTerminalController({
       surface: measure(),
+      insetPx: inset,
       onScrollbackRowCount: () => {},
       onLiveFollow: setFollowing,
       onScrollMetrics: setMetrics,
@@ -260,7 +276,7 @@ export function RemoteTerminal({ target, agent, onFailure }: Props) {
       }
     }
 
-    const unbind = bindPeerInput({
+    const peerInput = bindPeerInput({
       controller,
       viewport,
       canvas,
@@ -270,7 +286,13 @@ export function RemoteTerminal({ target, agent, onFailure }: Props) {
       active: () => (armed ? peer : undefined),
       fail,
       notice: setNotice,
+      onCtrl: setCtrl,
     });
+    inputApi.current = peerInput;
+    // Whether the soft keyboard is up follows the input's focus.
+    const focused = () => setKeyboardOpen(document.activeElement === input);
+    input.addEventListener('focus', focused);
+    input.addEventListener('blur', focused);
     const fitViewport = () => {
       if (closed || !viewport.clientWidth || !viewport.clientHeight) return;
       const next = measure();
@@ -325,7 +347,10 @@ export function RemoteTerminal({ target, agent, onFailure }: Props) {
       controllerRef.current = null;
       observer.disconnect();
       unsubscribeSurface();
-      unbind();
+      peerInput.dispose();
+      inputApi.current = null;
+      input.removeEventListener('focus', focused);
+      input.removeEventListener('blur', focused);
       unsubscribe();
       controller.attach({ canvas: null, viewport: null, spacer: null, input: null });
       // A pending frame or history read can retain this lease after unmount.
@@ -358,9 +383,10 @@ export function RemoteTerminal({ target, agent, onFailure }: Props) {
     }
   }
 
-  return (
+  const panel = (
     <TerminalPanel
       remote
+      docked={docked}
       sessionId={target.sessionId}
       terminalId={target.terminalId}
       terminal={{
@@ -382,7 +408,32 @@ export function RemoteTerminal({ target, agent, onFailure }: Props) {
       )}
     </TerminalPanel>
   );
+  if (!touch) return panel;
+  return (
+    <div className={touchColumn}>
+      {panel}
+      <TerminalKeyBar
+        ctrl={ctrl}
+        keyboardOpen={keyboardOpen}
+        onKey={key => inputApi.current?.pressKey(key)}
+        onCtrl={() => inputApi.current?.holdCtrl(!ctrl)}
+        onKeyboard={() => {
+          if (keyboardOpen) inputRef.current?.blur();
+          else controllerRef.current?.focusCanvas();
+        }}
+      />
+    </div>
+  );
 }
+
+// On touch the key bar sits under the terminal, which shrinks to make room.
+const touchColumn = css({
+  flex: 1,
+  minHeight: 0,
+  display: 'flex',
+  flexDirection: 'column',
+  '& > :first-child': { flex: 1, minHeight: 0 },
+});
 
 const overlay = css({
   position: 'absolute',

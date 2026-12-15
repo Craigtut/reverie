@@ -64,14 +64,67 @@ export function SessionRailRow({
     typeof lastActiveAt === 'number' ? relativeTimeFromSeconds(lastActiveAt / 1000) : null;
 
   return (
+    <RailRow
+      sessionId={session.id}
+      agentKind={session.agentKind}
+      title={agentTabLabel(session)}
+      context={project ? `${project} · ${topic}` : topic}
+      status={statusText}
+      followingUp={followingUp}
+      age={lastActiveLabel}
+      tone={tone}
+      activityStatus={activity?.status}
+      renaming={renaming}
+      onOpen={onOpen}
+      onContextMenu={onContextMenu}
+      onCommitRename={onCommitRename}
+      onCancelRename={onCancelRename}
+    />
+  );
+}
+
+// The row as pure presentation, shared by the local dashboard and the viewer's
+// remote Home so a session reads the same on every device.
+export function RailRow({
+  sessionId,
+  agentKind,
+  title,
+  context,
+  status,
+  followingUp,
+  age,
+  tone,
+  activityStatus,
+  renaming = false,
+  onOpen,
+  onContextMenu,
+  onCommitRename,
+  onCancelRename,
+}: {
+  sessionId: string;
+  agentKind: string;
+  title: string;
+  context: string;
+  status?: string | null;
+  followingUp: boolean;
+  age?: string | null;
+  tone: DashboardStatus;
+  activityStatus?: string;
+  renaming?: boolean;
+  onOpen: () => void;
+  onContextMenu?: (event: MouseEvent<HTMLElement>) => void;
+  onCommitRename?: (value: string) => void;
+  onCancelRename?: () => void;
+}) {
+  return (
     <div
       role="button"
       tabIndex={0}
       className={rowClass}
       data-tone={tone}
-      data-activity-status={activity?.status ?? 'none'}
+      data-activity-status={activityStatus ?? 'none'}
       data-testid="dashboard-session-row"
-      data-session-id={session.id}
+      data-session-id={sessionId}
       onClick={renaming ? undefined : onOpen}
       onContextMenu={onContextMenu}
       onKeyDown={event => {
@@ -88,26 +141,26 @@ export function SessionRailRow({
         style={{ background: statusDotColor(tone) }}
       />
       <span className={rowGlyphClass}>
-        <AgentGlyph kind={session.agentKind} />
+        <AgentGlyph kind={agentKind} />
       </span>
-      {renaming ? (
+      {renaming && onCommitRename && onCancelRename ? (
         <InlineRename
-          initialValue={agentTabLabel(session)}
-          ariaLabel={`Rename ${agentTabLabel(session)}`}
+          initialValue={title}
+          ariaLabel={`Rename ${title}`}
           onCommit={onCommitRename}
           onCancel={onCancelRename}
         />
       ) : (
         <Typography as="span" variant="smallBody" tone="default" className={rowTitleClass}>
-          {agentTabLabel(session)}
+          {title}
         </Typography>
       )}
       <Typography as="span" variant="caption" tone="faint" className={rowContextClass}>
-        {project ? `${project} · ${topic}` : topic}
+        {context}
       </Typography>
-      {statusText ? (
+      {status ? (
         <Typography as="span" variant="caption" tone="faint" className={rowStatusClass}>
-          {statusText}
+          {status}
         </Typography>
       ) : null}
       {followingUp ? (
@@ -118,15 +171,15 @@ export function SessionRailRow({
           aria-label="Following up"
         />
       ) : null}
-      {lastActiveLabel ? (
+      {age ? (
         <Typography
           as="span"
           variant="caption"
           tone="ghost"
           className={rowAgeClass}
-          title={`Last active ${lastActiveLabel}`}
+          title={`Last active ${age}`}
         >
-          {lastActiveLabel}
+          {age}
         </Typography>
       ) : null}
     </div>
