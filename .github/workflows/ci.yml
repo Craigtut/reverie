@@ -63,8 +63,11 @@ jobs:
       # once the tree is warning-clean to make warnings a hard gate.
       - name: clippy
         run: cargo clippy --workspace --all-targets
+      # The dependency boundary test reads all optional features offline.
+      - name: Fetch the full device-link feature graph
+        run: cargo tree --locked --all-features -p device-link > /dev/null
       - name: test
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
       - name: Check device-link public API diagnostics
         run: python3 packages/device-link/tests/compile_fail.py
       - name: Test direct links with disposable peers
