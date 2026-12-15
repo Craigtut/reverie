@@ -16,9 +16,19 @@ build = subprocess.run(
     ["cargo", "build", "--locked", "-p", "device-link", "--message-format=json"],
     cwd=root, stdout=subprocess.PIPE, text=True, check=True,
 )
+# Cargo's intermediate layout changed in 1.100. Follow the actual compiler
+# artifacts so rustc also finds dependencies in a separate build directory.
+artifacts = [a for a in map(json.loads, build.stdout.splitlines()) if a["reason"] == "compiler-artifact"]
+dependency_dirs = sorted({
+    Path(name).parent
+    for artifact in artifacts
+    for name in artifact["filenames"]
+    if name.endswith((".rlib", ".rmeta")) or "proc-macro" in artifact["target"]["kind"]
+})
+search_paths = [arg for directory in dependency_dirs for arg in ("-L", f"dependency={directory}")]
 (library,) = (
     Path(name)
-    for artifact in map(json.loads, build.stdout.splitlines())
+    for artifact in artifacts
     if artifact.get("target", {}).get("name") == "device_link"
     for name in artifact["filenames"] if name.endswith(".rlib")
 )
@@ -27,7 +37,7 @@ with tempfile.TemporaryDirectory() as out:
         code = re.sub(r"^//! ?", "", snippet, flags=re.M)
         result = subprocess.run(
             ["rustc", "--edition=2024", "--crate-type=lib", "--emit=metadata",
-             "--error-format=json", "--out-dir", out, "-L", f"dependency={library.parent / 'deps'}",
+             "--error-format=json", "--out-dir", out, *search_paths,
              "--extern", f"device_link={library}", "-"],
             input=code, capture_output=True, text=True, cwd=root,
         )
