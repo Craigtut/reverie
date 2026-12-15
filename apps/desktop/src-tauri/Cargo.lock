@@ -6182,6 +6182,7 @@ dependencies = [
  "device-link",
  "getrandom 0.4.2",
  "libc",
+ "objc2-foundation",
  "qrcodegen",
  "reverie-peer",
  "serde",

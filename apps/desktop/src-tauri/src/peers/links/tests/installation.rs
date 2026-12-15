@@ -292,3 +292,30 @@ async fn i5_i14_restart_and_network_change_without_discovery_or_invitation() {
     assert_eq!(saved["routes"], serde_json::json!([]));
     host.node().shutdown().await.unwrap();
 }
+
+#[test]
+fn restoring_workspace_files_does_not_restore_trust() {
+    use crate::peers::links::installation::trust_directory;
+    let local = tempdir().unwrap();
+    let channel = "com.muselab.reverie.dev";
+    let app = local.path().join(channel);
+    let old = app.join("session-hosts");
+    std::fs::create_dir_all(&old).unwrap();
+    // A workspace restore can bring back records from a pre-release app.
+    // Even with its vault still present, those records must not be loaded.
+    let vault = Vault::default();
+    drop(vault.open(&old, true).unwrap().unwrap());
+    std::fs::write(old.join("link-list.v1"), b"stale").unwrap();
+    let before = vault.identity.0.lock().unwrap().reads;
+    let root = trust_directory(local.path(), channel).unwrap();
+    assert!(!root.starts_with(&old));
+    #[cfg(windows)]
+    assert_eq!(root.parent(), Some(local.path()));
+    assert!(vault.open(&root, false).unwrap().is_none());
+    assert_eq!(vault.identity.0.lock().unwrap().reads, before);
+    assert!(!root.join("machine.id").exists());
+    assert_eq!(std::fs::read(old.join("link-list.v1")).unwrap(), b"stale");
+    let other = "com.muselab.reverie";
+    std::fs::create_dir_all(local.path().join(other)).unwrap();
+    assert_ne!(trust_directory(local.path(), other).unwrap(), root);
+}

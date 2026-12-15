@@ -11,6 +11,11 @@ use std::{io, path::Path, sync::Arc};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+#[cfg(unix)]
+mod directory;
+#[cfg(unix)]
+pub use directory::prepare_directory;
+
 /// A platform credential store: the Keychain, DPAPI or an Android
 /// Keystore-wrapped file. A missing key (`Ok(None)`) and an inaccessible
 /// store (`Err`) are distinct.

@@ -6,11 +6,31 @@ use device_link::{Config, Discovery, Error, ReleaseChannel};
 use reverie_core::peer::LaunchGrant;
 use reverie_link::installation::{self as shared, Local, load_or_create};
 use reverie_peer::link::{DeviceKind, Machine};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(super) use reverie_link::installation::Recovery;
 #[cfg(all(test, feature = "device-link-loopback"))]
 pub(super) use reverie_link::installation::machine_id;
+
+/// Use the validated channel identifier and local application data. Never
+/// import a roster from session-hosts, which a workspace restore can replace.
+pub(super) fn trust_directory(local_data: &Path, identifier: &str) -> Result<PathBuf, Error> {
+    #[cfg(windows)]
+    {
+        // A private, non-roaming sibling of the DPAPI vault, outside the
+        // default File History libraries and Windows Backup folders.
+        let dir = local_data.join(format!("{identifier}.device-trust"));
+        reverie_core::local_ipc::private_directory(&dir).map_err(|_| Error::Store)?;
+        Ok(dir)
+    }
+    #[cfg(unix)]
+    {
+        // Workspace startup has already created the app's data directory.
+        let dir = local_data.join(identifier).join("device-link");
+        shared::prepare_directory(&dir)?;
+        Ok(dir)
+    }
+}
 
 pub(super) enum Opened {
     Idle,

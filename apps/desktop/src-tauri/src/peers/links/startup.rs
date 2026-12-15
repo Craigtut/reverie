@@ -5,7 +5,7 @@ use super::{
     installation::{Installation, Opened, Recovery},
 };
 use crate::{
-    peers::{DesktopHost, Owner, TerminalSessionRuntime, control::OwnerControl, local_name, vault},
+    peers::{DesktopHost, TerminalSessionRuntime, control::OwnerControl, local_name, vault},
     state::{Shutdown, ShutdownState},
 };
 use device_link::{Error, ReleaseChannel};
@@ -274,7 +274,7 @@ async fn open(
     initiated: bool,
     reset: Option<(Recovery, Uuid)>,
 ) -> Result<Phase, Error> {
-    let root = app.state::<Owner>().root.clone();
+    let local_data = app.path().local_data_dir().map_err(|_| Error::Store)?;
     let identifier = app.config().identifier.clone();
     let channel = if crate::commands::is_dev_channel(app) {
         ReleaseChannel::Development
@@ -283,6 +283,7 @@ async fn open(
     };
     let result = tokio::task::spawn_blocking(move || {
         let (device, launch) = vault::link_items(&identifier).map_err(|_| Error::Store)?;
+        let root = super::installation::trust_directory(&local_data, &identifier)?;
         if let Some((recovery, token)) = reset {
             recovery.reset(&root, token, device)?;
             return Ok(Opened::Idle);

@@ -35,7 +35,6 @@ tauri-plugin-barcode-scanner = "2"
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2 = "0.6"
 objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "UIDevice"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString", "NSURL", "NSValue"] }
 block2 = "0.6"
 libc = "0.2"
 security-framework = "3.7"

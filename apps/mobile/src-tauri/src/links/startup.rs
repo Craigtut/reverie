@@ -129,6 +129,7 @@ async fn run(app: &AppHandle, request: Request) -> Result<(), Error> {
 /// One per channel: a debug and a release build can share app data, and each
 /// must open its own installation. The credential names follow the
 /// installation ID, so the Keychain and Keystore entries separate too.
+#[cfg(unix)]
 fn root(app: &AppHandle) -> Result<PathBuf, Error> {
     let root = app
         .path()
@@ -138,30 +139,15 @@ fn root(app: &AppHandle) -> Result<PathBuf, Error> {
             ReleaseChannel::Production => "device-link",
             ReleaseChannel::Development => "device-link-dev",
         });
-    std::fs::create_dir_all(&root).map_err(|_| Error::Store)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))
-            .map_err(|_| Error::Store)?;
-    }
-    #[cfg(target_os = "ios")]
-    exclude_from_backup(&root)?;
+    std::fs::create_dir_all(root.parent().ok_or(Error::Store)?).map_err(|_| Error::Store)?;
+    reverie_link::installation::prepare_directory(&root)?;
     Ok(root)
 }
 
-/// The key never reaches another device, so neither should the pairings it
-/// signs for: a phone restored from a backup starts unpaired rather than
-/// holding pairings it can't use. (Android disables app backup outright.)
-#[cfg(target_os = "ios")]
-fn exclude_from_backup(path: &std::path::Path) -> Result<(), Error> {
-    use objc2_foundation::{NSNumber, NSString, NSURL, NSURLIsExcludedFromBackupKey};
-    let path = NSString::from_str(path.to_str().ok_or(Error::Store)?);
-    let url = NSURL::fileURLWithPath_isDirectory(&path, true);
-    let yes = NSNumber::new_bool(true);
-    // SAFETY: the key takes a boolean NSNumber.
-    unsafe { url.setResourceValue_forKey_error(Some(&yes), NSURLIsExcludedFromBackupKey) }
-        .map_err(|_| Error::Store)
+// Non-Unix hosts can check the viewer crate but have no mobile vault.
+#[cfg(not(unix))]
+fn root(_: &AppHandle) -> Result<PathBuf, Error> {
+    Err(Error::Store)
 }
 
 // A debug build pairs with the desktop's dev channel (`npm run dev`) and a

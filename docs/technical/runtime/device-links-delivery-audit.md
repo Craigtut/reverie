@@ -1,6 +1,6 @@
 # Device links delivery audit
 
-2026-12-14. Desktop direct links reached the approved development cutover. The physical Android trial remains open. Desktop backup exclusion is the main remaining implementation gap.
+2026-12-14. Desktop direct links reached the approved development cutover. The physical Android trial remains open. Desktop backup exclusion was the main implementation gap at review time. See the [storage follow-up](device-links-evidence.md#desktop-backup-policy-and-direct-connection-smoke-test).
 
 I compared commit `2d3a399` with the working tree, including staged moves and untracked files, against the [design](device-links.md), [plan](device-links-implementation.md), [remote operations](connections.md) and [mobile plan](../mobile-apps.md). I checked the source, file history, workflows and [evidence log](device-links-evidence.md). I did not run builds, tests, devices or release jobs. Results below are attributed to earlier runs. The checkout is changing, so paths in the mobile and shared code describe the working tree at review time. Connection recovery, roles and discovery have a separate implementation review.
 
@@ -30,7 +30,9 @@ At the reviewed commit the viewer directory contained removal and pairing panel 
 
 ## Missing implementation
 
-**Desktop backup exclusion.** The design calls for excluding trust data from ordinary backups. I found private file permissions, roster checks and missing-key recovery in the [installation](../../../packages/reverie-link/src/installation.rs) and [file store](../../../packages/reverie-link/src/store.rs), but found no desktop backup exclusion in those paths or their [desktop caller](../../../apps/desktop/src-tauri/src/peers/links/startup.rs). The [iOS startup](../../../apps/mobile/src-tauri/src/links/startup.rs) explicitly marks its folder and the Android manifest disables backup. Establish the desktop platform policy, add exclusions where needed and verify restore behavior. Restoring an older list alongside the original identity could bring back a removed pairing if the other device still has its grant and no newer removal record survives. This review cannot determine what any machine actually backed up.
+The [storage follow-up](device-links-evidence.md#desktop-backup-policy-and-direct-connection-smoke-test) addresses the original finding below. Native Windows restore verification remains open.
+
+**Desktop backup exclusion at review time.** The design calls for excluding trust data from ordinary backups. I found private file permissions, roster checks and missing-key recovery in the [installation](../../../packages/reverie-link/src/installation.rs) and [file store](../../../packages/reverie-link/src/store.rs), but found no desktop backup exclusion in those paths or their [desktop caller](../../../apps/desktop/src-tauri/src/peers/links/startup.rs). The [iOS startup](../../../apps/mobile/src-tauri/src/links/startup.rs) explicitly marks its folder and the Android manifest disables backup. Establish the desktop platform policy, add exclusions where needed and verify restore behavior. Restoring an older list alongside the original identity could bring back a removed pairing if the other device still has its grant and no newer removal record survives. This review cannot determine what any machine actually backed up.
 
 ## Other follow-ups
 
