@@ -1,6 +1,8 @@
 import { Desktop, DeviceMobile, Plus } from '@phosphor-icons/react';
 import { useEffect, useState } from 'react';
 import { useStore } from 'zustand';
+import { usePeerState } from '../../../hooks/usePeerState';
+import { useDevice } from '../../../services/device';
 import { invoke } from '../../../services/runtime';
 import { css } from '../../../styled-system/css';
 import {
@@ -23,6 +25,8 @@ export function DeviceList({ panel, view }: { panel: Panel; view: Display }) {
   const { snapshot, busy, pending, unavailable, message } = view;
   const [draft, setDraft] = useState(false);
   const [removing, setRemoving] = useState<string>();
+  const { role } = useDevice();
+  const localName = usePeerState().state?.localName;
   if (!snapshot)
     return (
       <Typography role="status" variant="smallBody" tone="muted">
@@ -44,6 +48,7 @@ export function DeviceList({ panel, view }: { panel: Panel; view: Display }) {
           disabled={disabled || open}
           onClick={() => {
             setRemoving(undefined);
+            panel.dismiss();
             setDraft(true);
           }}
         >
@@ -78,6 +83,22 @@ export function DeviceList({ panel, view }: { panel: Panel; view: Display }) {
         <Typography variant="smallBody" tone="muted">
           Use an invitation to connect directly to another device. Keep both screens in view.
         </Typography>
+      )}
+      {snapshot.grants.length > 0 && (
+        // This device, listed beside its pairings. It can't remove itself.
+        <div className={entry}>
+          <div className={row}>
+            {role === 'viewer' ? <DeviceMobile size={18} /> : <Desktop size={18} />}
+            <div className={grow}>
+              <Typography variant="smallBodyAlt">
+                <bdi>{localName || (role === 'viewer' ? 'This phone' : 'This computer')}</bdi>
+              </Typography>
+              <Typography variant="caption" tone="muted">
+                This device
+              </Typography>
+            </div>
+          </div>
+        </div>
       )}
       {snapshot.grants.map(grant => (
         <div key={grant.pairing} className={entry}>

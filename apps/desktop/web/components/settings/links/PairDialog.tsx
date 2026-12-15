@@ -1,10 +1,13 @@
-import { useLayoutEffect, useRef } from 'react';
+import { Check, Copy } from '@phosphor-icons/react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useDevice } from '../../../services/device';
 import { css, cx } from '../../../styled-system/css';
 import { rimLitPanelClass } from '../../../themes/surfaces';
 import { primaryComposerButtonClass, secondaryComposerButtonClass } from '../../primitives/buttons';
+import { SegmentedTabs } from '../../primitives/SegmentedTabs';
 import { Typography } from '../../primitives/Typography';
 import { actions, body, card, digits, input, label, modal } from '../deviceDialogStyles';
+import { groupNumber, useComparison } from './comparison';
 import type { Display, Panel } from './controller';
 
 export function PairDialog({
@@ -23,11 +26,54 @@ export function PairDialog({
   const disabled = busy || unavailable || !!view.snapshot?.uncertain;
   const invitation = pending?.invitation;
   const review = pending?.review;
+  // Opens straight to a fresh invitation. The other tab pastes one instead.
+  const [tab, setTab] = useState<'show' | 'use'>('show');
+  const hosted = useRef(false);
+  const stalled = useComparison(panel, view);
   useLayoutEffect(() => {
     const node = dialog.current;
     node?.showModal();
     return () => node?.close();
   }, []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: hosts once when the dialog opens.
+  useEffect(() => {
+    if (hosted.current || pending || disabled) return;
+    hosted.current = true;
+    void panel.run({ action: 'host' });
+  }, [disabled]);
+
+  // An attempt that ends without pairing stays here with its reason and a
+  // retry. A paired device closes the dialog; the list shows the result.
+  const [ended, setEnded] = useState<string>();
+  const switching = useRef(false);
+  const attempt = useRef(pending?.operation);
+  useEffect(() => {
+    const was = attempt.current;
+    attempt.current = pending?.operation;
+    if (!was || pending || switching.current) return;
+    if (message === 'Device paired.') close();
+    else setEnded(message ?? 'Pairing stopped before both devices confirmed.');
+  }, [pending, message, close]);
+
+  // Tabs stay only while nothing has claimed the invitation yet.
+  const choosing = !ended && (!pending || (!!invitation && pending.phase === 'open'));
+  async function choose(next: 'show' | 'use') {
+    if (next === tab || busy) return;
+    switching.current = true;
+    try {
+      if (pending && !(await panel.run({ action: 'cancel', operation: pending.operation }))) return;
+    } finally {
+      switching.current = false;
+    }
+    setTab(next);
+    if (next === 'show') void panel.run({ action: 'host' });
+  }
+  function retry() {
+    setEnded(undefined);
+    panel.dismiss();
+    setTab('show');
+    void panel.run({ action: 'host' });
+  }
 
   async function cancel() {
     if (busy) return;
@@ -55,76 +101,94 @@ export function PairDialog({
     >
       <div className={cx(rimLitPanelClass, card)}>
         <Typography as="h2" variant="subtitle" id="device-link-title">
-          {review ? 'Compare both screens' : invitation ? 'Invite a device' : 'Add a device'}
+          {ended ? "Pairing didn't finish" : review ? 'Compare both screens' : 'Add a device'}
         </Typography>
-        {!pending ? (
+        {choosing && (
+          <SegmentedTabs
+            ariaLabel="Pairing"
+            stretch
+            value={tab}
+            onChange={next => void choose(next)}
+            tabs={[
+              { id: 'show', label: 'Show an invitation' },
+              { id: 'use', label: 'Use an invitation' },
+            ]}
+          />
+        )}
+        {ended ? (
+          <Typography role="alert" variant="smallBody">
+            {ended}
+          </Typography>
+        ) : choosing && tab === 'use' ? (
+          <form
+            autoComplete="off"
+            id="join-device"
+            className={body}
+            onSubmit={async event => {
+              event.preventDefault();
+              const target = field.current;
+              const invitation = target?.value.trim();
+              if (!target || !invitation || disabled) return;
+              target.value = '';
+              await panel.run({ action: 'join', invitation });
+            }}
+          >
+            <Typography variant="smallBody" tone="muted">
+              On the other computer, open Add a device and copy its invitation. Paste it here.
+              You'll compare a number on both screens.
+            </Typography>
+            <Typography as="label" variant="smallBodyAlt" className={label}>
+              Invitation
+              <input
+                ref={field}
+                type="text"
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                required
+                pattern="[A-Za-z0-9_\-]{1,683}"
+                disabled={disabled}
+                className={input}
+              />
+            </Typography>
+          </form>
+        ) : choosing ? (
           <>
             <Typography variant="smallBody" tone="muted">
-              Keep both devices nearby. Show an invitation on one and enter it on the other.
+              Scan this with Reverie on your phone, or copy it into Add a device on another
+              computer. You'll compare a number on both screens.
             </Typography>
-            <Typography variant="smallBody" tone="muted">
+            {invitation ? (
+              <>
+                <InvitationCode rows={invitation.qr} />
+                <InvitationText text={invitation.text} expires={invitation.expires} />
+              </>
+            ) : (
+              <div className={placeholder}>
+                {busy ? (
+                  <Typography role="status" variant="smallBody" tone="muted">
+                    Preparing an invitation…
+                  </Typography>
+                ) : (
+                  <button
+                    type="button"
+                    className={secondaryComposerButtonClass}
+                    disabled={disabled}
+                    onClick={() => void panel.run({ action: 'host' })}
+                  >
+                    <Typography variant="smallBodyAlt" tone="inherit">
+                      Show a new invitation
+                    </Typography>
+                  </button>
+                )}
+              </div>
+            )}
+            <Typography variant="caption" tone="muted">
               {platform === 'windows'
                 ? 'If Windows Firewall asks, allow Reverie on a trusted private network. Leave public networks unchecked.'
                 : platform === 'macos'
                   ? 'If macOS asks, allow Reverie to use the local network and accept incoming connections from your devices.'
                   : 'Reverie may ask for local network access to connect your devices.'}
-            </Typography>
-            <button
-              type="button"
-              className={primaryComposerButtonClass}
-              disabled={disabled}
-              onClick={async () => {
-                if (await panel.run({ action: 'host' })) close();
-              }}
-            >
-              <Typography variant="smallBodyAlt" tone="inherit">
-                Show invitation
-              </Typography>
-            </button>
-            <form
-              autoComplete="off"
-              id="join-device"
-              className={body}
-              onSubmit={async event => {
-                event.preventDefault();
-                const target = field.current;
-                const invitation = target?.value.trim();
-                if (!target || !invitation || disabled) return;
-                target.value = '';
-                if (await panel.run({ action: 'join', invitation })) close();
-              }}
-            >
-              <Typography as="label" variant="smallBodyAlt" className={label}>
-                Or paste an invitation
-                <input
-                  ref={field}
-                  type="text"
-                  autoComplete="off"
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  required
-                  pattern="[A-Za-z0-9_\-]{1,683}"
-                  disabled={disabled}
-                  className={input}
-                />
-              </Typography>
-            </form>
-          </>
-        ) : invitation ? (
-          <>
-            <Typography variant="smallBody" tone="muted">
-              Scan this code or copy the text below to the other device. Keep the invitation
-              private. It expires in two minutes.
-            </Typography>
-            <InvitationCode rows={invitation.qr} />
-            <Typography
-              as="code"
-              aria-label="Invitation text"
-              variant="caption"
-              selectable
-              className={text}
-            >
-              {invitation.text}
             </Typography>
           </>
         ) : review ? (
@@ -141,25 +205,27 @@ export function PairDialog({
               className={digits}
               selectable
             >
-              {review.number}
+              {groupNumber(review.number)}
             </Typography>
             <Typography variant="smallBody" tone="muted">
               Confirm only if all six digits match on both devices. Decline if either number is
               missing or different.
             </Typography>
           </>
-        ) : (
+        ) : pending ? (
           <Typography role="status" variant="smallBody" tone="muted">
             {pending.phase === 'reviewing'
-              ? 'The other device is ready. Check its name and the number on both screens.'
+              ? stalled
+                ? "Couldn't get the number to compare. Try again, or cancel and start over."
+                : 'Getting the number to compare…'
               : pending.phase === 'approved'
                 ? 'Waiting for the other device to confirm.'
                 : ['saving', 'saved', 'writing'].includes(pending.phase)
                   ? 'Saving the pairing. Cancelling now may leave a saved device.'
                   : 'Waiting for the other device…'}
           </Typography>
-        )}
-        {message && (
+        ) : null}
+        {message && !ended && (
           <Typography role="alert" variant="smallBody" tone="warn">
             {message}
           </Typography>
@@ -177,22 +243,34 @@ export function PairDialog({
             onClick={() => void cancel()}
           >
             <Typography variant="smallBodyAlt" tone="inherit">
-              {review ? 'Decline' : 'Cancel'}
+              {review ? 'Decline' : ended ? 'Close' : 'Cancel'}
             </Typography>
           </button>
-          {!pending && (
+          {ended && (
+            <button
+              type="button"
+              disabled={disabled}
+              className={primaryComposerButtonClass}
+              onClick={retry}
+            >
+              <Typography variant="smallBodyAlt" tone="inherit">
+                Show a new invitation
+              </Typography>
+            </button>
+          )}
+          {choosing && tab === 'use' && (
             <button
               type="submit"
               form="join-device"
               disabled={disabled}
-              className={secondaryComposerButtonClass}
+              className={primaryComposerButtonClass}
             >
               <Typography variant="smallBodyAlt" tone="inherit">
                 Use invitation
               </Typography>
             </button>
           )}
-          {pending?.phase === 'reviewing' && !review && (
+          {stalled && pending && (
             <button
               type="button"
               disabled={disabled}
@@ -205,7 +283,7 @@ export function PairDialog({
               }
             >
               <Typography variant="smallBodyAlt" tone="inherit">
-                Review device
+                Try again
               </Typography>
             </button>
           )}
@@ -227,6 +305,9 @@ export function PairDialog({
   );
 }
 
+const QR_LIGHT = '#F4F1EB';
+const QR_DARK = '#0B0A09';
+
 function InvitationCode({ rows }: { rows: string[] }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
@@ -235,9 +316,11 @@ function InvitationCode({ rows }: { rows: string[] }) {
     if (!node || !context) return;
     const scale = Math.max(1, Math.floor(256 / rows.length));
     node.width = node.height = rows.length * scale;
-    context.fillStyle = 'white';
+    // Dark modules on a light field in both themes: many scanners can't read
+    // an inverted code. The two tones are the palette's light and dark grounds.
+    context.fillStyle = QR_LIGHT;
     context.fillRect(0, 0, node.width, node.height);
-    context.fillStyle = 'black';
+    context.fillStyle = QR_DARK;
     rows.forEach((row, y) => {
       for (let x = 0; x < row.length; x++) {
         if (row[x] === '1') context.fillRect(x * scale, y * scale, scale, scale);
@@ -252,20 +335,73 @@ function InvitationCode({ rows }: { rows: string[] }) {
       aria-label="Device invitation QR code"
       className={css({
         justifySelf: 'center',
+        width: '216px',
         maxWidth: '100%',
         height: 'auto',
+        borderRadius: '14px',
         imageRendering: 'pixelated',
       })}
     />
   );
 }
 
-const text = css({
-  fontFamily: 'monospace',
-  wordBreak: 'break-all',
-  border: '1px solid var(--line)',
-  padding: '10px',
+// The invitation as text, for another computer or a phone that can't scan.
+function InvitationText({ text, expires }: { text: string; expires: number }) {
+  const [copied, setCopied] = useState(false);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const left = Math.max(0, Math.ceil(expires - now / 1000));
+  return (
+    <div className={body}>
+      <label htmlFor="device-invitation">
+        <Typography variant="smallBodyAlt">Invitation</Typography>
+      </label>
+      <div className={textRow}>
+        <input
+          id="device-invitation"
+          readOnly
+          value={text}
+          aria-describedby="device-invitation-expiry"
+          className={cx(input, mono)}
+          onFocus={event => event.currentTarget.select()}
+        />
+        <button
+          type="button"
+          className={secondaryComposerButtonClass}
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(text);
+              setCopied(true);
+            } catch {
+              setCopied(false);
+            }
+          }}
+        >
+          {copied ? <Check size={13} weight="bold" /> : <Copy size={13} />}
+          <Typography variant="smallBodyAlt" tone="inherit">
+            {copied ? 'Copied' : 'Copy'}
+          </Typography>
+        </button>
+      </div>
+      <Typography id="device-invitation-expiry" variant="caption" tone="muted">
+        Works once. Expires in {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}.
+      </Typography>
+    </div>
+  );
+}
+
+const textRow = css({ display: 'flex', gap: '8px', minWidth: 0 });
+const mono = css({ fontFamily: 'monospace', textOverflow: 'ellipsis' });
+const placeholder = css({
+  justifySelf: 'center',
+  display: 'grid',
+  placeItems: 'center',
+  width: '256px',
+  maxWidth: '100%',
+  aspectRatio: '1',
   borderRadius: '10px',
-  maxHeight: '90px',
-  overflowY: 'auto',
+  border: '1px dashed var(--line)',
 });

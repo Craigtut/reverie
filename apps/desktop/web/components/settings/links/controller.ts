@@ -89,6 +89,9 @@ export interface Display {
   busy: boolean;
   unavailable: boolean;
   message?: string;
+  /** Counts route refreshes: a join that updated a paired device's addresses
+   * instead of starting an attempt. */
+  refreshed: number;
 }
 
 type PanelRole = 'owner' | 'viewer';
@@ -120,6 +123,7 @@ export function createPanel(send: Send, role: PanelRole = 'owner') {
   const state = createStore<Display>(() => ({
     busy: false,
     unavailable: false,
+    refreshed: 0,
   }));
   const { getState: read, setState: update } = state;
   let generation = 0;
@@ -227,6 +231,7 @@ export function createPanel(send: Send, role: PanelRole = 'owner') {
         case 'refreshed':
           update({
             message: 'Connection details refreshed for a paired device.',
+            refreshed: read().refreshed + 1,
           });
           break;
         case 'removed':
@@ -282,11 +287,16 @@ export function createPanel(send: Send, role: PanelRole = 'owner') {
       if (pending && !busy && ['open', 'claimed', 'reviewing'].includes(pending.phase)) {
         cancelAbandoned(pending.operation);
       }
-      update({ busy: false, unavailable: false }, true);
+      update({ busy: false, unavailable: false, refreshed: read().refreshed }, true);
     };
   }
 
-  return { state, watch, run };
+  // Clears a finished action's message, such as when the pairing dialog opens.
+  function dismiss() {
+    update({ message: undefined });
+  }
+
+  return { state, watch, run, dismiss };
 }
 
 export type Panel = ReturnType<typeof createPanel>;
