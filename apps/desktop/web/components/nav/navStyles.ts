@@ -142,13 +142,17 @@ export const rowPrimaryClass = css({
   font: 'inherit',
   transition: 'color 130ms ease',
   '& svg': { color: 'var(--text-3)', flexShrink: 0 },
-  // The rail's text hierarchy, centered on 0.7's single row color (--text-2,
-  // about 72%): projects 80% and a weight up, topics 72%, sessions 60%. Color, not opacity, so a topic's status dot and a
-  // session's agent glyph keep their full strength. Hover, focus and
-  // selection bring any row to full --text.
+  // Unseen replies sit just below projects. Keep the resting strength on
+  // the label so hover, focus and selection still bring it up to full --text.
   '&[data-rank="project"]': { color: 'color-mix(in srgb, var(--text) 80%, transparent)' },
   '&[data-rank="topic"]': { color: 'color-mix(in srgb, var(--text) 72%, transparent)' },
-  '&[data-rank="session"]': { color: 'color-mix(in srgb, var(--text) 60%, transparent)' },
+  '&[data-rank="session"]': {
+    color: 'color-mix(in srgb, var(--text) var(--session-strength, 60%), transparent)',
+  },
+  '&[data-session-state="finished"]': {
+    '--session-strength': '76%',
+    '& svg': { color: 'color-mix(in srgb, var(--text-2) 60%, var(--text-3))' },
+  },
   // A project's icon is a shade brighter than the rest, unless its rollup tint
   // (amber or green) is showing.
   '&[data-rank="project"] span:not([data-tone]):not([data-live]) svg': {

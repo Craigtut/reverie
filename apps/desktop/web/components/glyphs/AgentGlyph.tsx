@@ -40,16 +40,14 @@ export function AgentGlyph({ kind, state }: { kind: string; state?: CellSessionS
   );
 }
 
-// Presence tiers for the mark. Anything live, awaiting the user, or finished and
-// ready for review stays at full color so it pops in the rail; an idle session
-// (run, seen, now at rest) fades the most; a fresh session keeps a quiet,
-// in-between presence.
+// Keep the mark at full opacity until a result is seen. A seen turn stays
+// a little more prominent than a fresh session until it goes idle.
 const GLYPH_PRESENCE: Record<CellSessionState, number> = {
   active: 1,
   attention: 1,
   error: 1,
   finished: 1,
-  yourturn: 0.85,
+  yourturn: 0.65,
   fresh: 0.55,
   idle: 0.32,
 };

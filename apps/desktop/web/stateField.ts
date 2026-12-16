@@ -128,9 +128,7 @@ let colors: Record<CellState, [number, number, number]> = {
   idle: [0.62, 0.66, 0.72],
   attention: [0.85, 0.65, 0.3],
   error: [0.85, 0.4, 0.4],
-  // Same neutral family as idle (no status hue); the brighter, fuller lattice in
-  // the motion field is what sets "finished" apart, so it reads as present, not alarming.
-  finished: [0.72, 0.74, 0.8],
+  finished: [0.94, 0.91, 0.87],
   yourturn: [0.72, 0.74, 0.8],
 };
 
@@ -408,10 +406,8 @@ export function refreshStateFieldColors() {
     idle: read('--text-2', colors.idle),
     attention: read('--warn', colors.attention),
     error: read('--bad', colors.error),
-    // Neutral, same family as idle (--text-2); the brighter lattice, not a
-    // distinct hue, is what marks it present. Monochrome guardrail.
-    finished: read('--text-2', colors.finished),
-    // Same neutral as idle: "your turn" draws the calm idle dot.
+    // Keep unseen replies distinct after the bloom settles, in either theme.
+    finished: read('--text', colors.finished),
     yourturn: read('--text-2', colors.yourturn),
   };
   repaintAllCells();
