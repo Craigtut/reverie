@@ -9,6 +9,7 @@ use tokio::sync::{Notify, mpsc};
 pub(super) struct Screen {
     pub(super) run: Run,
     text: StdMutex<String>,
+    local: StdMutex<bool>,
     released: Notify,
     lease: StdMutex<Option<reverie_core::peer::link::AttachmentLease>>,
 }
@@ -42,6 +43,7 @@ impl Screen {
                         terminal_id: Uuid::new_v4(),
                     },
                     text: StdMutex::default(),
+                    local: StdMutex::default(),
                     released: Notify::new(),
                     lease: StdMutex::default(),
                 })
@@ -64,7 +66,12 @@ impl Screen {
         request: Attach<'_>,
     ) -> Result<Box<dyn Terminal>, Error> {
         assert!(request.run == self.run);
+        let mut local = self.local.lock().unwrap();
+        if *local && !request.take_control {
+            return Err(Error::Refused);
+        }
         accept(&request.permit, ())?;
+        *local = false;
         *self.lease.lock().unwrap() = Some(request.lease);
         let mut view = View {
             screen: self.clone(),
@@ -160,14 +167,15 @@ async fn exercise_canvas() {
     assert_eq!(row["workspace"]["machineId"], b.machine.id.to_string());
     assert_eq!(row["phase"], "online");
     assert_eq!(row["name"], "B");
-    let open = |target| {
+    let connect = |target, take_control| {
         let (tx, rx) = mpsc::channel(2);
         a.links
-            .open_terminal(target, 80, 24, move |frame| {
+            .open_terminal(target, 80, 24, take_control, move |frame| {
                 tx.try_send(frame).map_err(|_| "closed")
             })
             .map(|_| rx)
     };
+    let open = |target| connect(target, false);
     assert!(
         open(Target {
             connection: Uuid::new_v4(),
@@ -210,7 +218,15 @@ async fn exercise_canvas() {
     screen.released.notified().await;
     assert!(screen.text.lock().unwrap().is_empty());
 
-    let mut frames = open(target).unwrap();
+    *screen.local.lock().unwrap() = true;
+    let mut conflict = open(Target {
+        attachment: Uuid::new_v4(),
+        ..target
+    })
+    .unwrap();
+    assert_eq!(conflict.recv().await.unwrap(), [1]);
+    assert!(*screen.local.lock().unwrap());
+    let mut frames = connect(target, true).unwrap();
     assert_eq!(frames.recv().await.unwrap()[5], 2);
     assert!(open(target).is_err());
     assert!(registry.history(target, 1, 0, 1).await.is_err());

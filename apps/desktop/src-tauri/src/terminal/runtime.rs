@@ -197,12 +197,8 @@ impl TerminalSessionRuntime {
     pub fn attach(&self, id: TerminalId, channel: Channel<InvokeResponseBody>) -> Result<()> {
         let link = self.link(id)?;
         let mut view = link.view.lock().unwrap();
-        view.sink = Some(channel);
-        if view.remote_active() {
-            view.reclaim(&link, self.window_visible())
-        } else {
-            link.send(EngineCommand::Reseed)
-        }
+        view.subscribe(channel);
+        link.send(EngineCommand::Reseed)
     }
     pub fn has_live_session(&self, id: SessionId) -> bool {
         self.sessions
@@ -285,11 +281,16 @@ impl TerminalSessionRuntime {
             _ => bail!("unexpected history reply"),
         }
     }
-    pub fn set_frontend_active(&self, id: TerminalId, active: bool) -> Result<()> {
+    pub fn set_frontend_active(
+        &self,
+        id: TerminalId,
+        active: bool,
+        take_control: bool,
+    ) -> Result<()> {
         let link = self.link(id)?;
         let mut view = link.view.lock().unwrap();
         view.local_active = active;
-        if active && self.window_visible() && view.remote_active() {
+        if take_control && active && self.window_visible() && view.remote_active() {
             view.reclaim(&link, self.window_visible())?;
         } else if !view.remote_active() {
             link.send(EngineCommand::SetFrontendActive(active))?;
@@ -303,11 +304,9 @@ impl TerminalSessionRuntime {
         if self.window_visible.swap(visible, Ordering::SeqCst) != visible {
             let links: Vec<_> = self.links.lock().unwrap().values().cloned().collect();
             for link in links {
-                let mut view = link.view.lock().unwrap();
+                let view = link.view.lock().unwrap();
                 let visible = self.window_visible();
-                if visible && view.local_active && view.remote_active() {
-                    let _ = view.reclaim(&link, true);
-                } else if !view.remote_active() {
+                if !view.remote_active() {
                     let _ = link.send(EngineCommand::SetWindowVisible(visible));
                 }
             }

@@ -80,7 +80,11 @@ The [outbox](../../../packages/reverie-peer/src/viewer/outbox.rs) holds one pend
 
 A device changes where a session runs. Keep the interaction in the main workspace. [Navigation](../../../apps/desktop/web/store/peerNavigation.ts) scopes a selection to the device, topic and session. [The session stage](../../../apps/desktop/web/components/session/PeerWorkspaceStage.tsx) shares the local tab strip, tab shortcuts, launch card, permission banner and terminal panel. The sidebar identifies the device. Right-click a running session in the sidebar and choose Stop agent to stop it without archiving it. Only follow a launch receipt if the user is still looking at the selection that requested it.
 
-The [remote terminal](../../../apps/desktop/web/components/session/RemoteTerminal.tsx) owns the live attachment. It uses the local canvas controller, selection and binary decoder. Text paste goes through the host's paste encoder. File drops and local clipboard image paths stay off this link. A visible owner window takes priority when it shows the same session. Switch the owner to another session or hide that window before trying again. Returning to the session locally takes control back.
+The [remote terminal](../../../apps/desktop/web/components/session/RemoteTerminal.tsx) owns the live attachment. It uses the local canvas controller, selection and binary decoder. Text paste goes through the host's paste encoder. File drops and local clipboard image paths stay off this link.
+
+One running terminal has one grid. Opening a free session attaches immediately. If the desktop is showing the session or another paired viewer controls it, choose **Take control** to move the live view and resize it to this device. The agent keeps running on the original computer. A reconnect starts with an ordinary open and cannot repeat a takeover.
+
+The desktop pauses its canvas while another device has control. Choose **Take control** there to return immediately, or leave the terminal on the other device to release it. Showing the desktop window, refreshing the session or resizing the window cannot reclaim it. The desktop waits for a fresh full screen before accepting input again.
 
 Switching tabs, closing the viewing window or removing the device releases control and leaves the agent running. Stop requires confirmation for the exact run. Connection loss and control conflicts appear in place. Removing a device locally returns its open workspace to the dashboard. A missing snapshot during reconnect does not remove the selection.
 

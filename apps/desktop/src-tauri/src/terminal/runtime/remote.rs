@@ -15,7 +15,8 @@ struct Watch {
 }
 
 pub(super) struct View {
-    pub sink: Option<Sink>,
+    sink: Option<Sink>,
+    notify_local: bool,
     // Keep local demand separate from window visibility and guest demand.
     pub local_active: bool,
     pub local_grid: (u16, u16),
@@ -31,6 +32,7 @@ impl View {
         Self {
             local_active: sink.is_some(),
             sink,
+            notify_local: false,
             local_grid,
             barrier: None,
             awaiting_full: false,
@@ -38,6 +40,11 @@ impl View {
             restore_grid: false,
             updates: None,
         }
+    }
+
+    pub fn subscribe(&mut self, sink: Sink) {
+        self.sink = Some(sink);
+        self.notify_local = self.remote_active();
     }
 
     pub fn remote_active(&self) -> bool {
@@ -127,6 +134,11 @@ impl View {
             if let Some(wake) = &self.updates {
                 wake.frames.notify_one();
             }
+            // The monitor is the sole sender. Order this local pause marker
+            // after old frames and before the first restored local Full.
+            if std::mem::take(&mut self.notify_local) {
+                return Some((self.sink.clone()?, vec![0]));
+            }
             return None;
         }
         Some((self.sink.clone()?, bytes))
@@ -198,6 +210,7 @@ impl TerminalSessionRuntime {
             run,
             cols,
             rows,
+            take_control,
             frames,
             lease,
             permit,
@@ -205,6 +218,7 @@ impl TerminalSessionRuntime {
         self.enqueue_attach(
             run,
             (cols, rows),
+            take_control,
             frames,
             move || lease.retire(),
             |queue, batch| permit.accept(queue, batch),
@@ -215,6 +229,7 @@ impl TerminalSessionRuntime {
         &self,
         run: Run,
         (cols, rows): (u16, u16),
+        take_control: bool,
         frames: Arc<tokio::sync::Notify>,
         retire: impl FnOnce() + Send + 'static,
         insert: impl FnOnce(
@@ -231,8 +246,8 @@ impl TerminalSessionRuntime {
             .map_err(|_| Error::Retired)?;
         let link = self.link(run.terminal_id).map_err(|_| Error::Retired)?;
         let mut view = link.view.lock().unwrap();
-        if view.remote_active() || (view.local_active && self.window_visible()) {
-            return Err(Error::Deferred);
+        if !take_control && (view.remote_active() || (view.local_active && self.window_visible())) {
+            return Err(Error::Refused);
         }
         link.start_writer().map_err(|_| Error::Offline)?;
         let queue = link.queue().ok_or(Error::Offline)?;
@@ -255,6 +270,11 @@ impl TerminalSessionRuntime {
             return Err(Error::Retired);
         }
         insert(&queue, batch)?;
+        // Until admission succeeds, the previous lease keeps its queue slot
+        // and its screen. Retire it under the view lock without an intervening
+        // desktop resize. Its eventual drop cannot release the new lease.
+        view.disconnect();
+        view.notify_local = true;
         view.remote = Some(Lease {
             cols,
             id,
@@ -293,10 +313,11 @@ impl TerminalSessionRuntime {
         cmd: impl FnOnce(u64) -> EngineCommand,
     ) -> Result<()> {
         let link = self.link(id)?;
-        let mut view = link.view.lock().unwrap();
-        if view.remote_active() {
-            view.reclaim(&link, self.window_visible())?;
-        }
+        let view = link.view.lock().unwrap();
+        ensure!(
+            !view.remote_active() && !view.awaiting_full,
+            "terminal control is unavailable"
+        );
         let wait = link.begin(cmd)?;
         drop(view);
         write_result(wait()?)
@@ -521,6 +542,7 @@ mod tests {
                 .enqueue_attach(
                     run,
                     (110, 34),
+                    false,
                     Arc::default(),
                     || {},
                     |_, _| Err(device_link::Error::Retired)
@@ -535,6 +557,7 @@ mod tests {
             .enqueue_attach(
                 run,
                 (90, 30),
+                false,
                 Arc::default(),
                 move || signal.store(true, Ordering::Release),
                 |queue, batch| {
@@ -621,7 +644,9 @@ mod tests {
             broadcasts += 1;
         }
         assert!(broadcasts > 0);
-        runtime.set_frontend_active(run.terminal_id, true).unwrap();
+        runtime
+            .set_frontend_active(run.terminal_id, true, true)
+            .unwrap();
         assert!(retired.load(Ordering::Acquire));
         resume.send(()).unwrap();
         assert!(matches!(read(),EngineCommand::Input{bytes,..} if bytes==b"remote"));
@@ -678,10 +703,11 @@ mod tests {
             .lock()
             .unwrap()
             .insert(run.session_id, run.terminal_id);
-        let attach = |cols, rows| {
+        let attach = |cols, rows, take_control| {
             runtime.enqueue_attach(
                 run,
                 (cols, rows),
+                take_control,
                 Arc::default(),
                 || {},
                 |queue, batch| {
@@ -703,9 +729,9 @@ mod tests {
                 Err(device_link::Error::Retired)
             ));
         };
-        let mut first = attach(90, 30).unwrap();
+        let mut first = attach(90, 30, false).unwrap();
         assert!(runtime.is_controlled(run.terminal_id));
-        assert!(attach(80, 24).is_err());
+        assert!(attach(80, 24, false).is_err());
         let barrier = link.view.lock().unwrap().barrier.unwrap();
         link.frame(full());
         assert!(first.drain().unwrap().is_empty());
@@ -719,15 +745,82 @@ mod tests {
         );
         link.frame(full());
         assert_eq!(first.drain().unwrap(), [full()]);
-        runtime.set_frontend_active(run.terminal_id, true).unwrap();
+        runtime
+            .set_frontend_active(run.terminal_id, true, true)
+            .unwrap();
         rejected(&first);
-        assert!(attach(90, 30).is_err());
+        assert!(matches!(
+            attach(90, 30, false),
+            Err(device_link::Error::Refused)
+        ));
+        let (tx, rx) = std::sync::mpsc::channel();
+        runtime
+            .attach(
+                run.terminal_id,
+                Channel::new(move |response| {
+                    if let InvokeResponseBody::Raw(bytes) = response {
+                        tx.send(bytes).unwrap();
+                    }
+                    Ok(())
+                }),
+            )
+            .unwrap();
+        let seed = || {
+            let marker = link.view.lock().unwrap().barrier.unwrap();
+            link.frame(full());
+            assert!(rx.try_recv().is_err());
+            link.reply(
+                marker,
+                EngineEvent::Rows {
+                    request_id: marker,
+                    bytes: vec![],
+                },
+            );
+            link.frame(full());
+        };
+        let mut phone = attach(42, 50, true).unwrap();
+        seed();
+        assert_eq!(rx.try_recv().unwrap(), [0]);
+        assert_eq!(phone.drain().unwrap(), [full()]);
+        assert!(runtime.write_input(run.terminal_id, b"old").is_err());
+        assert!(runtime.paste_text(run.terminal_id, "old".into()).is_err());
+        assert!(
+            runtime
+                .enqueue_attach(
+                    run,
+                    (60, 40),
+                    true,
+                    Arc::default(),
+                    || {},
+                    |_, _| Err(device_link::Error::Retired)
+                )
+                .is_err()
+        );
+        assert!(phone.drain().is_ok());
+        let mut tablet = attach(60, 40, true).unwrap();
+        rejected(&phone);
+        drop(phone);
+        seed();
+        assert_eq!(rx.try_recv().unwrap(), [0]);
+        assert_eq!(tablet.drain().unwrap(), [full()]);
+        drop(tablet);
+        seed();
+        assert_eq!(rx.try_recv().unwrap(), full());
         runtime.set_window_visible(false);
-        let mut hidden = attach(80, 24).unwrap();
+        let mut hidden = attach(80, 24, false).unwrap();
         runtime.set_window_visible(true);
+        runtime
+            .set_frontend_active(run.terminal_id, true, false)
+            .unwrap();
+        assert!(hidden.drain().is_ok());
+        runtime
+            .set_frontend_active(run.terminal_id, true, true)
+            .unwrap();
         assert!(hidden.drain().is_err());
-        runtime.set_frontend_active(run.terminal_id, false).unwrap();
-        let mut second = attach(90, 30).unwrap();
+        runtime
+            .set_frontend_active(run.terminal_id, false, false)
+            .unwrap();
+        let mut second = attach(90, 30, false).unwrap();
         drop(first);
         assert!(second.drain().is_ok());
         runtime

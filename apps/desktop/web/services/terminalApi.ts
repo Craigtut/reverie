@@ -98,8 +98,12 @@ export function readTerminalRows(
   return invoke<ArrayBuffer>('read_terminal_rows', { terminalId, startId, count, generation });
 }
 
-export function setTerminalFrontendActive(terminalId: string, active: boolean) {
-  return invoke('set_terminal_frontend_active', { terminalId, active });
+export function setTerminalFrontendActive(
+  terminalId: string,
+  active: boolean,
+  takeControl = false,
+) {
+  return invoke('set_terminal_frontend_active', { terminalId, active, takeControl });
 }
 
 // Push the active shell theme's default terminal colors (#rrggbb) into the

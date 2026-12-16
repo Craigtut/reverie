@@ -33,6 +33,7 @@ pub(crate) fn device_link_terminal_open<R: tauri::Runtime>(
     target: Target,
     cols: u16,
     rows: u16,
+    take_control: Option<bool>,
     frames: Channel<InvokeResponseBody>,
 ) -> Result<()> {
     let state = peers.main(&window).map_err(|_| CLOSED)?;
@@ -40,11 +41,17 @@ pub(crate) fn device_link_terminal_open<R: tauri::Runtime>(
     window
         .try_state::<DesktopLinks>()
         .ok_or(CLOSED)?
-        .open_terminal(target, cols, rows, move |bytes| {
-            frames
-                .send(InvokeResponseBody::Raw(bytes))
-                .map_err(|_| CLOSED)
-        })
+        .open_terminal(
+            target,
+            cols,
+            rows,
+            take_control.unwrap_or_default(),
+            move |bytes| {
+                frames
+                    .send(InvokeResponseBody::Raw(bytes))
+                    .map_err(|_| CLOSED)
+            },
+        )
 }
 
 #[tauri::command]
@@ -100,10 +107,11 @@ impl DesktopLinks {
         target: Target,
         cols: u16,
         rows: u16,
+        take_control: bool,
         push: impl Fn(Vec<u8>) -> Result<()> + Send + Sync + 'static,
     ) -> Result<()> {
         self.terminals
-            .open(target, cols, rows, self.viewer(target), push)
+            .open(target, cols, rows, take_control, self.viewer(target), push)
     }
 }
 

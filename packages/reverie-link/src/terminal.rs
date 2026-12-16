@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 pub type Result<T> = std::result::Result<T, &'static str>;
 pub const CLOSED: &str = "offline";
+const IN_USE: &str = "in_use";
 const INVALID: &str = "invalid";
 pub const STOPPED: &str = "unavailable";
 const MAX_CANVASES: usize = 8;
@@ -189,6 +190,7 @@ impl Terminals {
         target: Target,
         cols: u16,
         rows: u16,
+        take_control: bool,
         viewer: Option<Arc<Viewer>>,
         push: impl Fn(Vec<u8>) -> Result<()> + Send + Sync + 'static,
     ) -> Result<()> {
@@ -221,18 +223,18 @@ impl Terminals {
                 },
             );
         }
-        let opening = session.attach(target.run, cols, rows);
+        let opening = session.open_terminal(target.run, cols, rows, take_control);
         self.runtime.spawn(async move {
             let work = async {
                 let (input, frames) = opening.await.map_err(|_| CLOSED)?;
                 slot.history.set(input.history()).map_err(|_| INVALID)?;
                 pump(input, frames, requests, &push).await
             };
-            tokio::select! {
+            let result = tokio::select! {
                 biased;
-                _ = cancelled => {},
-                _ = work => {},
-            }
+                _ = cancelled => Err(CLOSED),
+                result = work => result,
+            };
             {
                 let mut entries = entries.lock().unwrap();
                 if entries
@@ -242,11 +244,13 @@ impl Terminals {
                     entries.remove(&target.attachment);
                 }
             }
-            // These two local end markers cannot be valid terminal frames.
-            let _ = push(if session.connected() {
-                vec![0]
-            } else {
+            // Short local end markers cannot be valid terminal frames.
+            let _ = push(if !session.connected() {
                 Vec::new()
+            } else if result == Err(IN_USE) {
+                vec![1]
+            } else {
+                vec![0]
             });
         });
         Ok(())
@@ -270,7 +274,10 @@ async fn pump(
         loop {
             let (sequence, action, reply) = tokio::select! {
                 result = &mut read, if pending.is_none() => {
-                    let frame = result.map_err(|_| CLOSED)?;
+                    let frame = result.map_err(|error| match error {
+                        device_link::Error::Refused => IN_USE,
+                        _ => CLOSED,
+                    })?;
                     pending = Some(frame_header(frame.bytes()).map_err(|_| INVALID)?);
                     push(frame.bytes().to_vec())?;
                     deadline.as_mut().reset(tokio::time::Instant::now()+Duration::from_secs(6));

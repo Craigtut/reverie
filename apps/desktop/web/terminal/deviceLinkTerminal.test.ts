@@ -200,13 +200,31 @@ it('waits for a synchronous history request during the first render to be applie
   terminal.close();
 });
 
-it('requires an explicit retry when only the terminal ends', async () => {
+it('distinguishes a control conflict and opens a fresh attachment only on takeover', async () => {
+  const { render, fail, push } = await open();
+  const initial = calls.mock.calls[0][1];
+  expect(initial?.takeControl).toBe(false);
+  push(Uint8Array.of(1).buffer);
+  expect(fail).toHaveBeenCalledExactlyOnceWith(expect.any(String), 'inUse');
+  expect(render).not.toHaveBeenCalled();
+  await Promise.resolve();
+  expect(actions()).toEqual([{ kind: 'release' }]);
+  const takeover = openPeerTerminal(target, 42, 50, render, fail, true);
+  await vi.dynamicImportSettled();
+  const next = calls.mock.calls.at(-1)?.[1];
+  expect(next).toMatchObject({ takeControl: true, cols: 42, rows: 50 });
+  expect(next?.target).not.toEqual(initial?.target);
+  await expect(takeover.input('too soon')).rejects.toThrow();
+  takeover.close();
+});
+
+it('offers a deliberate takeover when the live attachment ends on a healthy link', async () => {
   const { terminal, push, fail } = await open();
   push(frame);
   terminal.received(7);
   await terminal.input('a');
   push(Uint8Array.of(0).buffer);
-  expect(fail).toHaveBeenCalledExactlyOnceWith(expect.any(String), 'stopped');
+  expect(fail).toHaveBeenCalledExactlyOnceWith(expect.any(String), 'released');
   await expect(terminal.input('after takeover')).rejects.toThrow();
   expect(actions().at(-1)).toEqual({ kind: 'release' });
 });

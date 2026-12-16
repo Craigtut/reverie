@@ -236,7 +236,12 @@ function encodeBand(generation: number, startId: number, rows: Line[], cols: num
   return w.buffer();
 }
 
-type Open = { cols: number; rows: number; frames: { onmessage(frame: ArrayBuffer): void } };
+type Open = {
+  takeControl?: boolean;
+  cols: number;
+  rows: number;
+  frames: { onmessage(frame: ArrayBuffer): void };
+};
 type History = { start: number; count: number; generation: number };
 type Request = { target: { attachment: string; run: { sessionId: string } } } & (
   | Open
@@ -249,6 +254,10 @@ const shells = new Map<string, { shell: FakeShell; frames: Open['frames']; waiti
 export function fakeTerminal(request: Request) {
   const { attachment, run } = request.target;
   if ('frames' in request) {
+    if (!request.takeControl && new URLSearchParams(window.location.search).has('terminalInUse')) {
+      request.frames.onmessage(Uint8Array.of(1).buffer);
+      return;
+    }
     shells.set(attachment, {
       shell: new FakeShell(request.cols, request.rows, run.sessionId),
       frames: request.frames,

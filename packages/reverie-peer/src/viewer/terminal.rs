@@ -122,6 +122,16 @@ impl ViewerSession {
         cols: u16,
         rows: u16,
     ) -> impl Future<Output = Result<(Input, Frames), Error>> + Send + 'static {
+        self.open_terminal(run, cols, rows, false)
+    }
+
+    pub fn open_terminal(
+        &self,
+        run: Run,
+        cols: u16,
+        rows: u16,
+        take_control: bool,
+    ) -> impl Future<Output = Result<(Input, Frames), Error>> + Send + 'static {
         let opening = self.openings.for_run(run);
         let state = HistoryClient {
             link: self.link.clone(),
@@ -139,7 +149,11 @@ impl ViewerSession {
                 attachment: state.attachment,
                 sequence: 0,
                 generation: 0,
-                op: Operation::Attach { cols, rows },
+                op: if take_control {
+                    Operation::TakeControl { cols, rows }
+                } else {
+                    Operation::Attach { cols, rows }
+                },
             }
             .encode("")
             .map_err(|_| Error::Policy)?;
@@ -173,6 +187,9 @@ impl ViewerSession {
                         return Err(Error::Timeout);
                     }
                 };
+                if frame.bytes() == link::CONTROL_IN_USE {
+                    return Err(Error::Refused);
+                }
                 Ok((reader, frame))
             }));
             output.write(&bytes).await.map_err(|_| Error::Offline)?;
@@ -255,7 +272,9 @@ impl Input {
         let generation = {
             let grid = self.state.grid.lock().unwrap();
             match op {
-                Attach { .. } | Applied => return Err(Delivery::Unsent(Error::Policy)),
+                Attach { .. } | TakeControl { .. } | Applied => {
+                    return Err(Delivery::Unsent(Error::Policy));
+                }
                 Release | Renew => grid.applied.unwrap_or_default(),
                 _ => grid.applied.ok_or(Delivery::Unsent(Error::Policy))?,
             }

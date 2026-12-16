@@ -319,6 +319,7 @@ One connection per paired relationship. On a desktop pair each side is both owne
 ### Terminal
 
 - The owner pushes frames. Input is written to the stream as it is typed. No poll.
+- **Control handoff.** The first instruction is `Attach` for an ordinary open or `TakeControl` for an explicit [handoff](connections.md#live-terminal-control). Both carry the same run, grid and fresh attachment ID. If another device controls the terminal, a plain open gets a single byte `0` in place of the first frame and the stream ends. Only an accepted replacement retires the previous controller. The desktop restores its own grid when the viewer releases control.
 - **Viewer lease.** A QUIC connection stays alive while the viewer's WebView is frozen, because the transport sends its own keepalives. The viewer renews its attachment from evidence that it is active. The owner expires it on a timer and releases on stream reset, suspension or takeover. The [viewer epoch](../../../apps/desktop/src-tauri/src/peers.rs) stays local. A new connection never replays cached keys.
 - **Resize.** Keep the host resize barrier. The viewer reports the generation of the full frame it has applied. The owner refuses input from an older generation.
 - **History.** Each request has its own ID plus connection, run, attachment and grid generation. Replies that arrive after a resize or takeover are dropped.

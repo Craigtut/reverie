@@ -9,6 +9,8 @@ export interface Target {
   terminalId: string;
 }
 
+export type TerminalFailure = 'offline' | 'stopped' | 'inUse' | 'released';
+
 export interface PeerTerminal {
   received(generation: number | null): void;
   input(input: string): Promise<void>;
@@ -34,7 +36,8 @@ export function openPeerTerminal(
   cols: number,
   rows: number,
   onFrame: (bytes: ArrayBuffer) => void,
-  onError: (message: string, reason: 'offline' | 'stopped') => void,
+  onError: (message: string, reason: TerminalFailure) => void,
+  takeControl = false,
 ): PeerTerminal {
   const target = {
     owner,
@@ -71,6 +74,16 @@ export function openPeerTerminal(
   function fail(error: unknown) {
     if (closed) return;
     close();
+    if (error === 'inUse') {
+      onError('Another device is using this terminal', 'inUse');
+      return;
+    }
+    // The connection survived but the live attachment ended. The owner
+    // may have reclaimed it, or the lease may simply have expired.
+    if (error === 'unavailable' && generation != null) {
+      onError('Terminal control was released', 'released');
+      return;
+    }
     const message =
       error === 'unavailable'
         ? 'The remote terminal is unavailable. Check the session and try again.'
@@ -84,7 +97,8 @@ export function openPeerTerminal(
       if (closed) return;
       // Local IPC end markers are shorter than any terminal frame.
       if (!frame.byteLength) return fail('offline');
-      if (frame.byteLength === 1) return fail('unavailable');
+      if (frame.byteLength === 1)
+        return fail(new Uint8Array(frame)[0] === 1 ? 'inUse' : 'unavailable');
       if (receiving || expired()) return fail('stopped');
       receiving = true;
       onFrame(frame);
@@ -92,7 +106,7 @@ export function openPeerTerminal(
     const core = appRuntimeMode() === 'tauri' ? await import('@tauri-apps/api/core') : null;
     if (closed) return;
     const frames = core ? new core.Channel<ArrayBuffer>(onmessage) : { onmessage };
-    await invoke('device_link_terminal_open', { target, cols, rows, frames });
+    await invoke('device_link_terminal_open', { target, cols, rows, takeControl, frames });
     opened = true;
     if (closed) return;
     timer = setInterval(() => {

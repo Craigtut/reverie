@@ -1,7 +1,7 @@
 import { usePeerViewed } from '../../hooks/usePeerState';
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { PeerInput } from '../../terminal/interaction/peerInput';
-import { openPeerTerminal } from '../../services/peerTerminal';
+import { openPeerTerminal, type TerminalFailure } from '../../services/peerTerminal';
 import { useDevice } from '../../services/device';
 import { useTerminalStore, useUiStore } from '../../store';
 import { css } from '../../styled-system/css';
@@ -21,6 +21,7 @@ import type { TerminalFrame } from '../../terminalTypes';
 import { TERMINAL_THEME } from '../../themes/terminalTheme';
 import { bindPeerInput } from '../../terminal/interaction/peerInput';
 import { Typography } from '../primitives/Typography';
+import { SessionLaunchCard } from './SessionLaunchOverlay';
 import { TerminalKeyBar } from './TerminalKeyBar';
 import { TerminalPanel } from './TerminalSurface';
 
@@ -33,8 +34,50 @@ type Props = {
   onFailure: (message: string, reason: 'offline' | 'stopped') => void;
 };
 
-// The parent keys this by run and connection. Each mount owns one lease.
-export function RemoteTerminal({ target, agent, docked = false, onFailure }: Props) {
+// The parent keys this by run and connection. A takeover belongs only to
+// the fresh canvas opened by the button, never to a reconnect or a new run.
+export function RemoteTerminal(props: Props) {
+  const [access, setAccess] = useState<
+    'open' | 'takeControl' | { title: string; released: boolean }
+  >('open');
+  if (typeof access !== 'string') {
+    return (
+      <SessionLaunchCard
+        title={access.title}
+        detail={
+          access.released
+            ? 'Take control to continue here. Check the screen before repeating input.'
+            : 'Taking control moves the live view here and resizes the terminal to fit.'
+        }
+        label="Take control"
+        disabled={false}
+        onLaunch={() => setAccess('takeControl')}
+      />
+    );
+  }
+  return (
+    <RemoteCanvas
+      {...props}
+      takeControl={access === 'takeControl'}
+      onFailure={(message, reason) => {
+        if (reason === 'inUse' || reason === 'released') {
+          setAccess({ title: message, released: reason === 'released' });
+        } else props.onFailure(message, reason);
+      }}
+    />
+  );
+}
+
+function RemoteCanvas({
+  target,
+  agent,
+  docked = false,
+  takeControl,
+  onFailure,
+}: Omit<Props, 'onFailure'> & {
+  takeControl: boolean;
+  onFailure: (message: string, reason: TerminalFailure) => void;
+}) {
   const controllerRef = useRef<TerminalController | null>(null);
   const [metrics, setMetrics] = useState<TerminalScrollMetrics | null>(null);
   const [following, setFollowing] = useState(true);
@@ -55,9 +98,9 @@ export function RemoteTerminal({ target, agent, docked = false, onFailure }: Pro
   const [ctrl, setCtrl] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   // Snapshot the request once. Workspace refreshes must not create another lease.
-  const request = useRef({ target, agent, platform, docked });
+  const request = useRef({ target, agent, platform, docked, takeControl });
   useLayoutEffect(() => {
-    const { target, agent, platform, docked } = request.current;
+    const { target, agent, platform, docked, takeControl } = request.current;
     const inset = docked ? DOCKED_INSET_PX : undefined;
     const viewport = viewportRef.current,
       canvas = canvasRef.current,
@@ -172,7 +215,7 @@ export function RemoteTerminal({ target, agent, docked = false, onFailure }: Pro
       clearTimeout(timeout);
       peer?.close();
     }
-    function fail(message: string, reason: 'offline' | 'stopped' = 'stopped') {
+    function fail(message: string, reason: TerminalFailure = 'stopped') {
       if (closed) return;
       close();
       failRef.current(message || 'The remote terminal is unavailable.', reason);
@@ -300,7 +343,7 @@ export function RemoteTerminal({ target, agent, docked = false, onFailure }: Pro
         controller.setSurface(next);
         waitForSeed();
         try {
-          peer = openPeerTerminal(target, next.cols, next.rows, receive, fail);
+          peer = openPeerTerminal(target, next.cols, next.rows, receive, fail, takeControl);
           if (closed) peer.close();
         } catch {
           fail('Could not attach to the remote terminal.');

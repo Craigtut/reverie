@@ -30,6 +30,7 @@ pub(crate) fn device_link_terminal_open(
     target: Target,
     cols: u16,
     rows: u16,
+    take_control: Option<bool>,
     frames: Channel<InvokeResponseBody>,
 ) -> Result<()> {
     let epoch = viewers.check(&window).map_err(|_| CLOSED)?;
@@ -40,13 +41,18 @@ pub(crate) fn device_link_terminal_open(
     links.running().map_err(|_| CLOSED)?;
     // Hold the epoch so a suspension cannot clear the registry between the
     // check and the registration.
-    links
-        .terminals
-        .open(target, cols, rows, links.viewer(target), move |bytes| {
+    links.terminals.open(
+        target,
+        cols,
+        rows,
+        take_control.unwrap_or_default(),
+        links.viewer(target),
+        move |bytes| {
             frames
                 .send(InvokeResponseBody::Raw(bytes))
                 .map_err(|_| CLOSED)
-        })
+        },
+    )
 }
 
 #[tauri::command]

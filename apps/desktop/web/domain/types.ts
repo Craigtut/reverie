@@ -539,6 +539,7 @@ export interface ProjectFolderSelection {
 
 export interface SessionTerminalBinding {
   terminalId: string;
+  remoteControlled?: boolean;
   inputArmed: boolean;
 }
 

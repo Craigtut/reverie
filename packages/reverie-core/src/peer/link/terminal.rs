@@ -46,6 +46,7 @@ pub struct Attach<'a> {
     pub run: reverie_peer::Run,
     pub cols: u16,
     pub rows: u16,
+    pub take_control: bool,
     pub frames: Arc<Notify>,
     pub lease: AttachmentLease,
     pub permit: TerminalPermit<'a>,
@@ -177,7 +178,7 @@ impl Seat {
         state.next += 1;
         let mut reply = None;
         match cmd.op {
-            Attach { .. } => return Err(Error::Protocol),
+            Attach { .. } | TakeControl { .. } => return Err(Error::Protocol),
             Release => return Ok(None),
             Renew => {}
             Applied => {
@@ -370,8 +371,10 @@ impl Screens {
             .await
             .map_err(|_| Error::Timeout)??;
         let (cmd, _) = Instruction::decode(header.bytes()).map_err(|_| Error::Protocol)?;
-        let Operation::Attach { cols, rows } = cmd.op else {
-            return Err(Error::Protocol);
+        let (cols, rows, take_control) = match cmd.op {
+            Operation::Attach { cols, rows } => (cols, rows, false),
+            Operation::TakeControl { cols, rows } => (cols, rows, true),
+            _ => return Err(Error::Protocol),
         };
         let attachment = cmd.attachment;
         if attachment.owner != owner
@@ -426,6 +429,7 @@ impl Screens {
                     run: attachment.run,
                     cols,
                     rows,
+                    take_control,
                     frames: frames.clone(),
                     lease,
                     permit: TerminalPermit {
@@ -460,7 +464,7 @@ impl Screens {
             let frame = input.read(link::TERMINAL_BYTES).await?;
             Ok((input, frame))
         }
-        let (output, input) = stream.split();
+        let (mut output, input) = stream.split();
         let mut incoming = Box::pin(next(input));
         let mut sequence = 1;
         let seat = loop {
@@ -479,7 +483,13 @@ impl Screens {
                     }
                     incoming=Box::pin(next(input));
                 }
-                result=&mut setup=>break result?,
+                result=&mut setup=>match result {
+                    Err(Error::Refused) => {
+                        output.write(link::CONTROL_IN_USE).await.map_err(|_| Error::Offline)?;
+                        return output.finish().await.map_err(|_| Error::Offline);
+                    }
+                    other => break other?,
+                },
             }
         };
         seat.state.lock().unwrap().next = sequence;

@@ -9,6 +9,9 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+// The only non-frame reply to an opening instruction. A screen starts with
+// kind 1 and cannot be confused with this single-byte refusal.
+pub const CONTROL_IN_USE: &[u8] = &[0];
 pub const HISTORY_BYTES: usize = 1024 * 1024;
 pub const HEADER_BYTES: usize = 512;
 pub const TERMINAL_BYTES: usize = HEADER_BYTES + 2 + MAX_INPUT;
@@ -67,6 +70,7 @@ impl History {
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum Operation {
     Attach { cols: u16, rows: u16 },
+    TakeControl { cols: u16, rows: u16 },
     Applied,
     Input,
     Paste,
@@ -89,10 +93,10 @@ impl Instruction {
         use Operation::*;
         if !self.attachment.valid()
             || self.sequence == u64::MAX
-            || (self.sequence == 0) != matches!(self.op, Attach { .. })
+            || (self.sequence == 0) != matches!(self.op, Attach { .. } | TakeControl { .. })
             || !match self.op {
                 Input | Paste => (1..=MAX_INPUT).contains(&text.len()),
-                Attach { cols, rows } | Resize { cols, rows } => {
+                Attach { cols, rows } | TakeControl { cols, rows } | Resize { cols, rows } => {
                     valid_grid(cols, rows) && text.is_empty()
                 }
                 _ => text.is_empty(),

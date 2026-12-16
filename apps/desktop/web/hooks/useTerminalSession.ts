@@ -1307,10 +1307,10 @@ export function useTerminalSession(params: {
       }
     }
 
-    function setSessionTerminalInputReady(inputArmed: boolean) {
+    function setSessionTerminalInputReady(inputArmed: boolean, remoteControlled = false) {
       store.setSessionTerminalBindings(current => ({
         ...current,
-        [session.id]: { terminalId, inputArmed },
+        [session.id]: { terminalId, inputArmed, remoteControlled },
       }));
       if (useTerminalStore.getState().activeTerminalId === terminalId) {
         store.setTerminalInputArmed(inputArmed);
@@ -1347,7 +1347,7 @@ export function useTerminalSession(params: {
           if (!current() || event.payload.terminalId !== terminalId) return;
           startedPayload = event.payload;
           receiveStarted = performance.now();
-          setSessionTerminalInputReady(true);
+          if (!needsSeed) setSessionTerminalInputReady(true);
           syncTerminalFrontendActivity(useTerminalStore.getState().activeTerminalId);
           requestAnimationFrame(() => controller.focusCanvas());
           writeLog(
@@ -1451,6 +1451,15 @@ export function useTerminalSession(params: {
       const { Channel } = await import('@tauri-apps/api/core');
       const frameChannel = new Channel<ArrayBuffer>();
       frameChannel.onmessage = buffer => {
+        if (!current()) return;
+        // The host orders this pause marker between the last local frame and
+        // the restored Full. Discard even a pending Full from before handoff.
+        if (buffer.byteLength === 1 && new Uint8Array(buffer)[0] === 0) {
+          requestTerminalFrameResync(pendingTerminalFramePayloads.length, false);
+          needsSeed = true;
+          setSessionTerminalInputReady(false, true);
+          return;
+        }
         handleDecodedFrame(decodeTerminalFrame(buffer));
       };
       onFrame = frameChannel;
@@ -1725,59 +1734,32 @@ export function useTerminalSession(params: {
     return Boolean(store.activeTerminalId && store.terminalInputArmed);
   }
 
-  async function sendTerminalInput(input: string) {
-    const terminalId = useTerminalStore.getState().activeTerminalId;
-    if (!terminalId || !inputReady() || input.length === 0) return;
-    // Invariant: only ever drive the terminal bound to the visible (selected)
-    // session. activeTerminalId is a singleton; if a teardown/selection race
-    // leaves it pointing at another session's terminal, refuse the write rather
-    // than send keystrokes to a process the user is not looking at.
-    const selectedSessionId = useNavigationStore.getState().selectedSessionId;
-    const selectedBinding = selectedSessionId
-      ? useTerminalStore.getState().sessionTerminalBindings[selectedSessionId]
-      : undefined;
-    if (!selectedBinding || selectedBinding.terminalId !== terminalId) return;
-    const queues = terminalInputQueuesRef.current;
-    const previous = queues.get(terminalId) ?? Promise.resolve();
-    const send = async () => {
-      try {
-        await writeTerminalInput(terminalId, input);
-      } catch (error) {
-        writeLog(`Terminal input failed: ${errorMessage(error)}`);
-      }
-    };
-    let next = previous.then(send, send);
-    next = next.finally(() => {
-      if (queues.get(terminalId) === next) {
-        queues.delete(terminalId);
-      }
-    });
-    queues.set(terminalId, next);
-    await next;
+  function selectedInputBinding() {
+    const { activeTerminalId, sessionTerminalBindings } = useTerminalStore.getState();
+    const sessionId = useNavigationStore.getState().selectedSessionId;
+    const binding = sessionId ? sessionTerminalBindings[sessionId] : undefined;
+    if (binding?.inputArmed && binding.terminalId === activeTerminalId) return binding;
   }
 
-  async function sendTerminalPaste(text: string) {
-    const terminalId = useTerminalStore.getState().activeTerminalId;
-    if (!terminalId || !inputReady() || text.length === 0) return;
-    const selectedSessionId = useNavigationStore.getState().selectedSessionId;
-    const selectedBinding = selectedSessionId
-      ? useTerminalStore.getState().sessionTerminalBindings[selectedSessionId]
-      : undefined;
-    if (!selectedBinding || selectedBinding.terminalId !== terminalId) return;
+  async function sendTerminalInput(input: string, kind: 'input' | 'paste' = 'input') {
+    const binding = selectedInputBinding();
+    if (!binding || !inputReady() || !input) return;
+    const { terminalId } = binding;
     const queues = terminalInputQueuesRef.current;
     const previous = queues.get(terminalId) ?? Promise.resolve();
     const send = async () => {
+      // Handoff replaces the binding even when control comes back to the
+      // same terminal. Keys queued behind an old write must not follow it.
+      if (selectedInputBinding() !== binding) return;
       try {
-        await pasteTerminalText(terminalId, text);
+        if (kind === 'paste') await pasteTerminalText(terminalId, input);
+        else await writeTerminalInput(terminalId, input);
       } catch (error) {
-        writeLog(`Terminal paste failed: ${errorMessage(error)}`);
+        writeLog(`Terminal ${kind} failed: ${errorMessage(error)}`);
       }
     };
-    let next = previous.then(send, send);
-    next = next.finally(() => {
-      if (queues.get(terminalId) === next) {
-        queues.delete(terminalId);
-      }
+    const next = previous.then(send, send).finally(() => {
+      if (queues.get(terminalId) === next) queues.delete(terminalId);
     });
     queues.set(terminalId, next);
     await next;
@@ -1937,7 +1919,7 @@ export function useTerminalSession(params: {
   async function pasteTextToTerminal(text: string) {
     if (!inputReady() || !text) return;
     resumeLiveForUserInput();
-    await sendTerminalPaste(text);
+    await sendTerminalInput(text, 'paste');
   }
 
   // Insert text (a dropped file's quoted path) into a specific session's
@@ -2004,7 +1986,8 @@ export function useTerminalSession(params: {
   // screenshots/TIFF); the DOM-event blob (`imageFile`) is the fallback.
   // Resolves true when an image was pasted, false when there was none to paste.
   async function pasteClipboardImage(imageFile: File | null): Promise<boolean> {
-    if (!inputReady()) return false;
+    const binding = selectedInputBinding();
+    if (!binding || !inputReady()) return false;
     let path: string | null = null;
     try {
       path = await readClipboardImage();
@@ -2025,6 +2008,7 @@ export function useTerminalSession(params: {
       if (imageFile) writeLog('Clipboard image could not be pasted.');
       return false;
     }
+    if (selectedInputBinding() !== binding) return false;
     await pasteTextToTerminal(formatDroppedPaths([path]));
     return true;
   }

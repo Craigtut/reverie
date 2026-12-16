@@ -1797,9 +1797,10 @@ pub(crate) fn set_terminal_frontend_active(
     runtime: State<'_, TerminalSessionRuntime>,
     terminal_id: TerminalId,
     active: bool,
+    take_control: Option<bool>,
 ) -> Result<(), String> {
     runtime
-        .set_frontend_active(terminal_id, active)
+        .set_frontend_active(terminal_id, active, take_control.unwrap_or_default())
         .map_err(|err| err.to_string())
 }
 

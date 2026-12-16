@@ -3,20 +3,25 @@ import { AnimatePresence } from 'motion/react';
 import { type ReactNode, type Ref, useEffect, useRef, useState } from 'react';
 import { css } from '../../styled-system/css';
 import { agentLabel, isResumeLaunch } from '../../domain';
-import { useShellStore, useTerminalStore, useUiStore } from '../../store';
+import { useOverlayStore, useShellStore, useTerminalStore, useUiStore } from '../../store';
 import type {
   ActivityPermissionRequest,
   SessionAttention,
   SessionTerminalBinding,
   ShellSession,
 } from '../../domain';
+import { setTerminalFrontendActive } from '../../services/terminalApi';
 import { dismissSessionAttention } from '../../services/shellApi';
 import type { TerminalSession } from '../../hooks';
 import { Typography } from '../primitives/Typography';
 import { ApprovalActions } from './ApprovalActions';
 import { SessionAttentionBanner } from './AttentionBanner';
 import { sessionBannerBodyClass, sessionBannerClass } from './sessionBanner';
-import { SessionIdleLaunchCard, SessionResumeOverlay } from './SessionLaunchOverlay';
+import {
+  SessionIdleLaunchCard,
+  SessionLaunchCard,
+  SessionResumeOverlay,
+} from './SessionLaunchOverlay';
 import { TerminalContextMenu } from './TerminalContextMenu';
 import { TerminalScrollbar } from './TerminalScrollbar';
 
@@ -87,8 +92,19 @@ export function TerminalSurface({
   onLaunch,
 }: TerminalSurfaceProps) {
   const waitingForTerminalContent = Boolean(terminalBinding && !terminalContentReady);
-  const showLaunchOverlay = !terminalBinding || waitingForTerminalContent;
+  const paused = Boolean(terminalBinding?.remoteControlled);
+  const showLaunchOverlay = !paused && (!terminalBinding || waitingForTerminalContent);
   const launchOverlayLaunching = launching || waitingForTerminalContent;
+  const reclaim = useRef<string | null>(null);
+  useEffect(() => {
+    if (!reclaim.current) return;
+    const sameTerminal = reclaim.current === terminalBinding?.terminalId;
+    if (sameTerminal && paused) return;
+    reclaim.current = null;
+    if (sameTerminal && terminalBinding?.inputArmed && document.activeElement === document.body) {
+      terminal.focusTerminalCanvas();
+    }
+  }, [paused, terminalBinding, terminal]);
 
   // The resume "coming back to life" overlay is presence-driven: <AnimatePresence>
   // owns the fade-out + unmount, so there is no hand-rolled phase machine or exit
@@ -177,7 +193,8 @@ export function TerminalSurface({
       terminal={terminal}
       fullscreenApp={fullscreenApp}
       terminalLiveFollow={terminalLiveFollow}
-      contentReady={Boolean(terminalBinding && terminalContentReady && !resumeOccupying)}
+      paused={paused}
+      contentReady={Boolean(!paused && terminalBinding && terminalContentReady && !resumeOccupying)}
       viewportOverlay={
         <>
           {/* AnimatePresence owns the resume overlay's fade-out + unmount, so the
@@ -202,6 +219,23 @@ export function TerminalSurface({
         </>
       }
     >
+      {terminalBinding?.remoteControlled && (
+        <SessionLaunchCard
+          title="Another device is using this terminal"
+          detail="The session is still running. Take control to continue here."
+          label="Take control"
+          disabled={false}
+          onLaunch={() => {
+            reclaim.current = terminalBinding.terminalId;
+            void setTerminalFrontendActive(terminalBinding.terminalId, true, true).catch(() => {
+              reclaim.current = null;
+              useOverlayStore
+                .getState()
+                .pushToast({ message: 'Could not take control. Try again.' });
+            });
+          }}
+        />
+      )}
       {/* Hidden diagnostics: the visible meta strip was removed, but these keep
           the harness-observable signals (running status, scroll position) in the
           DOM without any chrome. */}
@@ -313,6 +347,7 @@ export function TerminalPanel({
   fullscreenApp,
   terminalLiveFollow,
   contentReady,
+  paused,
   remote,
   docked,
   viewportOverlay,
@@ -324,6 +359,7 @@ export function TerminalPanel({
   fullscreenApp: boolean;
   terminalLiveFollow: boolean;
   contentReady: boolean;
+  paused?: boolean;
   remote?: boolean;
   // The chrome sits above the terminal rather than floating over it (a phone's
   // header), so there is nothing to fade under at either edge.
@@ -342,6 +378,7 @@ export function TerminalPanel({
       >
         {children}
         <div
+          inert={paused}
           ref={terminal.attachViewport}
           className={surfaceViewportClass}
           data-testid="terminal-viewport"
@@ -401,7 +438,7 @@ export function TerminalPanel({
         {/* Floating "jump to latest": only present once the user has scrolled up
           off the live tail. Anchored to the panel's bottom-right, it drops them
           back to the newest output. */}
-        {!terminalLiveFollow ? (
+        {!paused && !terminalLiveFollow ? (
           <button
             type="button"
             className={jumpToLatestButtonClass}
@@ -415,7 +452,9 @@ export function TerminalPanel({
         ) : null}
       </div>
       {/* The scrollbar sits in its own gutter, outside the terminal panel. */}
-      <TerminalScrollbar model={terminal.scrollbar} />
+      <TerminalScrollbar
+        model={paused ? { ...terminal.scrollbar, metrics: null } : terminal.scrollbar}
+      />
     </div>
   );
 }
