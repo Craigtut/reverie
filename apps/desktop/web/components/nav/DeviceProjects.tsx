@@ -1,5 +1,7 @@
-import { CaretRight, Desktop, Folder, FolderOpen, Laptop, Plus } from '@phosphor-icons/react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { TouchSessionRow } from './TouchSessionRow';
+import { agentTabLabel } from '../../domain';
+import { CaretRight, Desktop, Folder, FolderOpen, Laptop, Plus, Tray } from '@phosphor-icons/react';
+import { useEffect, useState, type MouseEvent, type ReactNode } from 'react';
 import { css } from '../../styled-system/css';
 import type { PeerDevice } from '../../hooks/usePeerState';
 import { Typography } from '../primitives/Typography';
@@ -200,7 +202,13 @@ function Topic({
   return (
     <ProjectGroup
       topic
-      icon={<TopicDot live={live} attention={attention} />}
+      icon={
+        topic.projectId == null ? (
+          <Tray size={16} />
+        ) : (
+          <TopicDot live={live} attention={attention} />
+        )
+      }
       attention={attention}
       title={topic.title}
       expanded={expanded}
@@ -238,6 +246,7 @@ function Topic({
 
 export function RemoteRow({
   inNow = false,
+  phone = false,
   deviceId,
   session,
   online,
@@ -248,6 +257,7 @@ export function RemoteRow({
   online: boolean;
   onOpen: () => void;
   inNow?: boolean;
+  phone?: boolean;
 }) {
   const state = online ? remoteCell(session) : 'idle';
   const active = useNavigationStore(
@@ -272,29 +282,46 @@ export function RemoteRow({
   };
   const openMenu = (x: number, y: number) =>
     setMenu({ x, y, title: session.title, items: actions.menu });
-  const row = (
-    <SessionRow
-      testId="remote-session-row"
-      session={label}
-      active={active}
-      statusTitle={`${session.agent} · ${status}`}
-      cellState={state}
-      followUp={followingUp}
-      readOnly={!online}
-      renaming={online && renaming}
-      onOpen={onOpen}
-      onClose={archive}
-      onSetAside={aside}
-      onStartRename={() => setRenaming(true)}
-      onCommitRename={rename}
-      onCancelRename={() => setRenaming(false)}
-      onContextMenu={event => {
-        event.preventDefault();
-        event.stopPropagation();
-        openMenu(event.clientX, event.clientY);
-      }}
-    />
-  );
+  const showMenu = (event: MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    openMenu(event.clientX, event.clientY);
+  };
+  const row =
+    phone && online ? (
+      <TouchSessionRow
+        id={session.id}
+        title={agentTabLabel(label)}
+        agent={session.agent}
+        kind={label.agentKind}
+        state={state}
+        permission={!!permission}
+        followingUp={followingUp}
+        renaming={renaming}
+        onOpen={onOpen}
+        onRename={rename}
+        onCancel={() => setRenaming(false)}
+        onContextMenu={showMenu}
+      />
+    ) : (
+      <SessionRow
+        testId="remote-session-row"
+        session={label}
+        active={active}
+        statusTitle={`${session.agent} · ${status}`}
+        cellState={state}
+        followUp={followingUp}
+        readOnly={!online}
+        renaming={online && renaming}
+        onOpen={onOpen}
+        onClose={archive}
+        onSetAside={aside}
+        onStartRename={() => setRenaming(true)}
+        onCommitRename={rename}
+        onCancelRename={() => setRenaming(false)}
+        onContextMenu={showMenu}
+      />
+    );
   return (
     <>
       {touch && online ? (
@@ -310,6 +337,7 @@ export function RemoteRow({
 }
 
 const heading = css({
+  '@media (pointer: coarse)': { minHeight: '48px' },
   display: 'flex',
   alignItems: 'center',
   gap: '7px',

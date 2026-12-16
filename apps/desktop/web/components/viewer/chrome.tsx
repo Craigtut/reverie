@@ -19,22 +19,35 @@ export function ViewerScreen({
   title,
   back,
   trailing,
+  path,
   children,
 }: {
   title: string;
   back?: { label: string; onBack: () => void };
   trailing?: ReactNode;
+  path?: string;
   children: ReactNode;
 }) {
   return (
     <section className={screenClass} aria-label={title}>
       <header className={headerClass}>
         {back ? <GlassBackButton label={back.label} onBack={back.onBack} /> : null}
-        <Typography as="h1" variant="title3" truncate className={titleClass}>
-          {title}
-        </Typography>
+        {path ? (
+          <Typography variant="caption" tone="muted" className={titleClass}>
+            {path}
+          </Typography>
+        ) : (
+          <Typography as="h1" variant="title2" className={titleClass}>
+            {title}
+          </Typography>
+        )}
         {trailing}
       </header>
+      {path && (
+        <Typography as="h1" variant="title2" className={pageTitle}>
+          {title}
+        </Typography>
+      )}
       <div className={bodyClass}>{children}</div>
     </section>
   );
@@ -65,10 +78,27 @@ const headerClass = css({
   display: 'flex',
   alignItems: 'center',
   gap: '12px',
-  minHeight: '60px',
-  paddingTop: '8px',
+  minHeight: '76px',
+  padding: '10px 0 14px',
 });
-const titleClass = css({ flex: 1, minWidth: 0 });
+const pageTitle = css({ marginBottom: '18px', overflowWrap: 'anywhere' });
+const titleClass = css({
+  whiteSpace: 'pre-line',
+  flex: 1,
+  minWidth: 0,
+  overflowWrap: 'anywhere',
+  lineClamp: 2,
+});
+export const listClass = css({
+  '--swipe-radius': '0px',
+  display: 'flex',
+  flexDirection: 'column',
+  borderRadius: '16px',
+  border: '1px solid var(--line-strong)',
+  background: 'var(--viewer-panel)',
+  overflow: 'hidden',
+  '& > * + *': { borderTop: '1px solid var(--line)' },
+});
 const bodyClass = css({ display: 'flex', flexDirection: 'column', gap: '22px' });
 const backClass = css({
   width: '44px',

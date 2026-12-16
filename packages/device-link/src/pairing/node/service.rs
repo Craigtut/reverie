@@ -17,7 +17,7 @@ use super::super::{
 use super::{
     Command, Config, Invitation, Join, Removal, Snapshot, Status,
     discovery::DiscoveryTask,
-    reconnect::{Outbound, Reconnect},
+    reconnect::{Outbound, Progress, Reconnect},
 };
 use crate::{
     Link, Network, Outcome, PairingId,
@@ -87,6 +87,8 @@ impl Service {
             connected: 0,
             learned: Arc::default(),
             online: Arc::default(),
+            connecting: Arc::default(),
+            retrying: Arc::default(),
             incompatible: Arc::default(),
             listening: false,
             discovering: false,
@@ -131,12 +133,23 @@ impl Service {
         let listening = self.driver.binding().is_some();
         let connected = self.reconnect.connected();
         let incompatible = self.reconnect.incompatible();
+        let mut connecting = Vec::new();
+        let mut retrying = Vec::new();
+        for grant in trust.grants.iter() {
+            match self.reconnect.progress(grant.peer) {
+                Some(Progress::Connecting) => connecting.push(grant.pairing),
+                Some(Progress::Waiting) => retrying.push(grant.pairing),
+                None => {}
+            }
+        }
         let discovering = self.discovery.active();
         let learned = self.routes.learned();
         self.publish.send_if_modified(|snapshot| {
             if snapshot.attempt.revision == attempt.revision
                 && snapshot.trust.sequence == trust.sequence
                 && snapshot.learned.as_ref() == &learned
+                && snapshot.connecting.as_ref() == connecting.as_slice()
+                && snapshot.retrying.as_ref() == retrying.as_slice()
                 && snapshot.online.as_ref() == connected.as_slice()
                 && snapshot.incompatible.as_ref() == incompatible.as_slice()
                 && snapshot.listening == listening
@@ -153,6 +166,8 @@ impl Service {
                 connected: connected.len(),
                 learned: Arc::new(learned),
                 online: connected.into(),
+                connecting: connecting.into(),
+                retrying: retrying.into(),
                 incompatible: incompatible.into(),
                 listening,
                 discovering,
@@ -586,6 +601,8 @@ impl Service {
             status.trust = trust;
             status.connected = 0;
             status.online = Arc::default();
+            status.connecting = Arc::default();
+            status.retrying = Arc::default();
             status.incompatible = Arc::default();
             status.listening = false;
             status.discovering = false;

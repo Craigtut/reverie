@@ -1028,3 +1028,11 @@ On macOS with locked dependencies, the isolated transport, Bonjour and peer suit
 - Packet capture was unavailable. The observation covers this direct path on one Mac. It cannot rule out short-lived traffic, external lookups or port mapping outside those trace events. Separate hosts, Tailscale, refusal and interface changes remain unmeasured. The [full pre-release checklist](device-links-implementation.md#before-release) stays open.
 - The [independent review](device-links-backup-review.md) reproduced the macOS directory and installation tests. The mobile host compile guard and recovery descriptions were corrected. Android arm64 and the iOS arm64 simulator passed locked Cargo checks. An isolated Windows x64 compile check covered the desktop trust path function with the real Windows directory ACL code. It did not build the complete Windows app.
 - `npm run check` passed with 755 Rust tests and four ignored. `npm run test:device-link` passed with 811 tests and eight ignored. The separate frontend suite passed 671 tests. The Time Machine check normally stays ignored because an already-excluded checkout cannot serve as the control.
+
+## Mobile connection status
+
+2026-12-15. The node reports an initial or pending dial separately from the wait after a failed attempt. The viewer reports Connecting until the first workspace arrives. These states are for display only. A disconnected computer contributes no live session counts.
+
+- The restart test observed a saved route move from offline to connecting to connected. The reconnect tests checked that repeated sightings leave the retry deadline intact and that a lost route clears progress. The peer store tests covered the initial installation check and local discovery.
+- The browser harness covered discovery, connecting, retry and loading the workspace. The phone screen tests covered unavailable and mixed-device views. An Android emulator exercised native Back with a fixture workspace. The iOS simulator target passed a locked Cargo check. No physical phone reconnect trial ran.
+- The [independent review](device-links-viewer-status-review.md) found inconsistent tablet status and stale retry errors. Both are corrected.

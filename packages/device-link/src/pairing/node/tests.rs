@@ -334,9 +334,15 @@ async fn i5_i14_a_saved_route_reconnects_a_restarted_dialer_without_an_invitatio
     assert_eq!(a.last_route(b.peer()).await, Ok(None));
     assert_eq!(a.reconnect(b.peer()).await, Err(Error::Route));
     let target = a.route_target(b.peer(), pairing).await.unwrap();
+    assert!(!a.status().snapshot().is_connecting(pairing));
     a.hint(target, &[saved]).await.unwrap();
+    wait(&a, |s| s.is_connecting(pairing)).await;
     let (x, _) = connected(&mut left, &mut right).await;
     assert!(x.context().pairing() == pairing);
+    wait(&a, |s| {
+        s.is_connected(pairing) && !s.is_connecting(pairing) && !s.retry_scheduled(pairing)
+    })
+    .await;
     assert_eq!(a.last_route(b.peer()).await, Ok(Some(saved)));
     a.shutdown().await.unwrap();
     b.shutdown().await.unwrap();

@@ -167,7 +167,7 @@ export function RailFrame({
       >
         {title}
       </Typography>
-      <Typography as="span" variant="caption" tone="ghost" className={dashboardRailCountClass}>
+      <Typography as="span" variant="caption" tone="faint" className={dashboardRailCountClass}>
         {count}
       </Typography>
     </>
@@ -273,7 +273,7 @@ const dashboardCardsClass = css({
 const dashboardProminentCardsClass = css({
   display: 'grid',
   gap: '14px',
-  gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))',
+  gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 340px), 1fr))',
 });
 
 const dashboardRowsClass = css({

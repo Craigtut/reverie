@@ -1,3 +1,4 @@
+import { DeviceConnection } from './DeviceConnection';
 import { useState, type MouseEvent } from 'react';
 import { Warning, WarningOctagon, BookmarkSimple } from '@phosphor-icons/react';
 
@@ -8,18 +9,10 @@ import { useMinuteClock } from '../../hooks/useMinuteClock';
 import { useNavigationStore } from '../../store/navigationStore';
 import { peerAgentKind, remoteCell, remoteFollowingUp } from '../../store/peerNavigation';
 import { answerRemote, changeRemote } from '../../store/peerSessionEdits';
-import { useDevice } from '../../services/device';
 import { useLongPress } from '../../hooks/useLongPress';
 import { NavContextMenu, type NavMenuModel } from '../nav/NavContextMenu';
 import { remoteSessionActions } from '../nav/remoteSessionActions';
-import { SwipeRow } from '../nav/SwipeRow';
-import {
-  DASHBOARD_SECTIONS,
-  DashboardCountPills,
-  RailFrame,
-  RailRow,
-  SessionCard,
-} from '../dashboard';
+import { DASHBOARD_SECTIONS, RailFrame, SessionCard } from '../dashboard';
 import { ApprovalButtons } from '../session/ApprovalActions';
 import { Typography } from '../primitives/Typography';
 import { ViewerScreen } from './chrome';
@@ -35,8 +28,7 @@ function sectionIcon(key: SessionState) {
 }
 
 // Home on a phone or tablet: the desktop's attention router, fed by every
-// paired computer. Same sections, same cards and rows, with the computer's
-// name leading each card's context.
+// paired computer. Show the project and topic before the computer name.
 export function ViewerHome() {
   const trees = useDeviceTrees();
   useMinuteClock();
@@ -44,16 +36,22 @@ export function ViewerHome() {
   const open = useNavigationStore(s => s.openRemote);
   const openItem = ({ tree, session }: RemoteItem) =>
     open({ deviceId: tree.device.id, topicId: session.topicId, sessionId: session.id });
+  const online = trees.some(tree => tree.device.phase === 'online');
+  const unavailable = trees.filter(tree => tree.device.phase !== 'online');
   const any = SECTIONS.some(section => groups[section.key].length);
 
   return (
     <ViewerScreen title="Home">
-      <DashboardCountPills groups={groups} />
+      {online && <HomeCounts groups={groups} />}
+      {unavailable
+        .filter(tree => !online || tree.device.searching || tree.device.phase === 'connecting')
+        .map(({ device }) => (
+          <DeviceConnection key={device.id} device={device} />
+        ))}
       {any ? (
         SECTIONS.map(section => {
           const items = groups[section.key];
           if (!items.length) return null;
-          const rows = section.variant === 'strip' || section.variant === 'compact';
           return (
             <RailFrame
               key={section.key}
@@ -66,39 +64,66 @@ export function ViewerHome() {
               defaultCollapsed={section.defaultCollapsed}
               count={items.length}
             >
-              {items.map(item =>
-                rows ? (
-                  <RemoteRailRow
-                    key={item.session.id}
-                    item={item}
-                    tone={section.tone}
-                    showStatus={section.variant === 'strip'}
-                    onOpen={() => openItem(item)}
-                  />
-                ) : (
-                  <RemoteCard
-                    key={item.session.id}
-                    item={item}
-                    tone={section.tone}
-                    prominent={section.variant === 'prominent'}
-                    onOpen={() => openItem(item)}
-                  />
-                ),
-              )}
+              {items.map(item => (
+                <RemoteCard
+                  key={JSON.stringify([item.tree.device.id, item.session.id])}
+                  item={item}
+                  tone={section.tone}
+                  prominent={section.variant === 'prominent'}
+                  onOpen={() => openItem(item)}
+                />
+              ))}
             </RailFrame>
           );
         })
-      ) : (
+      ) : online && unavailable.length === 0 ? (
         <Typography variant="smallBody" tone="faint" className={emptyClass}>
           Nothing needs you right now.
         </Typography>
-      )}
+      ) : null}
+      {online &&
+        unavailable
+          .filter(tree => !tree.device.searching && tree.device.phase !== 'connecting')
+          .map(({ device }) => <DeviceConnection key={device.id} device={device} />)}
     </ViewerScreen>
   );
 }
 
-// Both Home item kinds share the session's actions: right-click or press and
-// hold opens its menu, and a row also swipes.
+function HomeCounts({ groups }: { groups: ReturnType<typeof groupRemoteSessions> }) {
+  const counts = [
+    [groups.active.length, 'Working', 'good'],
+    [groups.errored.length + groups.blocked.length, 'Attention', 'warn'],
+    [groups.finished.length, 'Ready', 'muted'],
+  ] as const;
+  return (
+    <div className={countsClass}>
+      {counts.map(([count, label, tone]) => (
+        <div key={label}>
+          <Typography variant="bodyAlt" tone={count ? tone : 'faint'}>
+            {count}
+          </Typography>
+          <Typography variant="caption" tone="muted">
+            {label}
+          </Typography>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+const countsClass = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  maxWidth: '420px',
+  fontVariantNumeric: 'tabular-nums',
+  whiteSpace: 'nowrap',
+  gap: '10px',
+  overflowX: 'auto',
+  '& > div': { display: 'flex', alignItems: 'center', gap: '6px' },
+});
+
+// Right-click or press and hold opens the session menu.
 function useItemMenu(item: RemoteItem) {
   const [renaming, setRenaming] = useState(false);
   const [menu, setMenu] = useState<NavMenuModel | null>(null);
@@ -111,7 +136,6 @@ function useItemMenu(item: RemoteItem) {
   const open = (x: number, y: number) =>
     setMenu({ x, y, title: session.title, items: actions.menu });
   return {
-    actions,
     renaming: online && renaming,
     rename: {
       onCommitRename: (title: string) => {
@@ -128,48 +152,6 @@ function useItemMenu(item: RemoteItem) {
     },
     sheet: online && menu ? <NavContextMenu model={menu} onClose={() => setMenu(null)} /> : null,
   };
-}
-
-function RemoteRailRow({
-  item,
-  tone,
-  showStatus,
-  onOpen,
-}: {
-  item: RemoteItem;
-  tone: (typeof SECTIONS)[number]['tone'];
-  showStatus: boolean;
-  onOpen: () => void;
-}) {
-  const { touch } = useDevice();
-  const menu = useItemMenu(item);
-  const row = (
-    <RailRow
-      sessionId={item.session.id}
-      agentKind={peerAgentKind(item.session.agent)}
-      title={item.session.title}
-      context={`${item.tree.device.name} · ${placeLabel(item)}`}
-      status={showStatus ? 'Working' : null}
-      followingUp={remoteFollowingUp(item.session)}
-      tone={tone}
-      renaming={menu.renaming}
-      onOpen={onOpen}
-      onContextMenu={menu.onContextMenu}
-      {...menu.rename}
-    />
-  );
-  return (
-    <>
-      {touch ? (
-        <SwipeRow actions={menu.actions.swipe} onHold={point => menu.open(point.x, point.y)}>
-          {row}
-        </SwipeRow>
-      ) : (
-        row
-      )}
-      {menu.sheet}
-    </>
-  );
 }
 
 function RemoteCard({
@@ -201,10 +183,11 @@ function RemoteCard({
       onContextMenuCapture={hold.onContextMenuCapture}
     >
       <SessionCard
+        touch
         sessionId={session.id}
         agentKind={peerAgentKind(session.agent)}
-        context={tree.device.name}
-        contextDetail={placeLabel(item)}
+        context={placeLabel(item)}
+        contextDetail={tree.device.name}
         title={session.title}
         cellState={remoteCell(session)}
         tone={tone}
@@ -245,5 +228,5 @@ function RemoteCard({
   );
 }
 
-const holdClass = css({ display: 'grid', WebkitTouchCallout: 'none' });
+const holdClass = css({ display: 'grid', minWidth: 0, WebkitTouchCallout: 'none' });
 const emptyClass = css({ padding: '40px 0', textAlign: 'center' });

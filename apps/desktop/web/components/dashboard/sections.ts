@@ -27,9 +27,7 @@ export interface DashboardSection {
   // Whether the rail collapses behind a disclosure, and its default state.
   collapsible?: boolean;
   defaultCollapsed?: boolean;
-  // Whether the Home surface shows this section. `fresh` is off the home (it lives
-  // in the nav) but still appears on the project and topic dashboards, which
-  // render every section.
+  // Projects and topics show all sections. Home omits fresh and idle sessions.
   home: boolean;
 }
 
@@ -70,7 +68,7 @@ export const DASHBOARD_SECTIONS: DashboardSection[] = [
     variant: 'compact',
     collapsible: true,
     defaultCollapsed: true,
-    home: true,
+    home: false,
   },
   { key: 'fresh', title: 'Fresh', tone: 'recent', variant: 'compact', home: false },
 ];

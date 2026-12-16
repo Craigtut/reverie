@@ -15,7 +15,7 @@ import type { CellSessionState } from '../../domain';
 // Cortex lime, Codex white); every at-rest state stays the muted icon gray it
 // inherits from the row, and the opacity tier below dims it (idle recedes most,
 // fresh sits at a quiet baseline, finished stays present). Consumers that pass no
-// `state` (the tab bar, dashboard, composer) render at full brand color.
+// `state` (the tab bar and composer) render at full brand color.
 export function AgentGlyph({ kind, state }: { kind: string; state?: CellSessionState }) {
   const brand = BRAND[kind] ?? CORTEX_PLACEHOLDER;
   const opacity = state ? GLYPH_PRESENCE[state] : 1;

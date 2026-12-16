@@ -160,6 +160,7 @@ const topicLabelClass = css({
 });
 
 const earlierToggleClass = css({
+  '[data-viewer] &': { minHeight: '48px' },
   display: 'flex',
   alignItems: 'center',
   gap: '6px',

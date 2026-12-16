@@ -1,3 +1,5 @@
+import { useDevice } from '../../services/device';
+import { DeviceConnection } from '../viewer/DeviceConnection';
 import { useEffect, useRef, useState } from 'react';
 import type { usePeerState } from '../../hooks/usePeerState';
 import type { DeviceTree } from '../../store/peerNavigation';
@@ -25,6 +27,8 @@ export function PeerTopicComposer({
 }) {
   const project = tree?.projects.find(item => item.id === projectId);
   const device = tree?.device;
+  const { role } = useDevice();
+  const disconnected = role === 'viewer' && device && device.phase !== 'online';
   const owner = device?.workspace?.machineId;
   const connection = tree?.control?.connection;
   const epoch = peers.state?.viewerEpoch;
@@ -123,14 +127,12 @@ export function PeerTopicComposer({
             }
           }}
         />
-        <Typography
-          role="status"
-          variant="smallBody"
-          tone={error || !available ? 'warn' : 'muted'}
-          className={leadClass}
-        >
-          {error || (!available ? device?.error || 'This project is unavailable.' : '')}
-        </Typography>
+        {disconnected && <DeviceConnection device={device} />}
+        {(error || (!available && !disconnected)) && (
+          <Typography role="status" variant="smallBody" tone="warn" className={leadClass}>
+            {error || device?.error || 'This project is unavailable.'}
+          </Typography>
+        )}
         <button
           type="submit"
           className={primaryComposerButtonClass}

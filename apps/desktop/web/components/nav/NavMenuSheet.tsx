@@ -1,3 +1,4 @@
+import { useBackLayer } from '../../hooks/useViewerBack';
 import { useEffect, useLayoutEffect, useRef } from 'react';
 
 import { css, cx } from '../../styled-system/css';
@@ -8,6 +9,7 @@ import type { NavMenuModel } from './NavContextMenu';
 // sheet that rises from the bottom edge with finger-sized rows. A tap on the
 // scrim or Cancel closes it.
 export function NavMenuSheet({ model, onClose }: { model: NavMenuModel; onClose: () => void }) {
+  useBackLayer(onClose);
   const sheetRef = useRef<HTMLDivElement | null>(null);
   // The sheet opens under a finger that is still down. Its lift must not count
   // as a tap on the scrim, so only a tap that starts on the scrim closes it.

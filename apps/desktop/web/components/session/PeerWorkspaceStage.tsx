@@ -1,3 +1,5 @@
+import { useDevice } from '../../services/device';
+import { DeviceConnection } from '../viewer/DeviceConnection';
 import { createPortal } from 'react-dom';
 import { useEffect, useLayoutEffect, useState } from 'react';
 import { flushSync } from 'react-dom';
@@ -119,6 +121,7 @@ export function PeerStage({
   const open = useNavigationStore(s => s.openRemote);
   const home = useNavigationStore(s => s.setSurfaceMode);
   const paletteOpen = usePaletteStore(s => s.paletteOpen);
+  const { role } = useDevice();
   const { device, control } = tree ?? {};
   const topic = tree?.topics.get(selection.topicId);
   const session = topic?.sessions.find(s => s.id === selection.sessionId);
@@ -258,6 +261,13 @@ export function PeerStage({
         },
       },
     });
+  }
+  if (role === 'viewer' && device && device.phase !== 'online') {
+    return (
+      <div className={center}>
+        <DeviceConnection device={device} />
+      </div>
+    );
   }
   if (viewerEpoch == null || device?.phase !== 'online' || !topic || !control) {
     return (
@@ -512,6 +522,7 @@ const statusClass = css({
   padding: '9px 14px',
 });
 const quietAction = css({
+  '[data-viewer] &': { minHeight: '44px', paddingInline: '16px' },
   padding: '6px 9px',
   cursor: 'pointer',
   borderRadius: '8px',

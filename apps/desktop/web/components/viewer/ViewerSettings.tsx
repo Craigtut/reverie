@@ -1,13 +1,14 @@
+import { connectionLabel } from './DeviceConnection';
 import { Desktop, DeviceMobile, Plus } from '@phosphor-icons/react';
 import { useState } from 'react';
 
-import { usePeerState } from '../../hooks/usePeerState';
+import { usePeerState, type PeerDevice } from '../../hooks/usePeerState';
 import { css } from '../../styled-system/css';
 import { primaryComposerButtonClass } from '../primitives/buttons';
 import { Typography } from '../primitives/Typography';
 import type { Grant } from '../settings/links/controller';
 import { ViewerRemoval } from './ViewerRemoval';
-import { ViewerScreen } from './chrome';
+import { ViewerScreen, listClass } from './chrome';
 import { PairFlow } from './pairing/PairFlow';
 import { usePairingPanel } from './pairing/usePairingPanel';
 
@@ -17,7 +18,7 @@ import { usePairingPanel } from './pairing/usePairingPanel';
 export function ViewerSettings() {
   const { panel, view } = usePairingPanel();
   const [adding, setAdding] = useState(false);
-  const localName = usePeerState().state?.localName;
+  const state = usePeerState().state;
   const { snapshot, busy, unavailable, pending, message } = view;
   const open = adding || !!pending;
   const disabled = busy || unavailable || !!snapshot?.uncertain;
@@ -39,7 +40,7 @@ export function ViewerSettings() {
               <DeviceMobile size={20} />
               <div className={nameClass}>
                 <Typography variant="body" truncate>
-                  <bdi>{localName || 'This device'}</bdi>
+                  <bdi>{state?.localName || 'This device'}</bdi>
                 </Typography>
                 <Typography variant="caption" tone="muted">
                   This device
@@ -53,7 +54,10 @@ export function ViewerSettings() {
                   <Typography variant="body" truncate>
                     <bdi>{grant.name}</bdi>
                   </Typography>
-                  <GrantStatus grant={grant} />
+                  <GrantStatus
+                    grant={grant}
+                    device={state?.devices.find(d => d.id === grant.pairing)}
+                  />
                 </div>
                 <ViewerRemoval
                   grant={grant}
@@ -99,7 +103,7 @@ export function ViewerSettings() {
   );
 }
 
-function GrantStatus({ grant }: { grant: Grant }) {
+function GrantStatus({ grant, device }: { grant: Grant; device?: PeerDevice }) {
   const [text, tone] = grant.suspended
     ? ([
         'Access suspended. Removal is unconfirmed and access may return after restart.',
@@ -109,9 +113,11 @@ function GrantStatus({ grant }: { grant: Grant }) {
       ? (['Different versions. Update both devices.', 'warn'] as const)
       : !grant.peerConfirmed
         ? (['Unfinished pairing. Remove it to start again.', 'warn'] as const)
-        : grant.connected
-          ? (['Online', 'good'] as const)
-          : (['Offline', 'faint'] as const);
+        : device
+          ? ([connectionLabel(device), device.phase === 'online' ? 'good' : 'muted'] as const)
+          : grant.connected
+            ? (['Online', 'good'] as const)
+            : (['Offline', 'muted'] as const);
   return (
     <Typography variant="caption" tone={tone}>
       {text}
@@ -120,15 +126,6 @@ function GrantStatus({ grant }: { grant: Grant }) {
 }
 
 const sectionClass = css({ display: 'flex', flexDirection: 'column', gap: '10px' });
-const listClass = css({
-  display: 'flex',
-  flexDirection: 'column',
-  borderRadius: '14px',
-  border: '1px solid var(--line)',
-  background: 'color-mix(in srgb, var(--surface-1) 78%, transparent)',
-  overflow: 'hidden',
-  '& > * + *': { borderTop: '1px solid var(--line-faint)' },
-});
 const rowClass = css({
   display: 'flex',
   alignItems: 'center',
@@ -137,5 +134,5 @@ const rowClass = css({
   padding: '8px 10px 8px 14px',
   '& > svg': { color: 'var(--text-2)', flexShrink: 0 },
 });
-const nameClass = css({ flex: 1, minWidth: 0, display: 'grid' });
+const nameClass = css({ flex: 1, minWidth: 0, display: 'grid', overflowWrap: 'anywhere' });
 const addClass = css({ alignSelf: 'flex-start', height: '44px', padding: '0 18px' });

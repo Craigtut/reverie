@@ -358,6 +358,7 @@ const tabClass = css({
   display: 'inline-flex',
   alignItems: 'center',
   height: '28px',
+  '[data-viewer] &': { minHeight: '44px', paddingInline: '8px' },
   padding: '0 14px',
   borderRadius: '999px',
   border: '0',

@@ -60,25 +60,6 @@ export function DashboardSurface({
   const homeSections = DASHBOARD_SECTIONS.filter(section => section.home);
   const hasHomeContent = homeSections.some(section => groups[section.key].length > 0);
 
-  // When idle is the only tier with anything in it, nothing needs you and nothing
-  // is running: a collapsed idle chip pinned to the top-left reads as a broken,
-  // empty page rather than the calm state it actually is. So in that case we drop
-  // into a quiet layout: the content centers in the body and the idle list opens
-  // in place, so your resting work is right there to pick up. Idle stays collapsed
-  // only when it has higher tiers above it to defer to.
-  const nonEmptyHomeSections = homeSections.filter(section => groups[section.key].length > 0);
-  const calmIdleOnly = nonEmptyHomeSections.length === 1 && nonEmptyHomeSections[0].key === 'idle';
-  const renderedSections = calmIdleOnly
-    ? homeSections.map(section =>
-        // In the quiet layout the idle rail is the whole screen, so render it as a
-        // plain, always-open list (no collapse control to fold the page back to
-        // empty).
-        section.key === 'idle'
-          ? { ...section, collapsible: false, defaultCollapsed: false }
-          : section,
-      )
-    : homeSections;
-
   if (shell.sessions.length === 0) {
     return (
       <EmptyState
@@ -106,8 +87,7 @@ export function DashboardSurface({
             You're all caught up
           </Typography>
           <Typography as="p" variant="smallBody" tone="faint" align="center">
-            Nothing open right now. Closed sessions are kept in each focus's history, where you can
-            restore them anytime.
+            Nothing needs you right now. Find past sessions in Recent or browse your projects.
           </Typography>
           <button
             type="button"
@@ -151,39 +131,16 @@ export function DashboardSurface({
           <DashboardCountPills groups={groups} />
         </header>
 
-        {calmIdleOnly ? (
-          <div className={calmBodyClass} data-testid="dashboard-quiet">
-            <div className={calmHeadingClass}>
-              <Typography as="h2" variant="subtitle" tone="default" align="center">
-                Everything's quiet
-              </Typography>
-              <Typography as="p" variant="smallBody" tone="faint" align="center">
-                Nothing needs you right now. Pick up a resting session below whenever you're ready.
-              </Typography>
-            </div>
-            <DashboardStateRails
-              groups={groups}
-              shell={shell}
-              bindings={sessionTerminalBindings}
-              cortexActivity={cortexActivity}
-              sessionTimelines={sessionTimelines}
-              sessionActions={sessionActions}
-              onOpenSession={onOpenSession}
-              sections={renderedSections}
-            />
-          </div>
-        ) : (
-          <DashboardStateRails
-            groups={groups}
-            shell={shell}
-            bindings={sessionTerminalBindings}
-            cortexActivity={cortexActivity}
-            sessionTimelines={sessionTimelines}
-            sessionActions={sessionActions}
-            onOpenSession={onOpenSession}
-            sections={homeSections}
-          />
-        )}
+        <DashboardStateRails
+          groups={groups}
+          shell={shell}
+          bindings={sessionTerminalBindings}
+          cortexActivity={cortexActivity}
+          sessionTimelines={sessionTimelines}
+          sessionActions={sessionActions}
+          onOpenSession={onOpenSession}
+          sections={homeSections}
+        />
       </motion.div>
     </div>
   );
@@ -213,31 +170,6 @@ const dashboardContentClass = css({
   display: 'flex',
   flexDirection: 'column',
   gap: '28px',
-});
-
-// The quiet (idle-only) body. `marginBlock: auto` centers it in the space below
-// the header when the list is short, and collapses to 0 (so the parent simply
-// scrolls, never clipping the top) when a long idle list overflows. The generous
-// `paddingTop` and `gap` are deliberate: when nothing needs you, the "everything's
-// quiet" heading gets real breathing room above it and a wide margin down to the
-// resting list, so the state reads calm rather than crowded.
-const calmBodyClass = css({
-  marginBlock: 'auto',
-  display: 'flex',
-  flexDirection: 'column',
-  paddingTop: '72px',
-  gap: '94px',
-  width: '100%',
-});
-
-const calmHeadingClass = css({
-  display: 'flex',
-  flexDirection: 'column',
-  gap: '6px',
-  maxWidth: '460px',
-  marginInline: 'auto',
-  textAlign: 'center',
-  '& p': { margin: 0 },
 });
 
 const dashboardHeaderClass = css({

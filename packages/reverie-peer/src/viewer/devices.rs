@@ -20,6 +20,8 @@ pub struct Devices {
 struct Device {
     id: Uuid,
     name: String,
+    #[serde(rename = "retryScheduled")]
+    retry_scheduled: bool,
     #[serde(flatten)]
     view: Viewing,
 }
@@ -48,9 +50,7 @@ impl Devices {
             if machine.kind != DeviceKind::Desktop {
                 continue;
             }
-            let mut view = viewer(grant.pairing)
-                .map(|v| v.view())
-                .unwrap_or_default();
+            let mut view = viewer(grant.pairing).map(|v| v.view()).unwrap_or_default();
             if grant.suspended
                 || snapshot.version_mismatch(grant.pairing)
                 || !snapshot.is_connected(grant.pairing)
@@ -66,11 +66,18 @@ impl Devices {
                         Phase::Incompatible,
                         Some("Update both devices to the same version."),
                     )
+                } else if snapshot.is_connecting(grant.pairing) {
+                    (Phase::Connecting, None)
                 } else {
                     (Phase::Offline, None)
                 };
+            } else if view.phase == Phase::Offline && view.error.is_none() {
+                // Link accepted, still waiting for the first usable workspace.
+                view.phase = Phase::Connecting;
             }
             devices.devices.push(Device {
+                retry_scheduled: view.phase == Phase::Offline
+                    && snapshot.retry_scheduled(grant.pairing),
                 id: Uuid::from_bytes(*grant.pairing.as_bytes()),
                 name: name.to_owned(),
                 view,

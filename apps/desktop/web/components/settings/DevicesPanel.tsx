@@ -1,3 +1,4 @@
+import { useBackLayer } from '../../hooks/useViewerBack';
 import { lazy, Suspense, useState } from 'react';
 import { usePeerState } from '../../hooks/usePeerState';
 import { css } from '../../styled-system/css';
@@ -61,6 +62,7 @@ export function DeviceRecovery({
   local = 'computer',
 }: Actions & { token?: string; message?: string | null; local?: keyof typeof COPY }) {
   const [confirm, setConfirm] = useState(false);
+  useBackLayer(local === 'viewer' && confirm ? () => setConfirm(false) : null);
   return (
     <section className={group} aria-labelledby="devices-recovery">
       <Typography as="h2" id="devices-recovery" variant="smallBodyAlt">

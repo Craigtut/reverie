@@ -5,6 +5,8 @@ import { css, cx } from '../../styled-system/css';
 import { liveHaloClass } from '../glyphs';
 import {
   agentTabLabel,
+  cellStateFor,
+  type CellSessionState,
   isFollowingUp,
   plainLanguageStatus,
   relativeTimeFromSeconds,
@@ -67,6 +69,7 @@ export function SessionRailRow({
     <RailRow
       sessionId={session.id}
       agentKind={session.agentKind}
+      cellState={cellStateFor(session, isBound, activity)}
       title={agentTabLabel(session)}
       context={project ? `${project} · ${topic}` : topic}
       status={statusText}
@@ -88,6 +91,7 @@ export function SessionRailRow({
 export function RailRow({
   sessionId,
   agentKind,
+  cellState,
   title,
   context,
   status,
@@ -103,6 +107,7 @@ export function RailRow({
 }: {
   sessionId: string;
   agentKind: string;
+  cellState: CellSessionState;
   title: string;
   context: string;
   status?: string | null;
@@ -141,7 +146,7 @@ export function RailRow({
         style={{ background: statusDotColor(tone) }}
       />
       <span className={rowGlyphClass}>
-        <AgentGlyph kind={agentKind} />
+        <AgentGlyph kind={agentKind} state={cellState} />
       </span>
       {renaming && onCommitRename && onCancelRename ? (
         <InlineRename

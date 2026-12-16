@@ -74,12 +74,6 @@ impl PhoneLinks {
         }
         Ok(())
     }
-
-    fn devices(&self, name: String) -> Devices {
-        Devices::list(name, &self.node().status().snapshot(), |id: PairingId| {
-            self.sessions.viewer(id)
-        })
-    }
 }
 
 // Debug builds only: the node's state changes, without addresses or keys,
@@ -166,6 +160,8 @@ pub(crate) struct PeerSnapshot {
     viewer_epoch: u32,
     #[serde(flatten)]
     devices: Devices,
+    checking: bool,
+    discovering: bool,
     load_failed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     reset_token: Option<Uuid>,
@@ -177,23 +173,32 @@ pub(crate) fn peer_state(
     viewers: State<'_, Viewers>,
 ) -> Result<PeerSnapshot, String> {
     let viewer_epoch = *viewers.check(&window)?;
+    let installed = window.state::<Installed>();
+    let checking = installed.checking();
     if let Some(links) = window.try_state::<PhoneLinks>() {
         let stopped = links.running().is_err();
+        let snapshot = links.node().status().snapshot();
         return Ok(PeerSnapshot {
             viewer_epoch,
             devices: if stopped {
                 Devices::empty(local_name(), Some(STOPPED))
             } else {
-                links.devices(local_name())
+                Devices::list(local_name(), &snapshot, |id: PairingId| {
+                    links.sessions.viewer(id)
+                })
             },
+            checking: false,
+            discovering: !stopped && snapshot.discovering,
             load_failed: stopped,
             reset_token: None,
         });
     }
-    let failure = window.state::<Installed>().failure();
+    let failure = installed.failure();
     Ok(PeerSnapshot {
         viewer_epoch,
         devices: Devices::empty(local_name(), failure.map(|(message, _)| message)),
+        checking,
+        discovering: false,
         load_failed: failure.is_some(),
         reset_token: failure.and_then(|(_, token)| token),
     })

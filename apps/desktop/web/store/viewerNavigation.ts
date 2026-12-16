@@ -15,6 +15,8 @@ export type BrowseRoute =
 
 interface ViewerNavigationState {
   tab: ViewerTab;
+  history: ViewerTab[];
+  previousTab: () => void;
   // The Projects drill-down, root first. Empty shows every paired computer.
   browse: BrowseRoute[];
   setTab: (tab: ViewerTab) => void;
@@ -24,14 +26,27 @@ interface ViewerNavigationState {
 
 export const useViewerNavigation = create<ViewerNavigationState>(set => ({
   tab: 'home',
+  history: [],
   browse: [],
   // Tapping the current tab again returns to its root, as native tab bars do.
-  setTab: tab => set(s => (s.tab === tab ? { browse: [] } : { tab })),
+  setTab: tab =>
+    set(s => {
+      if (s.tab === tab) return tab === 'projects' ? { browse: [] } : s;
+      // Home is the root. Visit each other tab at most once on the way back.
+      const history = tab === 'home' ? [] : [...s.history.filter(t => t !== tab), s.tab];
+      return { tab, history };
+    }),
+  previousTab: () =>
+    set(s => ({
+      tab: s.history.at(-1) ?? 'home',
+      history: s.history.slice(0, -1),
+    })),
   push: route => set(s => ({ browse: [...s.browse, route] })),
   pop: () => set(s => ({ browse: s.browse.slice(0, -1) })),
 }));
 
 preserveStoreAcrossHmr(useViewerNavigation, import.meta.hot, s => ({
   tab: s.tab,
+  history: s.history,
   browse: s.browse,
 }));

@@ -101,6 +101,7 @@ async fn i5_i9_last_hint_survives_capacity_deferral_and_duplicate_sightings() {
             tokio::time::advance(Duration::from_secs(10)).await;
         }
         assert!(reconnect.finished(&dial));
+        assert_eq!(reconnect.progress(peer), Some(Progress::Waiting));
         let deadline = reconnect.peers[&peer].due.unwrap();
         assert!(deadline >= Instant::now() + Duration::from_secs(1));
         for _ in 0..4 {
@@ -184,9 +185,11 @@ async fn i5_discovery_cannot_replace_a_grant_or_bypass_backoff_after_refusal() {
     let sighting = [false_hint, mapped, false_hint];
     routes.discovered(&trust, &target, &sighting).unwrap();
     reconnect.prompt(peer, false).unwrap();
+    assert_eq!(reconnect.progress(peer), Some(Progress::Connecting));
     for seconds in [1, 2, 4, 8] {
         let dial = reconnect.due(Role::DialOnly, &trust, &routes).unwrap();
         assert_eq!(dial.target.peer, peer);
+        assert_eq!(reconnect.progress(peer), Some(Progress::Connecting));
         assert_eq!(dial.route, false_hint);
         assert_eq!(routes.candidates(&trust, peer).unwrap(), [false_hint]);
         // Finish without delivery to model a refused destination.
@@ -202,6 +205,7 @@ async fn i5_discovery_cannot_replace_a_grant_or_bypass_backoff_after_refusal() {
     routes.discovered(&trust, &target, &[]).unwrap();
     assert!(reconnect.due(Role::DialOnly, &trust, &routes).is_none());
     assert!(reconnect.connected().is_empty());
+    assert_eq!(reconnect.progress(peer), None);
     trust.recheck(&grant).unwrap();
     assert_eq!(trust.status().borrow().revision, 7);
     drop(trust);

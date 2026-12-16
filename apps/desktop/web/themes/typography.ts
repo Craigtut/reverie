@@ -23,6 +23,16 @@ export type TypographyVariant =
   | 'caption'
   | 'tiny';
 
+// A viewer uses the same ramp with a 16px reading size and 14px captions.
+// Keep large headings and the independent terminal grid at their own sizes.
+export const touchVariants: Partial<Record<TypographyVariant, TypographyVariant>> = {
+  tiny: 'caption',
+  caption: 'smallBody',
+  smallBody: 'body',
+  smallBodyMedium: 'body',
+  smallBodyAlt: 'bodyAlt',
+};
+
 export interface TypeStyle {
   fontSize: string;
   lineHeight: string;

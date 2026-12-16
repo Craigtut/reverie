@@ -1,3 +1,4 @@
+import { Waiting } from '../../primitives/Waiting';
 import { useEffect, useState } from 'react';
 
 import {
@@ -10,7 +11,7 @@ import {
 import { css, cx } from '../../../styled-system/css';
 import { Typography } from '../../primitives/Typography';
 import { glassClass } from '../chrome';
-import { PairScreen, Waiting, bigButton, bigLineButton } from './PairScreen';
+import { PairScreen, bigButton, bigLineButton } from './PairScreen';
 
 type Stage = 'starting' | 'scanning' | 'sent' | 'denied' | 'invalid' | 'failed';
 

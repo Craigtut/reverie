@@ -97,6 +97,12 @@ pub(super) struct Outbound {
     pub(super) cancel: CancellationToken,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Progress {
+    Connecting,
+    Waiting,
+}
+
 impl Reconnect {
     pub(super) fn synchronize(&mut self, trust: &Trust, local: PeerId, role: Role) {
         self.peers.retain(|peer, _| trust.grant(*peer).is_ok());
@@ -113,6 +119,25 @@ impl Reconnect {
                 Duration::ZERO
             };
         }
+    }
+
+    // Display only. Include the initial arbitration delay, but distinguish
+    // waiting after a failed attempt so the UI can offer an explicit retry.
+    pub(super) fn progress(&self, peer: PeerId) -> Option<Progress> {
+        let plan = self.peers.get(&peer)?;
+        if plan.connected() {
+            return None;
+        }
+        if plan.pending.is_some() {
+            return Some(Progress::Connecting);
+        }
+        plan.due.map(|_| {
+            if plan.failures > 0 || !plan.tried.is_empty() || plan.retry.is_some() {
+                Progress::Waiting
+            } else {
+                Progress::Connecting
+            }
+        })
     }
 
     pub(super) fn connected(&self) -> Vec<PairingId> {

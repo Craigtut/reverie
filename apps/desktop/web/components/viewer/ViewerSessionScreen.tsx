@@ -1,10 +1,10 @@
+import { viewerBack } from '../../hooks/useViewerBack';
 import { useState } from 'react';
 
 import { css } from '../../styled-system/css';
 import { useDeviceTrees } from '../../hooks/usePeerState';
-import { useNavigationStore } from '../../store/navigationStore';
 import type { RemoteRoute } from '../../store/peerNavigation';
-import { peerAgentKind } from '../../store/peerNavigation';
+import { peerAgentKind, remoteCell } from '../../store/peerNavigation';
 import { AgentGlyph } from '../glyphs';
 import { Typography } from '../primitives/Typography';
 import { PeerWorkspaceStage } from '../session/PeerWorkspaceStage';
@@ -14,7 +14,6 @@ import { GlassBackButton } from './chrome';
 // The stage is the desktop's PeerWorkspaceStage unchanged. The header is the
 // phone's: a glass back button and the session's name and place, no tab strip.
 export function ViewerSessionScreen({ selection }: { selection: RemoteRoute }) {
-  const back = useNavigationStore(s => s.setSurfaceMode);
   const [toolbar, setToolbar] = useState<HTMLElement | null>(null);
   const tree = useDeviceTrees().find(t => t.device.id === selection.deviceId);
   const topic = selection.topicId ? tree?.topics.get(selection.topicId) : undefined;
@@ -22,22 +21,26 @@ export function ViewerSessionScreen({ selection }: { selection: RemoteRoute }) {
   const project = selection.newTopicProjectId
     ? tree?.projects.find(p => p.id === selection.newTopicProjectId)
     : null;
-  const title = session?.title ?? (project ? 'New topic' : topic ? 'New session' : 'Session');
+  const title =
+    session?.title ??
+    (selection.sessionId ? 'Session' : selection.newTopicProjectId ? 'New topic' : 'New session');
   const place = [tree?.device.name, project?.name ?? topic?.label.replace(' / ', ' · ')]
     .filter(Boolean)
     .join(' · ');
   return (
     <section className={screenClass} aria-label={title}>
       <header className={headerClass}>
-        <GlassBackButton label="Back" onBack={() => back('dashboard')} />
+        <GlassBackButton label="Back" onBack={viewerBack} />
         <div className={titleClass}>
           <div className={nameClass}>
-            {session ? <AgentGlyph kind={peerAgentKind(session.agent)} /> : null}
+            {session ? (
+              <AgentGlyph kind={peerAgentKind(session.agent)} state={remoteCell(session)} />
+            ) : null}
             <Typography variant="bodyAlt" truncate>
               {title}
             </Typography>
           </div>
-          <Typography variant="caption" tone="faint" truncate>
+          <Typography variant="caption" tone="muted" truncate>
             {place}
           </Typography>
         </div>
@@ -65,6 +68,8 @@ const screenClass = css({
   gridTemplateRows: 'auto minmax(0, 1fr)',
 });
 const headerClass = css({
+  position: 'relative',
+  zIndex: 5,
   display: 'flex',
   alignItems: 'center',
   gap: '12px',
@@ -75,6 +80,8 @@ const nameClass = css({ display: 'flex', alignItems: 'center', gap: '7px', minWi
 const toolbarClass = css({ display: 'flex', alignItems: 'center', flexShrink: 0 });
 // Matches the desktop's remote surface, so the stage lays out the same.
 const stageClass = css({
+  // Keep floating terminal banners below the header's open settings panel.
+  isolation: 'isolate',
   position: 'relative',
   minHeight: 0,
   display: 'flex',

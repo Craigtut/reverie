@@ -120,6 +120,8 @@ pub struct Snapshot {
     pub connected: usize,
     pub(super) learned: Arc<std::collections::HashMap<PairingId, LearnedRoutes>>,
     online: Arc<[PairingId]>,
+    connecting: Arc<[PairingId]>,
+    retrying: Arc<[PairingId]>,
     incompatible: Arc<[PairingId]>,
     pub listening: bool,
     pub discovering: bool,
@@ -142,6 +144,15 @@ impl Snapshot {
     /// Display only. A link can close again before the caller uses it.
     pub fn is_connected(&self, pairing: PairingId) -> bool {
         self.online.contains(&pairing)
+    }
+
+    /// Display only, including the initial wait before a dial.
+    pub fn is_connecting(&self, pairing: PairingId) -> bool {
+        self.connecting.contains(&pairing)
+    }
+
+    pub fn retry_scheduled(&self, pairing: PairingId) -> bool {
+        self.retrying.contains(&pairing)
     }
 
     /// Only set on a local application's explicit rejection of a peer version.

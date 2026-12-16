@@ -31,6 +31,7 @@ export function SessionCard({
   cellState,
   tone,
   prominent = false,
+  touch = false,
   followingUp,
   activityStatus,
   caption,
@@ -54,6 +55,7 @@ export function SessionCard({
   // The "act now" tiers (errored / blocked) render heavier: wider columns, more
   // padding, and the home for the inline approve/deny actions.
   prominent?: boolean;
+  touch?: boolean;
   followingUp: boolean;
   activityStatus?: string;
   caption?: string | null;
@@ -66,6 +68,11 @@ export function SessionCard({
   onCommitRename?: (value: string) => void;
   onCancelRename?: () => void;
 }) {
+  const glyph = (
+    <span className={eyebrowGlyphClass}>
+      <AgentGlyph kind={agentKind} state={cellState} />
+    </span>
+  );
   // The card is a `role="button"` div rather than a native `<button>` so nested
   // controls (the connection chip, approval buttons) stay valid HTML with
   // unambiguous keyboard semantics.
@@ -74,6 +81,7 @@ export function SessionCard({
       role="button"
       tabIndex={0}
       className={dashboardCardClass}
+      data-touch={touch || undefined}
       data-tone={tone}
       data-prominent={prominent ? 'true' : undefined}
       data-activity-status={activityStatus ?? 'none'}
@@ -84,7 +92,7 @@ export function SessionCard({
       onKeyDown={event => {
         // While the inline editor is open it owns the keyboard (it stops its own
         // keys from bubbling); the card only opens on Enter/Space at rest.
-        if (renaming) return;
+        if (renaming || event.currentTarget !== event.target) return;
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault();
           onOpen();
@@ -92,11 +100,10 @@ export function SessionCard({
       }}
     >
       <div className={cardTopClass}>
+        {touch && glyph}
         <div className={cardMainClass}>
           <div className={cardEyebrowClass} data-testid="dashboard-card-context">
-            <span className={eyebrowGlyphClass}>
-              <AgentGlyph kind={agentKind} />
-            </span>
+            {!touch && glyph}
             <span className={metaContextClass}>
               <Typography as="span" variant="caption" tone="muted">
                 {context}
@@ -119,7 +126,7 @@ export function SessionCard({
           ) : (
             <Typography
               as="div"
-              variant="smallBody"
+              variant={touch ? 'bodyAlt' : 'smallBody'}
               tone="default"
               className={dashboardCardTitleClass}
             >
@@ -181,6 +188,16 @@ export function SessionCard({
 }
 
 const dashboardCardClass = css({
+  '&[data-touch]': {
+    background: 'var(--viewer-panel)',
+    borderColor: 'var(--line-strong)',
+    borderRadius: '16px',
+    padding: '15px',
+    '&[data-tone="attention"]': {
+      borderColor: 'color-mix(in srgb, var(--warn) 48%, var(--line))',
+    },
+    _active: { background: 'var(--surface-hi)' },
+  },
   position: 'relative',
   display: 'flex',
   flexDirection: 'column',
@@ -206,13 +223,13 @@ const dashboardCardClass = css({
   },
   // The act-now tiers read heavier: more padding and a warmer surface so they
   // sit above the quieter cards.
-  '&[data-prominent="true"]': {
+  '&[data-prominent="true"]:not([data-touch])': {
     gap: '12px',
     padding: '16px 17px',
     borderRadius: '15px',
     background: 'color-mix(in srgb, var(--surface-1) 88%, transparent)',
   },
-  '&[data-prominent="true"][data-tone="attention"]': {
+  '&[data-prominent="true"][data-tone="attention"]:not([data-touch])': {
     background: 'color-mix(in srgb, var(--warn) 6%, var(--surface-1) 86%)',
   },
 });
@@ -242,6 +259,7 @@ const cardFollowUpMarkClass = css({
 });
 
 const cardMainClass = css({
+  '[data-touch] &': { flexDirection: 'column-reverse' },
   flex: 1,
   minWidth: 0,
   display: 'flex',
@@ -258,6 +276,7 @@ const cardEyebrowClass = css({
 });
 
 const eyebrowGlyphClass = css({
+  '[data-touch] &': { marginTop: '1px', '& > span': { width: '22px', height: '22px' } },
   flexShrink: 0,
   display: 'inline-flex',
 });
@@ -279,6 +298,7 @@ const metaContextClass = css({
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
+  '[data-touch] &': { whiteSpace: 'normal', overflowWrap: 'anywhere', lineClamp: 2 },
 });
 
 const dashboardCardStatusClass = css({

@@ -1,3 +1,5 @@
+import { Waiting } from '../../primitives/Waiting';
+import { useBackLayer } from '../../../hooks/useViewerBack';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { cleanInvitation } from '../../../services/invitationScanner';
@@ -7,7 +9,7 @@ import { css } from '../../../styled-system/css';
 import { Typography } from '../../primitives/Typography';
 import { groupNumber, useComparison } from '../../settings/links/comparison';
 import type { Display, Panel } from '../../settings/links/controller';
-import { PairScreen, Waiting, bigButton, bigLineButton } from './PairScreen';
+import { PairScreen, bigButton, bigLineButton } from './PairScreen';
 import { ScanScreen } from './ScanScreen';
 import { usePairingPanel } from './usePairingPanel';
 
@@ -109,6 +111,17 @@ export function PairFlow({
     }
     onClose();
   }
+
+  const back =
+    entry === 'choose' && step !== 'choose' && !started
+      ? () => {
+          if (!busy) {
+            setSubmitted(false);
+            setStep('choose');
+          }
+        }
+      : onClose;
+  useBackLayer(pending ? () => void cancel() : back);
 
   function again() {
     setStarted(undefined);
@@ -278,11 +291,11 @@ export function PairFlow({
           setSubmitted(false);
           setStep('paste');
         }}
-        onClose={onClose}
+        onClose={back}
       />
     );
   if (step === 'paste')
-    return <PasteScreen busy={busy} error={joinError} onJoin={join} onBack={onClose} />;
+    return <PasteScreen busy={busy} error={joinError} onJoin={join} onBack={back} />;
   return (
     <PairScreen
       title="Add a device"

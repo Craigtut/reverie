@@ -1,3 +1,4 @@
+import { useBackLayer } from '../../hooks/useViewerBack';
 import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 
 import { css } from '../../styled-system/css';
@@ -42,6 +43,7 @@ export function SwipeRow({
   const swallowClick = useRef(false);
   const hold = useLongPress(point => onHold?.(point));
   const width = actions.length * ACTION_WIDTH;
+  const [revealed, setRevealed] = useState(false);
 
   function place(x: number, animate: boolean) {
     offset.current = x;
@@ -58,10 +60,12 @@ export function SwipeRow({
   const [close] = useState(
     () =>
       function close() {
+        setRevealed(false);
         place(0, true);
         if (closeOpenRow === close) closeOpenRow = null;
       },
   );
+  useBackLayer(revealed ? close : null);
   useEffect(
     () => () => {
       if (closeOpenRow === close) closeOpenRow = null;
@@ -105,6 +109,7 @@ export function SwipeRow({
     event.currentTarget.releasePointerCapture?.(event.pointerId);
     if (offset.current < -width / 2) {
       place(-width, true);
+      setRevealed(true);
       closeOpenRow = close;
     } else close();
   }
@@ -159,7 +164,11 @@ export function SwipeRow({
   );
 }
 
-const rootClass = css({ position: 'relative', overflow: 'hidden', borderRadius: '9px' });
+const rootClass = css({
+  position: 'relative',
+  overflow: 'hidden',
+  borderRadius: 'var(--swipe-radius, 9px)',
+});
 const actionsClass = css({
   position: 'absolute',
   top: 0,

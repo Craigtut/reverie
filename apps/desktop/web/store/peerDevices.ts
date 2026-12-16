@@ -94,6 +94,8 @@ export interface PeerWorkspace {
 export interface PeerDevice {
   id: string;
   name: string;
+  retryScheduled?: boolean;
+  searching?: boolean;
   phase: 'online' | 'offline' | 'connecting' | 'incompatible' | 'blocked';
   error?: string | null;
   workspace?: PeerWorkspace | null;
@@ -105,6 +107,8 @@ export interface PeerState {
   localName: string;
   linkStopped?: boolean;
   loadFailed?: boolean;
+  checking?: boolean;
+  discovering?: boolean;
   resetToken?: string;
   devices: PeerDevice[];
   error?: string | null;
@@ -169,12 +173,25 @@ export function watchPeerDevices() {
 async function read() {
   const current = revision;
   try {
-    const state = await invoke<PeerState>('peer_state');
+    let state = await invoke<PeerState>('peer_state');
     if (current !== revision) return;
     if (!Array.isArray(state.devices)) throw new Error('Unsupported device snapshot');
     // Most installations have no peers. Avoid re-rendering the sidebar on
     // every poll when nothing is paired and setup is idle.
     const previous = peerDevices.getState().state;
+    // The first poll on launch or wake can beat the saved routes. While
+    // discovery is running, allow one poll for those hints to arrive before
+    // reporting offline. Never hide an error, retry, or usable workspace.
+    if (state.discovering && previous?.viewerEpoch !== state.viewerEpoch) {
+      state = {
+        ...state,
+        devices: state.devices.map(device =>
+          device.phase === 'offline' && !device.retryScheduled && !device.error
+            ? { ...device, searching: true }
+            : device,
+        ),
+      };
+    }
     const idle =
       previous &&
       !previous.devices.length &&
@@ -185,7 +202,10 @@ async function read() {
       previous.loadFailed === state.loadFailed &&
       previous.resetToken === state.resetToken &&
       previous.error === state.error;
-    if (subscribers && !idle) peerDevices.setState({ state, unavailable: false });
+    // An installation check has no roster yet. Keep the initial loader or
+    // the current pairing flow mounted until the native read finishes.
+    if (subscribers && !idle && !state.checking)
+      peerDevices.setState({ state, unavailable: false });
   } catch {
     if (current !== revision) return;
     if (subscribers) peerDevices.setState({ state: null, unavailable: true });

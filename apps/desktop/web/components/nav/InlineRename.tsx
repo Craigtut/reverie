@@ -1,3 +1,4 @@
+import { useBackLayer } from '../../hooks/useViewerBack';
 import { useEffect, useRef, useState } from 'react';
 
 import { css, cx } from '../../styled-system/css';
@@ -50,6 +51,7 @@ export function InlineRename({
     onCancel();
   }
 
+  useBackLayer(cancel);
   return (
     <input
       ref={inputRef}

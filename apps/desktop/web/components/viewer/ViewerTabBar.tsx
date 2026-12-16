@@ -7,10 +7,10 @@ import { Typography } from '../primitives/Typography';
 import { glassClass } from './chrome';
 
 const TABS: { tab: ViewerTab; label: string; icon: ReactNode }[] = [
-  { tab: 'home', label: 'Home', icon: <House size={20} /> },
-  { tab: 'recent', label: 'Recent', icon: <ClockCounterClockwise size={20} /> },
-  { tab: 'projects', label: 'Projects', icon: <SquaresFour size={20} /> },
-  { tab: 'settings', label: 'Settings', icon: <GearSix size={20} /> },
+  { tab: 'home', label: 'Home', icon: <House size={22} /> },
+  { tab: 'recent', label: 'Recent', icon: <ClockCounterClockwise size={22} /> },
+  { tab: 'projects', label: 'Projects', icon: <SquaresFour size={22} /> },
+  { tab: 'settings', label: 'Settings', icon: <GearSix size={22} /> },
 ];
 
 // The phone's top level: a floating glass pill over the scrolling page. Home
@@ -59,7 +59,7 @@ const barClass = css({
 });
 const tabClass = css({
   flex: 1,
-  height: '52px',
+  height: '56px',
   borderRadius: '999px',
   display: 'flex',
   flexDirection: 'column',
@@ -68,7 +68,7 @@ const tabClass = css({
   gap: '3px',
   border: 0,
   background: 'transparent',
-  color: 'var(--text-3)',
+  color: 'var(--text-2)',
   cursor: 'pointer',
   transition: 'background 140ms ease, color 140ms ease',
   '&[aria-current="page"]': {

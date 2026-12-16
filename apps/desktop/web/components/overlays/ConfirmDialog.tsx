@@ -145,6 +145,7 @@ const bodyClass = css({
 });
 
 const actionsClass = css({
+  '@media (pointer: coarse)': { flexWrap: 'wrap', '& button': { minHeight: '46px' } },
   position: 'relative',
   zIndex: 2,
   display: 'flex',

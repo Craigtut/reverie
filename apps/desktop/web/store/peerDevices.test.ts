@@ -67,6 +67,23 @@ describe('shared peer snapshots', () => {
     vi.useRealTimers();
   });
 
+  it('keeps startup distinct from unpaired and shows discovery until the next snapshot', async () => {
+    const offline = {
+      ...empty,
+      discovering: true,
+      devices: [{ id: 'a', name: 'A', phase: 'offline' }],
+    };
+    ipc.mockResolvedValueOnce({ ...empty, checking: true }).mockResolvedValue(offline);
+    const stop = watchPeerDevices();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(peerDevices.getState().state).toBeNull();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(peerDevices.getState().state?.devices[0].searching).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(peerDevices.getState().state?.devices[0].searching).toBeFalsy();
+    stop?.();
+  });
+
   it('shares one poll through a StrictMode remount and stops after the last subscriber', async () => {
     watchPeerDevices()?.();
     const sidebar = watchPeerDevices();

@@ -28,7 +28,15 @@ export interface LocalRecent {
 // and Projects (the whole tree). Both navigate the same stage. Only the local
 // tree accepts workspace drops. A viewer (phone or tablet) has no local
 // workspace: it passes no `local` and shows paired computers only.
-export function SidebarViews({ children, local }: { local?: LocalRecent; children?: ReactNode }) {
+export function SidebarViews({
+  children,
+  local,
+  disconnected,
+}: {
+  local?: LocalRecent;
+  children?: ReactNode;
+  disconnected?: (device: DeviceTree['device']) => ReactNode;
+}) {
   const peers = usePeerState();
   const trees = useDeviceTrees();
   const roster =
@@ -158,15 +166,19 @@ export function SidebarViews({ children, local }: { local?: LocalRecent; childre
                 {trees.length ? (
                   <>
                     {local ? <DeviceGroup name={localName}>{localRecent}</DeviceGroup> : null}
-                    {remote.map(device => (
-                      <DeviceGroup
-                        key={device.tree.device.id}
-                        name={device.tree.device.name}
-                        phase={device.tree.device.phase}
-                      >
-                        <RemoteRecent {...device} open={open} />
-                      </DeviceGroup>
-                    ))}
+                    {remote.map(device =>
+                      disconnected && device.tree.device.phase !== 'online' ? (
+                        disconnected(device.tree.device)
+                      ) : (
+                        <DeviceGroup
+                          key={device.tree.device.id}
+                          name={device.tree.device.name}
+                          phase={device.tree.device.phase}
+                        >
+                          <RemoteRecent {...device} open={open} />
+                        </DeviceGroup>
+                      ),
+                    )}
                   </>
                 ) : (
                   localRecent
@@ -187,9 +199,13 @@ export function SidebarViews({ children, local }: { local?: LocalRecent; childre
               ) : (
                 children
               )}
-              {trees.map(tree => (
-                <RemoteProjects key={tree.device.id} tree={tree} open={open} />
-              ))}
+              {trees.map(tree =>
+                disconnected && tree.device.phase !== 'online' ? (
+                  disconnected(tree.device)
+                ) : (
+                  <RemoteProjects key={tree.device.id} tree={tree} open={open} />
+                ),
+              )}
             </div>
           </div>
         </div>

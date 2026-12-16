@@ -208,10 +208,22 @@ function workstation(): PeerDevice {
 let state: PeerState | null = null;
 
 function current(): PeerState {
+  const paired = new URLSearchParams(window.location.search).get('paired');
   state ??= {
     viewerEpoch: 1,
     localName: 'Demo phone',
-    devices: startsUnpaired() ? [] : [demoDesktop(), demoLaptop(), workstation()],
+    discovering: paired === 'offline',
+    devices: startsUnpaired()
+      ? []
+      : paired === 'connecting' || paired === 'offline' || paired === 'retrying'
+        ? [
+            {
+              ...workstation(),
+              phase: paired === 'connecting' ? 'connecting' : 'offline',
+              retryScheduled: paired === 'retrying',
+            },
+          ]
+        : [demoDesktop(), demoLaptop(), workstation()],
   };
   return state;
 }
@@ -317,6 +329,20 @@ export async function invokeViewerFixture<T>(
   switch (name) {
     case 'peer_state':
       return structuredClone(current()) as T;
+    case 'peer_retry': {
+      const device = current().devices.find(d => d.id === args?.id);
+      if (device) {
+        device.phase = 'connecting';
+        device.retryScheduled = false;
+        setTimeout(() => {
+          const sample = demoLaptop();
+          if (!sample.workspace) return;
+          sample.workspace.machineId = device.id;
+          Object.assign(device, { phase: 'online', workspace: sample.workspace });
+        }, 2000);
+      }
+      return undefined as T;
+    }
     case 'peer_command':
       command((args as { request: Request }).request);
       return undefined as T;

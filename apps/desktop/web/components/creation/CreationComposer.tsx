@@ -606,6 +606,7 @@ export const composerScrollClass = css({
   justifyItems: 'center',
   alignContent: 'start',
   padding: '64px 26px 48px',
+  '@media (max-width: 639px)': { padding: '24px 18px 40px' },
 });
 
 export const composerColumnClass = css({
@@ -616,6 +617,8 @@ export const composerColumnClass = css({
 });
 
 export const eyebrowClass = css({
+  // The compact viewer already shows the destination in the phone header.
+  '[data-layout="compact"] &': { display: 'none' },
   display: 'inline-flex',
   alignItems: 'center',
   gap: '8px',
@@ -780,6 +783,7 @@ const emptyHelpClass = css({ display: 'grid', gap: '10px' });
 const optionsClass = css({ marginTop: '6px', display: 'grid', gap: '10px' });
 
 const optionsToggleClass = css({
+  '@media (pointer: coarse)': { minHeight: '48px' },
   display: 'inline-flex',
   alignItems: 'center',
   gap: '7px',
@@ -807,6 +811,7 @@ const optionsBodyClass = css({
 });
 
 export const cancelLinkClass = css({
+  '@media (pointer: coarse)': { minHeight: '48px' },
   // Centered when it stands alone (topic/session); the project footer overrides
   // placement via flex space-between. No marginTop so it sits flush with the
   // Add project button in that footer row.

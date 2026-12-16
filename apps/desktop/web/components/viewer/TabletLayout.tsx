@@ -1,3 +1,5 @@
+import { DeviceConnection } from './DeviceConnection';
+import { useBackLayer } from '../../hooks/useViewerBack';
 import { GearSix, House, SidebarSimple } from '@phosphor-icons/react';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
@@ -39,6 +41,7 @@ export function TabletLayout({ medium }: { medium: boolean }) {
     setTab(next);
     setSheetOpen(false);
   };
+  useBackLayer(medium && sheetOpen ? () => setSheetOpen(false) : null);
   // Opening something from the sheet closes it.
   useEffect(() => {
     if (selection) setSheetOpen(false);
@@ -148,7 +151,7 @@ function Sidebar({
   return (
     <aside className={cx(rimLitPanelClass, sidebarClass, className)} aria-label="Sidebar">
       {header ? <div className={headerClass}>{header}</div> : <div className={sheetTopClass} />}
-      <SidebarViews />
+      <SidebarViews disconnected={device => <DeviceConnection key={device.id} device={device} />} />
       {onSettings ? (
         <div className={footerClass}>
           <button

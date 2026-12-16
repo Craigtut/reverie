@@ -1,3 +1,4 @@
+import { useBackLayer } from '../../hooks/useViewerBack';
 import { ShieldWarning } from '@phosphor-icons/react';
 import { useRef, useState } from 'react';
 import { inheritLaunchPolicy, PERMISSION_LABELS } from '../../domain';
@@ -21,6 +22,7 @@ export function SessionLaunchPolicy({
 }) {
   const detailsRef = useRef<HTMLDetailsElement>(null);
   const summaryRef = useRef<HTMLElement>(null);
+  const [expanded, setExpanded] = useState(false);
   const [draft, setDraft] = useState(value);
   const effective = inheritLaunchPolicy(value, inherited);
   const label = PERMISSION_LABELS[effective.permission ?? 'ask'];
@@ -32,11 +34,13 @@ export function SessionLaunchPolicy({
     summaryRef.current?.focus();
   }
 
+  useBackLayer(expanded ? close : null);
   return (
     <details
       className={detailsClass}
       ref={detailsRef}
       onToggle={event => {
+        setExpanded(event.currentTarget.open);
         if (event.currentTarget.open) setDraft(value);
       }}
       onBlur={event => {
@@ -100,6 +104,7 @@ const detailsClass = css({
 });
 
 const summaryClass = css({
+  '[data-viewer] &': { minHeight: '44px' },
   listStyle: 'none',
   '&::-webkit-details-marker': { display: 'none' },
   display: 'flex',
@@ -119,6 +124,11 @@ const summaryClass = css({
 });
 
 const panelClass = css({
+  '[data-viewer] &': {
+    width: 'min(320px,calc(100vw - 32px))',
+    maxHeight: 'calc(100dvh - 120px)',
+    overflowY: 'auto',
+  },
   position: 'absolute',
   top: 'calc(100% + 6px)',
   right: 0,
@@ -133,6 +143,7 @@ const panelClass = css({
 });
 
 const applyClass = css({
+  '[data-viewer] &': { minHeight: '44px', minWidth: '88px' },
   justifySelf: 'end',
   padding: '3px 9px',
   border: '1px solid var(--line)',

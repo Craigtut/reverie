@@ -41,4 +41,4 @@ export function ViewerRemoval({ grant, panel, busy, uncertain }: Props) {
   );
 }
 
-const removeClass = css({ height: '40px', padding: '0 14px', flex: 'none' });
+const removeClass = css({ minHeight: '44px', padding: '0 14px', flex: 'none' });

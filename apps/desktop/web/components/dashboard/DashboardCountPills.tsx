@@ -11,7 +11,9 @@ import { Typography } from '../primitives/Typography';
 // Only the bucket sizes matter, so local and remote sessions both fit.
 export function DashboardCountPills({
   groups,
+  showIdle = false,
 }: {
+  showIdle?: boolean;
   groups: Record<SessionState, readonly unknown[]>;
 }) {
   // "Need attention" rolls the two act-now tiers (errored + blocked) into one
@@ -68,16 +70,18 @@ export function DashboardCountPills({
           {groups.followup.length} following up
         </Typography>
       ) : null}
-      <Typography
-        as="span"
-        variant="caption"
-        tone="muted"
-        data-tone="recent"
-        data-testid="dashboard-recent-count"
-      >
-        <i style={{ background: 'var(--text-4)' }} />
-        {groups.idle.length} idle
-      </Typography>
+      {showIdle && (
+        <Typography
+          as="span"
+          variant="caption"
+          tone="muted"
+          data-tone="recent"
+          data-testid="dashboard-recent-count"
+        >
+          <i style={{ background: 'var(--text-4)' }} />
+          {groups.idle.length} idle
+        </Typography>
+      )}
     </div>
   );
 }

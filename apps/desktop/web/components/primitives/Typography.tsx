@@ -1,7 +1,14 @@
-import type { CSSProperties, ElementType, HTMLAttributes, ReactNode } from 'react';
+import {
+  createContext,
+  useContext,
+  type CSSProperties,
+  type ElementType,
+  type HTMLAttributes,
+  type ReactNode,
+} from 'react';
 
 import { css } from '../../styled-system/css';
-import { typeScale, type TypographyVariant } from '../../themes/typography';
+import { touchVariants, typeScale, type TypographyVariant } from '../../themes/typography';
 
 // The single text primitive for the app. Visual size is decoupled from the
 // rendered element: pick a `variant` for the ramp step and `as` for semantics
@@ -47,6 +54,8 @@ export interface TypographyProps extends Omit<HTMLAttributes<HTMLElement>, 'colo
   children?: ReactNode;
 }
 
+export const TouchTypography = createContext(false);
+
 export function Typography({
   variant = 'body',
   as,
@@ -61,7 +70,8 @@ export function Typography({
   ...rest
 }: TypographyProps) {
   const Component = (as ?? 'span') as ElementType;
-  const scale = typeScale[variant];
+  const touch = useContext(TouchTypography);
+  const scale = typeScale[touch ? (touchVariants[variant] ?? variant) : variant];
 
   const composedStyle: CSSProperties = {
     fontSize: scale.fontSize,

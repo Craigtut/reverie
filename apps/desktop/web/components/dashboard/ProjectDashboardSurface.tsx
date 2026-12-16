@@ -109,7 +109,7 @@ export function ProjectDashboardSurface({
               {sessions.length === 1 ? 'session' : 'sessions'}
             </Typography>
           </div>
-          <DashboardCountPills groups={groups} />
+          <DashboardCountPills groups={groups} showIdle />
         </header>
 
         {project.folderMissing ? (
