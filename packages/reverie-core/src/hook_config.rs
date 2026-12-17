@@ -105,16 +105,32 @@ pub fn write_claude_settings(
     config_dir: &Path,
     hook_url: &str,
     inline_settings: Option<&str>,
+    wake_helper: Option<&Path>,
 ) -> Result<WrittenHookConfig> {
     let mut settings: serde_json::Map<String, serde_json::Value> = inline_settings
         .map(serde_json::from_str)
         .transpose()
         .context("decoding inline Claude Code settings")?
         .unwrap_or_default();
-    settings.insert(
-        "hooks".to_owned(),
-        serde_json::to_value(build_claude_settings(hook_url).hooks)?,
-    );
+    let mut hooks = build_claude_settings(hook_url).hooks;
+    if let Some(path) = wake_helper.and_then(Path::to_str) {
+        let quoted = path.replace('\'', r#"'"'"'"#);
+        for event in ["SessionStart", "Stop"] {
+            hooks
+                .get_mut(event)
+                .expect("lifecycle hook")
+                .push(ClaudeMatcherGroup {
+                    matcher: None,
+                    hooks: vec![ClaudeHookEntry::Command {
+                        command: format!("'{quoted}' --claude-wake"),
+                        timeout: 86400,
+                        background: true,
+                        async_rewake: true,
+                    }],
+                });
+        }
+    }
+    settings.insert("hooks".to_owned(), serde_json::to_value(hooks)?);
     allow_hook_server_through_sandbox(&mut settings, hook_url)?;
     ensure_private_dir(config_dir)?;
     let json =
@@ -191,6 +207,11 @@ enum ClaudeHookEntry<'a> {
     Command {
         command: String,
         timeout: u64,
+        // Keep older clients that only understand async from blocking on the wait.
+        #[serde(rename = "async", skip_serializing_if = "std::ops::Not::not")]
+        background: bool,
+        #[serde(rename = "asyncRewake", skip_serializing_if = "std::ops::Not::not")]
+        async_rewake: bool,
     },
 }
 
@@ -254,6 +275,8 @@ fn build_claude_settings(hook_url: &str) -> ClaudeSettings<'_> {
                     ClaudeHookEntry::Command {
                         command: session_start_command(hook_url),
                         timeout: 3,
+                        background: false,
+                        async_rewake: false,
                     }
                 } else {
                     ClaudeHookEntry::Http {
@@ -317,6 +340,34 @@ mod tests {
     }
 
     #[test]
+    fn claude_wake_preserves_lifecycle_hooks_and_quotes_the_sidecar() {
+        let dir = TempDir::new().unwrap();
+        let written = write_claude_settings(
+            dir.path(),
+            "http://127.0.0.1:9000/hooks/claude/test",
+            None,
+            Some(Path::new("/Agent's App/hook")),
+        )
+        .unwrap();
+        let settings: serde_json::Value =
+            serde_json::from_slice(&fs::read(written.config_file).unwrap()).unwrap();
+        for event in CLAUDE_HOOK_EVENTS {
+            let groups = settings["hooks"][*event].as_array().unwrap();
+            assert!(groups[0]["hooks"][0].get("asyncRewake").is_none());
+            if matches!(*event, "SessionStart" | "Stop") {
+                assert_eq!(groups.len(), 2);
+                let wake = &groups[1]["hooks"][0];
+                assert_eq!(wake["type"], "command");
+                assert_eq!(wake["command"], r#"'/Agent'"'"'s App/hook' --claude-wake"#);
+                assert_eq!(wake["async"], true);
+                assert_eq!(wake["asyncRewake"], true);
+            } else {
+                assert_eq!(groups.len(), 1);
+            }
+        }
+    }
+
+    #[test]
     fn write_claude_settings_uses_supported_transport_for_every_event() {
         let dir = TempDir::new().unwrap();
         let url = "http://127.0.0.1:9000/hooks/claude/tok-1";
@@ -324,6 +375,7 @@ mod tests {
             &dir.path().join("claude"),
             url,
             Some(r#"{"sandbox":{"enabled":true}}"#),
+            None,
         )
         .expect("writes");
         assert_eq!(written.config_file, dir.path().join("claude/settings.json"));
@@ -398,8 +450,8 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let url = "http://127.0.0.1:9000/hooks/claude/tok-1";
         let inline = r#"{"sandbox":{"enabled":false,"network":{"allowedDomains":["github.com","127.0.0.1:9000"]}}}"#;
-        let written =
-            write_claude_settings(&dir.path().join("claude"), url, Some(inline)).expect("writes");
+        let written = write_claude_settings(&dir.path().join("claude"), url, Some(inline), None)
+            .expect("writes");
         let parsed: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&written.config_file).unwrap()).unwrap();
         assert_eq!(parsed["sandbox"]["enabled"], false);
@@ -408,7 +460,8 @@ mod tests {
             serde_json::json!(["github.com", "127.0.0.1:9000"])
         );
 
-        let written = write_claude_settings(&dir.path().join("claude"), url, None).expect("writes");
+        let written =
+            write_claude_settings(&dir.path().join("claude"), url, None, None).expect("writes");
         let parsed: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&written.config_file).unwrap()).unwrap();
         assert!(parsed["sandbox"].get("enabled").is_none());
@@ -423,8 +476,9 @@ mod tests {
     fn config_files_get_owner_only_permissions_on_unix() {
         use std::os::unix::fs::PermissionsExt;
         let dir = TempDir::new().unwrap();
-        let written = write_claude_settings(&dir.path().join("claude"), "http://localhost/h", None)
-            .expect("writes");
+        let written =
+            write_claude_settings(&dir.path().join("claude"), "http://localhost/h", None, None)
+                .expect("writes");
 
         let dir_mode = fs::metadata(&written.config_dir)
             .unwrap()

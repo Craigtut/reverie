@@ -1602,15 +1602,7 @@ pub(crate) fn install_launch(
         keep_cli_auth_env_unmodified(&service, shell_session_id, &spawn_spec)
             .map_err(|err| err.to_string())?;
         crate::correlator::begin_run(&app, shell_session_id);
-        if agent_kind == Some(AgentKind::ClaudeCode) {
-            attach_claude_hooks(
-                &app,
-                shell_session_id,
-                &mut spawn_spec,
-                endpoints,
-                &mut registration,
-            );
-        } else if agent_kind == Some(AgentKind::CodexCli) {
+        if agent_kind == Some(AgentKind::CodexCli) {
             attach_codex_hooks(
                 &app,
                 shell_session_id,
@@ -1619,11 +1611,6 @@ pub(crate) fn install_launch(
                 &mut registration,
             );
         }
-    }
-
-    // When the bridge is available, register this run and inject the
-    // helper's authentication environment. A missing bridge never blocks launch.
-    if let Some(shell_session_id) = session_id {
         register_session_with_bridge(
             &app,
             &service,
@@ -1632,6 +1619,15 @@ pub(crate) fn install_launch(
             endpoints,
             &mut registration,
         );
+        if agent_kind == Some(AgentKind::ClaudeCode) {
+            attach_claude_hooks(
+                &app,
+                shell_session_id,
+                &mut spawn_spec,
+                endpoints,
+                &mut registration,
+            );
+        }
     }
 
     let colors = runtime.default_colors();
@@ -2036,10 +2032,14 @@ fn attach_claude_hooks(
         .args
         .windows(2)
         .position(|pair| pair[0] == "--settings" && pair[1].starts_with('{'));
+    let wake = (cfg!(target_os = "macos") && registration.bridge.is_some())
+        .then(|| crate::connection_commands::locate_helper("reverie-bridge-preturn-hook"))
+        .filter(|path| path.is_file());
     let written = match write_claude_settings(
         &config_dir,
         &url,
         inline_settings.map(|index| spawn_spec.command.args[index + 1].as_str()),
+        wake.as_deref(),
     ) {
         Ok(written) => written,
         Err(err) => {
@@ -2266,7 +2266,7 @@ fn register_session_with_bridge(
         .workspace
         .disabled_agent_kinds
         .contains(&address.agent_kind)
-        || connection_service.effective_policy_for(&address) == reverie_core::ConnectionPolicy::Off
+        || !connection_service.agent_messaging_enabled()
     {
         return;
     }
@@ -2288,18 +2288,6 @@ fn register_session_with_bridge(
     #[cfg(target_os = "macos")]
     if session.address.agent_kind == AgentKind::CodexCli
         && spawn_spec.command.env.contains_key("REVERIE_HOOK_TOKEN")
-        && !spawn_spec.command.args.iter().any(|arg| {
-            matches!(
-                arg.as_str(),
-                "--dangerously-bypass-approvals-and-sandbox" | "never" | "danger-full-access"
-            )
-        })
-        && matches!(
-            connection_service.effective_policy_for(&session.address),
-            reverie_core::ConnectionPolicy::AutoAllowFocus
-                | reverie_core::ConnectionPolicy::AutoAllowProject
-                | reverie_core::ConnectionPolicy::AutoAllowWorkspace
-        )
     {
         registration.codex_wake = true;
         crate::codex_session::attach(

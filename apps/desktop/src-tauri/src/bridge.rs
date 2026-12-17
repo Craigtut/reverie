@@ -222,6 +222,7 @@ mod tests {
         .expect("start bridge");
         assert_eq!(info.socket_path, socket);
 
+        service.set_agent_messaging_enabled(true).unwrap();
         // Register one session so handshake has something to authenticate against.
         let session_id = Uuid::new_v4();
         let secret = mint_session_secret();

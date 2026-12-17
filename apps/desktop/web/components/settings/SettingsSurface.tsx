@@ -25,7 +25,7 @@ import { NotificationsSection } from './NotificationsSection';
 import { DevicesPanel } from './DevicesPanel';
 import { DispatchSection } from './DispatchSection';
 import { ArchivedProjectsSection } from './ArchivedProjectsSection';
-import { ConnectionPolicySection } from './ConnectionPolicySection';
+import { AgentMessagingSection } from './AgentMessagingSection';
 import { ShortcutsPanel } from './ShortcutsPanel';
 import { SoftwareUpdateSection } from './SoftwareUpdateSection';
 
@@ -495,6 +495,8 @@ export function SettingsSurface({
               </ul>
             </section>
 
+            <AgentMessagingSection />
+
             <AgentsSection
               detections={detections}
               pending={enablement.pending}
@@ -520,7 +522,6 @@ export function SettingsSurface({
                 {bridge.error}
               </Typography>
             ) : null}
-            <ConnectionPolicySection />
           </div>
         ) : activeTab === 'notifications' ? (
           <div

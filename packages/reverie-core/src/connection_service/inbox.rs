@@ -177,14 +177,22 @@ impl ConnectionService {
             }
         }
         let now = clock.now_iso8601();
-        let id = if let Some(c) = self.get_connection(p.to)? {
+        // A reply belongs to the original conversation. A peer ID is only
+        // shorthand for its sender and must never open a new route.
+        let id = if let Some(mid) = p.reply_to {
+            let inbound = self.inbound(who, mid, None)?;
+            ensure!(
+                p.to == inbound.connection_id || p.to == inbound.from_session,
+                "Reply to the original sender or conversation"
+            );
+            inbound.connection_id
+        } else if let Some(c) = self.get_connection(p.to)? {
             ensure!(
                 c.involves(who) && c.is_open(),
                 "Conversation is unavailable"
             );
             c.id
         } else {
-            ensure!(p.reply_to.is_none(), "Reply using the conversation ID");
             match self.request_connection(
                 who,
                 p.to,
@@ -199,9 +207,6 @@ impl ConnectionService {
             }
         };
         let c = self.get_connection(id)?.context("Missing conversation")?;
-        if let Some(mid) = p.reply_to {
-            self.inbound(who, mid, Some(id))?;
-        }
         let mut s = Submission {
             id: Uuid::new_v4(),
             sender: who,
@@ -213,7 +218,7 @@ impl ConnectionService {
             queued_text: Some(p.text),
             message: None,
         };
-        if c.status == ConnectionStatus::Requested {
+        if c.status == ConnectionStatus::Requested && p.reply_to.is_none() {
             ensure!(
                 self.repo
                     .pending_submissions()?

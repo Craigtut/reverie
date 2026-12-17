@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Result;
-use reverie_core::connection::{Connection, ConnectionMessage, ConnectionPolicy, RequestId};
+use reverie_core::connection::{Connection, ConnectionMessage, RequestId};
 use reverie_core::connection_service::{ConnectionEvent, DecisionBy};
 use reverie_core::domain::{AgentKind, SessionId};
 use reverie_core::{ConnectionCaller, ConnectionId, ConnectionService, WorkspaceService};
@@ -209,39 +209,19 @@ pub(crate) fn connection_transcript(
 }
 
 #[tauri::command]
-pub(crate) fn connection_policy(
-    service: State<'_, Arc<ConnectionService>>,
-) -> Result<ConnectionPolicy, String> {
-    Ok(service.current_policy())
+pub(crate) fn agent_messaging_enabled(service: State<'_, Arc<ConnectionService>>) -> bool {
+    service.agent_messaging_enabled()
 }
 
 #[tauri::command]
-pub(crate) fn set_connection_policy(
+pub(crate) fn set_agent_messaging_enabled(
     service: State<'_, Arc<ConnectionService>>,
-    policy: ConnectionPolicy,
-) -> Result<ConnectionPolicy, String> {
-    service.set_policy(policy).map_err(|e| e.to_string())?;
-    Ok(service.current_policy())
-}
-
-#[tauri::command]
-pub(crate) fn set_focus_policy_override(
-    service: State<'_, Arc<ConnectionService>>,
-    focus_id: reverie_core::domain::FocusId,
-    policy: Option<ConnectionPolicy>,
-) -> Result<Option<ConnectionPolicy>, String> {
+    enabled: bool,
+) -> Result<bool, String> {
     service
-        .set_focus_policy_override(focus_id, policy)
+        .set_agent_messaging_enabled(enabled)
         .map_err(|e| e.to_string())?;
-    Ok(service.focus_policy_override(focus_id))
-}
-
-#[tauri::command]
-pub(crate) fn focus_policy_override(
-    service: State<'_, Arc<ConnectionService>>,
-    focus_id: reverie_core::domain::FocusId,
-) -> Result<Option<ConnectionPolicy>, String> {
-    Ok(service.focus_policy_override(focus_id))
+    Ok(service.agent_messaging_enabled())
 }
 
 #[tauri::command]

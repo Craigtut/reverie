@@ -252,8 +252,19 @@ pub fn dispatch_request(
             ),
         ),
         "mail.ready" | "mail.peers" | "mail.send" | "mail.inbox" | "mail.status"
-        | "mail.notice" => {
-            let result = if request.method == "mail.notice" {
+        | "mail.notice" | "mail.claude_wait" => {
+            let result = if request.method == "mail.claude_wait" {
+                serde_json::from_value(request.params["renew"].clone())
+                    .map_err(anyhow::Error::from)
+                    .and_then(|renew| {
+                        service.wait_for_claude_wake(
+                            session.session_id,
+                            renew,
+                            Duration::from_secs(300),
+                        )
+                    })
+                    .map(|outcome| serde_json::json!(outcome))
+            } else if request.method == "mail.notice" {
                 service.inbox_notice(session.session_id).map(Value::String)
             } else {
                 service.mail_call(
@@ -743,6 +754,7 @@ mod tests {
         let svc = Arc::new(ConnectionService::new(Arc::new(
             InMemoryConnectionRepository::new(),
         )));
+        svc.set_policy(ConnectionPolicy::AlwaysAsk).unwrap();
         for (id, secret, addr) in sessions {
             svc.register_session(RegisteredSession {
                 session_id: *id,

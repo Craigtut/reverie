@@ -141,6 +141,7 @@ fn attach_bridge(host: &HostIngress, path: PathBuf, session: &RegisteredSession)
     let service = Arc::new(ConnectionService::new(Arc::new(
         InMemoryConnectionRepository::new(),
     )));
+    service.set_agent_messaging_enabled(true).unwrap();
     service.register_session(session.clone());
     thread::spawn(move || {
         let (socket, _) = listener.accept().unwrap();

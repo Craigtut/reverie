@@ -15,6 +15,24 @@ pub struct Collaboration {
     pub topics: HashMap<FocusId, ConnectionPolicy>,
 }
 
+impl Collaboration {
+    // Older versions allowed narrower scopes. Never expand those permissions
+    // or start automatic turns until the user opts into workspace messaging.
+    pub(crate) fn workspace_messaging(self) -> Self {
+        let workspace = ConnectionPolicy::AutoAllowWorkspace;
+        let enabled = self.policy == Some(workspace)
+            && self.topics.values().all(|policy| *policy == workspace);
+        Self {
+            policy: Some(if enabled {
+                workspace
+            } else {
+                ConnectionPolicy::Off
+            }),
+            topics: HashMap::new(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Delivery {

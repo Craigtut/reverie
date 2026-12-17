@@ -40,7 +40,8 @@ impl Client {
         ensure!(
             init["userAgent"]
                 .as_str()
-                .is_some_and(|s| s.starts_with("reverie_session/0.177.")),
+                .is_some_and(|s| s.starts_with("reverie_session/0.177.")
+                    || s.starts_with("reverie_session/0.178.")),
             "Unverified Codex app-server version"
         );
         client
@@ -86,6 +87,54 @@ impl Drop for Server {
     }
 }
 
+// A remote resume rejects TUI permission flags. Move only the adapter's
+// launch policy to the private server. A failed start keeps the original argv.
+fn resume_args(args: &[String], command: &mut Command) -> Result<Vec<String>> {
+    if args.first().map(String::as_str) != Some("resume") {
+        return Ok(args.to_owned());
+    }
+    let mut out = Vec::new();
+    let mut input = args.iter();
+    while let Some(arg) = input.next() {
+        match arg.as_str() {
+            "--dangerously-bypass-approvals-and-sandbox" => {
+                command.args([
+                    "-c",
+                    r#"approval_policy="never""#,
+                    "-c",
+                    r#"sandbox_mode="danger-full-access""#,
+                ]);
+            }
+            "--ask-for-approval" | "--sandbox" => {
+                let key = if arg == "--sandbox" {
+                    "sandbox_mode"
+                } else {
+                    "approval_policy"
+                };
+                let value = input.next().context("Missing policy value")?;
+                command
+                    .arg("-c")
+                    .arg(format!("{key}={}", toml_edit::Value::from(value.as_str())));
+            }
+            "--" => {
+                out.push(arg.clone());
+                out.extend(input.cloned());
+                break;
+            }
+            "-c" | "--cd" | "--model" => {
+                let value = input.next().context("Missing option value")?;
+                if arg == "-c" && value.starts_with("approvals_reviewer=") {
+                    command.arg(arg).arg(value);
+                } else {
+                    out.extend([arg.clone(), value.clone()]);
+                }
+            }
+            _ => out.push(arg.clone()),
+        }
+    }
+    Ok(out)
+}
+
 impl Server {
     pub(crate) fn start(spec: &mut CommandSpec, dir: &Path) -> Result<Self> {
         let path = dir.join(SOCKET);
@@ -99,9 +148,13 @@ impl Server {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        // These include the trusted hook hashes and MCP server. Launch
-        // policy, model, initial prompt and resume ID stay on the TUI.
-        for pair in spec.args.windows(2).filter(|p| p[0] == "-c") {
+        let args = resume_args(&spec.args, &mut command)?;
+        // Includes the trusted hook hashes and MCP server.
+        for pair in args
+            .windows(2)
+            .take_while(|p| p[0] != "--")
+            .filter(|p| p[0] == "-c")
+        {
             command.args(pair);
         }
         let mut server = Self(command.spawn()?, path.clone());
@@ -126,6 +179,7 @@ impl Server {
                 Err(e) => return Err(e),
             }
         }
+        spec.args = args;
         spec.args.splice(0..0, ["--remote".to_owned(), url]);
         Ok(server)
     }

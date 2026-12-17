@@ -295,10 +295,11 @@ impl ConnectionService {
     pub fn new(repo: Arc<dyn ConnectionRepository>) -> Self {
         Self {
             paired: Mutex::default(),
-            settings: Mutex::new(repo.collaboration().unwrap_or_else(|_| Collaboration {
-                policy: Some(ConnectionPolicy::Off),
-                ..Default::default()
-            })),
+            settings: Mutex::new(
+                repo.collaboration()
+                    .unwrap_or_default()
+                    .workspace_messaging(),
+            ),
             repo,
             sessions: Mutex::new(HashMap::new()),
             transitions: Mutex::default(),
@@ -372,6 +373,9 @@ impl ConnectionService {
         if !same {
             self.mailbox.retire(session.session_id);
             self.wakes.retire(session.session_id);
+            if session.address.agent_kind == AgentKind::ClaudeCode {
+                self.wakes.register_claude(session.session_id);
+            }
         }
         guard.insert(session.session_id, session);
     }
@@ -1273,6 +1277,7 @@ fn scope_matches(scope: PeerScope, caller: &SessionAddress, peer: &SessionAddres
 
 impl HookPushSource for ConnectionService {
     fn pre_turn_nudge_for(&self, session: SessionId) -> String {
+        self.wakes.disarm(session);
         self.inbox_notice(session).unwrap_or_default()
     }
 }

@@ -161,6 +161,22 @@ async function runLaunchSettingsScenario() {
   await clickTestId('open-settings-button');
   await expectTestId('settings-surface', 'opens settings for the fullscreen check');
   requireSelector<HTMLElement>('#settings-tab-agents').click();
+  const messaging = 'agent-messaging-switch';
+  await expectTestId(messaging, 'Agents has a messaging switch');
+  const messagingIs = (on: boolean) =>
+    requireTestId(messaging).matches('[role="switch"]:enabled') &&
+    requireTestId(messaging).getAttribute('aria-checked') === String(on);
+  await waitFor(() => messagingIs(false), 'messaging starts off');
+  await clickTestId(messaging);
+  await waitFor(() => messagingIs(true), 'messaging turns on');
+  requireSelector<HTMLElement>('#settings-tab-general').click();
+  await waitFor(() => !document.getElementById('settings-panel-agents'), 'leaves Agents');
+  requireSelector<HTMLElement>('#settings-tab-agents').click();
+  await expectTestId(messaging, 'returns to Agents');
+  await waitFor(() => messagingIs(true), 'messaging stays on across tab changes');
+  await clickTestId(messaging);
+  await waitFor(() => messagingIs(false), 'messaging turns off');
+
   const fullscreen = 'agent-cli-subsetting-cortex_code-fullscreen';
   await expectTestId(fullscreen, 'Cortex exposes a fullscreen setting');
   await clickTestId(fullscreen);

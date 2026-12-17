@@ -90,6 +90,16 @@ impl ConnectionService {
             self.retire_session(id);
         }
     }
+    pub fn agent_messaging_enabled(&self) -> bool {
+        self.current_policy() == ConnectionPolicy::AutoAllowWorkspace
+    }
+    pub fn set_agent_messaging_enabled(&self, enabled: bool) -> Result<()> {
+        self.set_policy(if enabled {
+            ConnectionPolicy::AutoAllowWorkspace
+        } else {
+            ConnectionPolicy::Off
+        })
+    }
     pub fn current_policy(&self) -> ConnectionPolicy {
         self.settings
             .lock()
@@ -99,7 +109,10 @@ impl ConnectionService {
     }
     pub fn set_policy(&self, policy: ConnectionPolicy) -> Result<()> {
         let _lock = self.transitions.lock().unwrap();
-        self.update_settings(|s| s.policy = Some(policy))?;
+        self.update_settings(|s| {
+            s.policy = Some(policy);
+            s.topics.clear();
+        })?;
         if policy == ConnectionPolicy::Off {
             let ids = self
                 .sessions

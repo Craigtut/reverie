@@ -36,6 +36,7 @@ pub fn upstream(session: &RegisteredSession) -> Result<Value> {
     let service = Arc::new(ConnectionService::new(Arc::new(
         InMemoryConnectionRepository::new(),
     )));
+    service.set_agent_messaging_enabled(true)?;
     service.register_session(session.clone());
     thread::spawn(move || {
         #[cfg(unix)]

@@ -2,7 +2,7 @@
 //
 // Three independently-loaded slices of state:
 // - Bridge installation status, refreshed manually after install/uninstall.
-// - Connection policy, mutable via setConnectionPolicy.
+// - Workspace agent messaging switch.
 // - Pending connection requests, live-updated via the
 //   `connection_request_changed` Tauri event.
 //
@@ -16,20 +16,15 @@ import {
   acceptConnectionRequest,
   denyConnectionRequest,
   fetchBridgeInstallationStatus,
-  fetchConnectionPolicy,
+  fetchAgentMessagingEnabled,
   installCortexBridge,
   listPendingConnectionRequests,
   onConnectionRequestChange,
   onConnectionStateChange,
-  setConnectionPolicy as setConnectionPolicyApi,
+  setAgentMessagingEnabled,
   uninstallCortexBridge,
 } from '../services/connectionsApi';
-import type {
-  BridgeCliKind,
-  BridgeStatusReport,
-  ConnectionPolicy,
-  ConnectionRequestView,
-} from '../domain';
+import type { BridgeCliKind, BridgeStatusReport, ConnectionRequestView } from '../domain';
 
 export function useBridgeInstallationStatus() {
   const [status, setStatus] = useState<BridgeStatusReport | null>(null);
@@ -87,15 +82,16 @@ export function useBridgeInstallationStatus() {
   return { status, loading, busyCli, error, refresh, install, uninstall };
 }
 
-export function useConnectionPolicy() {
-  const [policy, setPolicy] = useState<ConnectionPolicy | null>(null);
+export function useAgentMessaging() {
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    void fetchConnectionPolicy()
+    void fetchAgentMessagingEnabled()
       .then(value => {
-        if (!cancelled) setPolicy(value);
+        if (!cancelled) setEnabled(value);
       })
       .catch(err => {
         if (!cancelled) setError(err instanceof Error ? err.message : String(err));
@@ -105,17 +101,19 @@ export function useConnectionPolicy() {
     };
   }, []);
 
-  const update = useCallback(async (next: ConnectionPolicy) => {
+  const update = useCallback(async (next: boolean) => {
+    setSaving(true);
     setError(null);
     try {
-      const applied = await setConnectionPolicyApi(next);
-      setPolicy(applied);
+      setEnabled(await setAgentMessagingEnabled(next));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
     }
   }, []);
 
-  return { policy, error, update };
+  return { enabled, saving, error, update };
 }
 
 export function useConnectionRequests() {

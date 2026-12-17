@@ -40,6 +40,16 @@ use crate::connection::{Connection, ConnectionId, ConnectionMessage, MessageId, 
 use crate::connection_service::{PeerScope, PeerView, RequestOutcome, SessionAddress, WaitOutcome};
 use crate::domain::SessionId;
 
+/// Private long poll for Claude's background hook. Only the same idle
+/// interval may renew a wait before the host transport deadline.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookWake {
+    Wake,
+    Cancel,
+    Renew(uuid::Uuid),
+}
+
 /// JSON-RPC version string used in every frame.
 pub const JSONRPC_VERSION: &str = "2.0";
 
