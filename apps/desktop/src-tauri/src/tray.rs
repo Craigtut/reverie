@@ -155,7 +155,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         None::<&str>,
     )?;
     let menu = Menu::with_items(app, &[&show, &activity, &update, &quit])?;
-    let mut builder = TrayIconBuilder::with_id(ID)
+    let builder = TrayIconBuilder::with_id(ID)
         .tooltip(name)
         .menu(&menu)
         .on_menu_event(|handle, event| match event.id().as_ref() {
@@ -192,9 +192,16 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
             }
             _ => {}
         });
-    if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.clone());
-    }
+    // The 18 pt menu bar uses a 2x export of branding/Reverie Logo Update.svg.
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .icon(tauri::include_image!("icons/menu-bar.png"))
+        .icon_as_template(true);
+    #[cfg(not(target_os = "macos"))]
+    let builder = match app.default_window_icon() {
+        Some(icon) => builder.icon(icon.clone()),
+        None => builder,
+    };
     builder.build(app)?;
     app.manage(Items {
         activity,
