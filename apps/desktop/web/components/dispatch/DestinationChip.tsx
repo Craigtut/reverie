@@ -1,3 +1,4 @@
+import { CaretRight } from '@phosphor-icons/react';
 import { useEffect, useRef, useState } from 'react';
 
 import { css } from '../../styled-system/css';
@@ -87,6 +88,7 @@ export function DestinationChip({
         className={chipClass}
         data-uncertain={uncertain ? 'true' : 'false'}
         onClick={() => setOpen(value => !value)}
+        aria-expanded={open}
         title="Change destination"
       >
         <Typography variant="caption" tone={pending && !routing ? 'faint' : 'muted'}>
@@ -106,61 +108,79 @@ export function DestinationChip({
             </Typography>
           </button>
 
-          {liveProjects.map(project => {
-            const topics = focuses.filter(
-              focus => !focus.archived && focus.projectId === project.id,
-            );
-            return (
-              <div key={project.id} className={groupClass}>
-                <Typography className={groupHeaderClass} variant="tiny" tone="faint" uppercase>
-                  {project.name}
-                </Typography>
-                {topics.map(topic => (
-                  <button
-                    key={topic.id}
-                    type="button"
-                    className={itemClass}
-                    onClick={() =>
-                      pick({
-                        scope: 'project',
-                        projectId: project.id,
-                        topicId: topic.id,
-                        isNewTopic: false,
-                        newTopicTitle: null,
-                        sessionTitle,
-                        confidence: routing?.confidence ?? null,
-                      })
-                    }
-                  >
-                    <Typography variant="caption" tone="default">
-                      {topic.title}
-                    </Typography>
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  className={itemClass}
-                  onClick={() =>
-                    pick({
-                      scope: 'project',
-                      projectId: project.id,
-                      topicId: null,
-                      isNewTopic: true,
-                      newTopicTitle: routing?.newTopicTitle?.trim() || sessionTitle || 'New topic',
-                      sessionTitle,
-                      confidence: routing?.confidence ?? null,
-                    })
-                  }
-                >
-                  <Typography variant="caption" tone="muted">
-                    + New topic
-                  </Typography>
-                </button>
-              </div>
-            );
-          })}
+          {liveProjects.map(project => (
+            <ProjectDestinations
+              key={project.id}
+              project={project}
+              focuses={focuses}
+              onPick={topicId =>
+                pick({
+                  scope: 'project',
+                  projectId: project.id,
+                  topicId,
+                  isNewTopic: topicId === null,
+                  newTopicTitle:
+                    topicId === null
+                      ? routing?.newTopicTitle?.trim() || sessionTitle || 'New topic'
+                      : null,
+                  sessionTitle,
+                  confidence: routing?.confidence ?? null,
+                })
+              }
+            />
+          ))}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+function ProjectDestinations({
+  project,
+  focuses,
+  onPick,
+}: {
+  project: ShellProject;
+  focuses: ShellFocus[];
+  onPick: (topicId: string | null) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div className={groupClass}>
+      <button
+        type="button"
+        className={projectClass}
+        aria-expanded={expanded}
+        onClick={() => setExpanded(value => !value)}
+      >
+        <CaretRight size={11} weight="bold" color="var(--text-3)" aria-hidden="true" />
+        <Typography variant="caption" tone="default" truncate title={project.name}>
+          {project.name}
+        </Typography>
+      </button>
+      {expanded && (
+        <div className={topicsClass}>
+          {focuses
+            .filter(focus => !focus.archived && focus.projectId === project.id)
+            .map(topic => (
+              <button
+                key={topic.id}
+                type="button"
+                className={itemClass}
+                onClick={() => onPick(topic.id)}
+              >
+                <Typography variant="caption" tone="default">
+                  {topic.title}
+                </Typography>
+              </button>
+            ))}
+          <button type="button" className={itemClass} onClick={() => onPick(null)}>
+            <Typography variant="caption" tone="muted">
+              + New topic
+            </Typography>
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -180,6 +200,7 @@ const chipClass = css({
   cursor: 'pointer',
   transition: 'background 0.15s ease, border-color 0.15s ease',
   _hover: { background: 'var(--surface-3)' },
+  _focusVisible: { outline: '1px solid var(--text-3)' },
   '&[data-uncertain="true"]': { borderColor: 'var(--warn)' },
 });
 
@@ -198,6 +219,8 @@ const menuClass = css({
   left: 0,
   zIndex: 20,
   minWidth: '240px',
+  maxWidth: '100%',
+  overflowWrap: 'anywhere',
   maxHeight: '300px',
   overflowY: 'auto',
   padding: '4px',
@@ -211,25 +234,23 @@ const menuClass = css({
 });
 
 const groupClass = css({
+  flexShrink: 0,
+  '&:first-of-type': {
+    paddingTop: '4px',
+    marginTop: '2px',
+    borderTop: '1px solid var(--line-faint)',
+  },
+});
+
+const topicsClass = css({
   display: 'flex',
   flexDirection: 'column',
   gap: '2px',
-  paddingTop: '4px',
-  marginTop: '2px',
-  borderTop: '1px solid var(--line-faint)',
+  paddingLeft: '17px',
 });
 
-const groupHeaderClass = css({
-  paddingX: '8px',
-  paddingY: '2px',
-  letterSpacing: '0.08em',
-});
-
-const itemClass = css({
+const row = css.raw({
   display: 'flex',
-  flexDirection: 'column',
-  alignItems: 'flex-start',
-  gap: '1px',
   textAlign: 'left',
   width: '100%',
   paddingX: '8px',
@@ -238,4 +259,17 @@ const itemClass = css({
   background: 'transparent',
   cursor: 'pointer',
   _hover: { background: 'var(--surface-3)' },
+  _focusVisible: { outline: '1px solid var(--text-3)' },
+});
+
+const projectClass = css(row, {
+  alignItems: 'center',
+  gap: '6px',
+  '&[aria-expanded="true"] > svg': { transform: 'rotate(90deg)' },
+});
+
+const itemClass = css(row, {
+  flexDirection: 'column',
+  alignItems: 'flex-start',
+  gap: '1px',
 });
