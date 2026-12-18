@@ -21,9 +21,13 @@ Update both ends of a device link to 0.9.2. On a phone or tablet, the viewer now
 - Home and Recent use the same session views across desktop, tablet and phone. Phone lists have larger text and full-width touch targets.
 - Android Back closes overlays before walking back through a project or returning to a previous tab.
 - Projects comes before Recent in the desktop sidebar. Unseen replies have a distinct indicator.
+- The destination picker starts with projects collapsed. Expand a project to choose a topic or create one.
+- When you start or resume Codex in Reverie, Command Center opens as a popup when requested. Codex side conversations are disabled.
 
 ### Fixed
 
+- Project and topic arrows stay visible when expanded, so you can see where to click to collapse them.
+- The macOS menu bar icon adapts to light and dark backgrounds.
 - The viewer waits for saved devices to load before offering first-time pairing. If a connection fails, you can see whether Reverie will retry automatically and choose Retry yourself.
 - Android development builds install alongside the release app. The release build preserves the QR scanner components needed to pair a device.
 
