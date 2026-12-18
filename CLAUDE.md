@@ -42,6 +42,12 @@ reverie/
 
 ## Operating in this repo
 
+### Test devices and Runner
+
+Before choosing hardware or dispatching a build, read the ignored `.config/devices.md`. It lists approved targets and how to run `runner.toml` tasks with Runner. In a linked worktree, check the primary checkout for the guide and run from the worktree under test.
+
+To add a device, verify `git check-ignore -v .config/devices.md` first. Record its role, selector, read-only check and limits there. Keep personal details out of tracked files and credentials out of Markdown.
+
 ### Build & check
 
 ```bash

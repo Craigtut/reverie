@@ -39,6 +39,8 @@ yarn-error.log*
 pnpm-debug.log*
 
 # Local environment / secrets
+/config/
+/.config/
 .env
 .env.*
 !.env.example
