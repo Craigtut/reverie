@@ -478,6 +478,24 @@ impl AgentAdapter for ClaudeCodeAdapter {
 pub struct CodexCliAdapter;
 
 impl CodexCliAdapter {
+    fn build_command(ctx: &LaunchContext, resume_id: Option<&str>) -> CommandSpec {
+        let mut command = CommandSpec::new(program_or_default(ctx, "codex"), &ctx.cwd);
+        if let Some(id) = resume_id {
+            command = command.with_args(["resume", id]);
+        }
+        // Reverie owns session navigation. Keep Codex's workspace panes off
+        // in both transcript modes, with the override scoped to the subcommand.
+        command = command
+            .with_arg("--cd")
+            .with_arg(ctx.cwd.display().to_string())
+            .with_args(["-c", "features.tui_workspace=false"]);
+        Self::apply_launch_policy(&mut command, ctx.launch_policy);
+        if let Some(model) = &ctx.model {
+            command.args.extend(["--model".to_owned(), model.clone()]);
+        }
+        command
+    }
+
     fn apply_launch_policy(command: &mut CommandSpec, policy: LaunchPolicy) {
         let permission = policy.permission.unwrap_or_default();
         let sandbox = policy.sandbox.and_then(workspace_sandbox_enabled);
@@ -559,19 +577,7 @@ impl AgentAdapter for CodexCliAdapter {
     }
 
     fn build_new_command(&self, ctx: &LaunchContext) -> Result<CommandSpec> {
-        let mut command = CommandSpec::new(program_or_default(ctx, "codex"), &ctx.cwd);
-
-        command
-            .args
-            .extend(["--cd".to_owned(), ctx.cwd.display().to_string()]);
-
-        Self::apply_launch_policy(&mut command, ctx.launch_policy);
-
-        if let Some(model) = &ctx.model {
-            command.args.extend(["--model".to_owned(), model.clone()]);
-        }
-
-        Ok(command)
+        Ok(Self::build_command(ctx, None))
     }
 
     fn build_resume_command(
@@ -614,17 +620,7 @@ impl AgentAdapter for CodexCliAdapter {
             }
         }
 
-        let mut command = CommandSpec::new(program_or_default(ctx, "codex"), &ctx.cwd)
-            .with_args(["resume", session_id, "--cd"])
-            .with_arg(ctx.cwd.display().to_string());
-
-        Self::apply_launch_policy(&mut command, ctx.launch_policy);
-
-        if let Some(model) = &ctx.model {
-            command.args.extend(["--model".to_owned(), model.clone()]);
-        }
-
-        Ok(command)
+        Ok(Self::build_command(ctx, Some(session_id)))
     }
 
     /// Codex identity is captured only from the launch's token-bound
@@ -1383,6 +1379,8 @@ mod tests {
         assert_eq!(
             &command.args[2..],
             [
+                "-c",
+                "features.tui_workspace=false",
                 "--sandbox",
                 "workspace-write",
                 "--ask-for-approval",
@@ -1653,6 +1651,8 @@ mod tests {
                 "root-native",
                 "--cd",
                 "/tmp/reverie",
+                "-c",
+                "features.tui_workspace=false",
                 "--ask-for-approval",
                 "on-request",
                 "-c",

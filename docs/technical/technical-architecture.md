@@ -334,6 +334,8 @@ codex resume <session-id> --cd <cwd>
 codex resume <session-id> --model <model> --cd <cwd>
 ```
 
+Reverie handles session navigation, so the adapter passes `-c features.tui_workspace=false` on every launch and resume. This disables the docked Command Center and side conversations in both transcript modes. Standalone Codex keeps its own settings.
+
 Known storage:
 
 ```text
