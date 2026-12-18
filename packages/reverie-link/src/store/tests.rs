@@ -242,7 +242,11 @@ async fn i6_removal_fences_access_through_file_failure_and_lost_commit_result() 
         let (node, _incoming) = PairedNode::start(&tokio::runtime::Handle::current(), config)
             .await
             .unwrap();
-        let desktop = Pairing::new(node, DeviceKind::Desktop);
+        let desktop = Pairing::new(
+            node,
+            DeviceKind::Desktop,
+            crate::previews::PreviewCache::new(root.to_owned()),
+        );
         let perform = |action| desktop.perform(action, |_| async { true });
         assert!(desktop.node().route_target(peer, id).await.is_ok());
         let pairing = Uuid::from_bytes(*id.as_bytes());

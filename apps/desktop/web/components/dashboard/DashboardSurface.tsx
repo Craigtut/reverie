@@ -1,3 +1,8 @@
+import { useDeviceTrees } from '../../hooks/usePeerState';
+import { useMinuteClock } from '../../hooks/useMinuteClock';
+import { useLayoutSize } from '../../hooks/useLayoutSize';
+import { SavedWorkspace } from '../nav/SavedWorkspace';
+import { groupRemoteSessions } from './remoteSessions';
 import { motion } from 'motion/react';
 import { CheckCircle, Plus } from '@phosphor-icons/react';
 
@@ -17,23 +22,7 @@ import { DashboardCountPills } from './DashboardCountPills';
 import { DashboardStateRails, type SessionCardActions } from './DashboardStateRails';
 import { DASHBOARD_SECTIONS } from './sections';
 
-// The default surface (Home): every non-archived session across the workspace,
-// grouped by state. Archived sessions are excluded here and live in each focus's
-// history. Shows first-run onboarding when there are no sessions at all, and a
-// calm "all caught up" panel once everything has been archived.
-export function DashboardSurface({
-  shell,
-  sessionTerminalBindings,
-  cortexActivity,
-  sessionTimelines,
-  sessionActions,
-  onOpenSession,
-  onCreateProject,
-  onCreateGeneralSession,
-  onSetWorkspaceDefaultLaunchPolicy,
-  keepAwakeEnabled,
-  onSetKeepAwakeEnabled,
-}: {
+interface LocalHome {
   shell: WorkspaceShellSnapshot;
   sessionTerminalBindings: Record<string, SessionTerminalBinding>;
   cortexActivity: Record<string, ActivityState>;
@@ -45,22 +34,37 @@ export function DashboardSurface({
   onSetWorkspaceDefaultLaunchPolicy: (next: LaunchPolicy) => void;
   keepAwakeEnabled: boolean;
   onSetKeepAwakeEnabled: (next: boolean) => void;
-}) {
-  // Home shows every *effectively* active session: not archived, and not inside
-  // an archived topic or project (see activeWorkspaceSessions). Filtering on the
-  // session's own bit alone is what used to leak a deleted project's sessions
-  // onto Home, since archiving a project hides its sessions by ancestry.
-  const active = activeWorkspaceSessions(shell);
-  const groups = groupSessionsByState(active, sessionTerminalBindings, cortexActivity);
-  // The home is an attention router: it shows only the tiers that earn a place
-  // here. `fresh` is off the home entirely (it lives in the nav), so we render the
-  // home-visible sections and judge "all caught up" by whether any of them has
-  // content. A workspace of only never-launched sessions therefore reads calm,
-  // not as a wall of fresh tiles.
-  const homeSections = DASHBOARD_SECTIONS.filter(section => section.home);
-  const hasHomeContent = homeSections.some(section => groups[section.key].length > 0);
+}
 
-  if (shell.sessions.length === 0) {
+const homeSections = DASHBOARD_SECTIONS.filter(section => section.home);
+
+// One Home for every window. Local work is an optional source and each
+// command stays with the source that offered it.
+export function DashboardSurface(props: LocalHome | { shell?: never }) {
+  const local = props.shell ? props : null;
+  const trees = useDeviceTrees();
+  const compact = useLayoutSize() === 'compact';
+  const now = useMinuteClock();
+  const remote = groupRemoteSessions(trees, now);
+  const offline = trees.filter(tree => tree.device.phase !== 'online');
+  const online = trees.some(tree => tree.device.phase === 'online');
+  const groups = local
+    ? groupSessionsByState(
+        activeWorkspaceSessions(local.shell),
+        local.sessionTerminalBindings,
+        local.cortexActivity,
+      )
+    : undefined;
+  const hasHomeContent = homeSections.some(({ key }) => groups?.[key].length || remote[key].length);
+  if (local && !local.shell.sessions.length && !trees.length) {
+    const {
+      shell,
+      onCreateProject,
+      onCreateGeneralSession,
+      onSetWorkspaceDefaultLaunchPolicy,
+      keepAwakeEnabled,
+      onSetKeepAwakeEnabled,
+    } = local;
     return (
       <EmptyState
         createProject={onCreateProject}
@@ -73,7 +77,7 @@ export function DashboardSurface({
     );
   }
 
-  if (!hasHomeContent) {
+  if (local && !hasHomeContent && !offline.length) {
     return (
       <div className={caughtUpClass} data-testid="dashboard-caught-up">
         <motion.div
@@ -93,7 +97,7 @@ export function DashboardSurface({
             type="button"
             className={caughtUpActionClass}
             data-testid="caught-up-new-session-button"
-            onClick={onCreateGeneralSession}
+            onClick={local.onCreateGeneralSession}
           >
             <Plus size={14} />
             <Typography as="span" variant="smallBody" tone="inherit">
@@ -114,33 +118,57 @@ export function DashboardSurface({
         transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
       >
         <header className={dashboardHeaderClass}>
-          <div>
-            <Typography
-              as="p"
-              variant="tiny"
-              tone="faint"
-              uppercase
-              style={{ letterSpacing: '0.12em' }}
-            >
-              Workspace
+          {local ? (
+            <div>
+              <Typography
+                as="p"
+                variant="tiny"
+                tone="faint"
+                uppercase
+                style={{ letterSpacing: '0.12em' }}
+              >
+                Workspace
+              </Typography>
+              <Typography as="h1" variant="subtitle" className={dashboardTitleClass}>
+                {local.shell.workspace.name}
+              </Typography>
+            </div>
+          ) : (
+            <Typography as="h1" variant="title2">
+              Home
             </Typography>
-            <Typography as="h1" variant="subtitle" tone="default" className={dashboardTitleClass}>
-              {shell.workspace.name}
-            </Typography>
-          </div>
-          <DashboardCountPills groups={groups} />
+          )}
+          {(hasHomeContent || online) && (
+            <DashboardCountPills
+              compact={compact}
+              groups={groups ?? remote}
+              paired={groups ? remote : undefined}
+            />
+          )}
         </header>
-
-        <DashboardStateRails
-          groups={groups}
-          shell={shell}
-          bindings={sessionTerminalBindings}
-          cortexActivity={cortexActivity}
-          sessionTimelines={sessionTimelines}
-          sessionActions={sessionActions}
-          onOpenSession={onOpenSession}
-          sections={homeSections}
-        />
+        {local && groups ? (
+          <DashboardStateRails
+            groups={groups}
+            shell={local.shell}
+            bindings={local.sessionTerminalBindings}
+            cortexActivity={local.cortexActivity}
+            sessionTimelines={local.sessionTimelines}
+            sessionActions={local.sessionActions}
+            onOpenSession={local.onOpenSession}
+            sections={homeSections}
+            remote={remote}
+          />
+        ) : (
+          <DashboardStateRails remote={remote} sections={homeSections} />
+        )}
+        {!hasHomeContent && !offline.length && (
+          <Typography variant="smallBody" tone="faint" align="center">
+            Nothing needs you right now.
+          </Typography>
+        )}
+        {offline.map(({ device }) => (
+          <SavedWorkspace key={device.id} device={device} mode="home" />
+        ))}
       </motion.div>
     </div>
   );
@@ -166,7 +194,11 @@ const dashboardContentClass = css({
   flex: 1,
   minHeight: 0,
   overflowY: 'auto',
-  padding: '28px 32px 40px',
+  padding: '28px 32px var(--viewer-bottom-space, 40px)',
+  '@media (max-width: 639px)': {
+    padding: '20px 16px var(--viewer-bottom-space, 40px)',
+    gap: '22px',
+  },
   display: 'flex',
   flexDirection: 'column',
   gap: '28px',
@@ -175,6 +207,7 @@ const dashboardContentClass = css({
 const dashboardHeaderClass = css({
   display: 'flex',
   alignItems: 'flex-end',
+  '@media (max-width: 639px)': { flexDirection: 'column', alignItems: 'stretch', gap: '22px' },
   justifyContent: 'space-between',
   gap: '16px',
   flexWrap: 'wrap',

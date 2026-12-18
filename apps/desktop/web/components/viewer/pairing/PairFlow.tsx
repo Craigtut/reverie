@@ -11,7 +11,7 @@ import { groupNumber, useComparison } from '../../settings/links/comparison';
 import type { Display, Panel } from '../../settings/links/controller';
 import { PairScreen, bigButton, bigLineButton } from './PairScreen';
 import { ScanScreen } from './ScanScreen';
-import { usePairingPanel } from './usePairingPanel';
+import { usePairingPanel } from '../../settings/links/usePairingPanel';
 
 export type PairEntry = 'choose' | 'scan' | 'paste';
 

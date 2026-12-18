@@ -98,9 +98,38 @@ const row = css({
   minHeight: '74px',
   cursor: 'pointer',
   background: 'transparent',
-  _active: { background: 'var(--surface-hi)' },
+  '&:not([data-preview]):active': { background: 'var(--surface-hi)' },
+  '&[data-preview]': { cursor: 'default' },
   '& > span:first-child': { width: '24px', height: '24px', flexShrink: 0, color: 'var(--text-2)' },
   '& > svg': { color: 'var(--text-2)', flexShrink: 0 },
 });
 const text = css({ flex: 1, minWidth: 0, display: 'grid', gap: '3px' });
 const label = css({ lineClamp: 2, overflowWrap: 'anywhere' });
+
+// Preview rows have no click, long-press, swipe or keyboard action.
+export function PreviewRow({
+  title,
+  kind,
+  detail,
+  indicator,
+}: {
+  title: string;
+  kind: string;
+  detail: string;
+  indicator: React.ReactNode;
+}) {
+  return (
+    <div className={row} data-preview="">
+      <AgentGlyph kind={kind} state="unknown" />
+      <span className={text}>
+        <Typography variant="bodyAlt" className={label}>
+          {title}
+        </Typography>
+        <Typography variant="caption" tone="muted" className={label}>
+          {detail}
+        </Typography>
+      </span>
+      {indicator}
+    </div>
+  );
+}

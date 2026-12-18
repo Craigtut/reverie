@@ -49,6 +49,7 @@ async fn start(name: &str, host: bool, step: usize, after: bool) -> (DesktopLink
     let file = store::FileStore::open(dir, id.peer()).unwrap();
     let machine = machine();
     DesktopLinks::start_with_store(
+        PreviewCache::new(dir.to_owned()),
         id,
         machine,
         name.into(),

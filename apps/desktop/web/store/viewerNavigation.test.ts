@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { viewerBack } from '../hooks/useViewerBack';
 import { useNavigationStore as nav } from './navigationStore';
-import { useViewerNavigation as viewer } from './viewerNavigation';
+import { useViewerNavigation as viewer, reconcileBrowse } from './viewerNavigation';
 import { useOverlayStore as overlay } from './overlayStore';
 
 vi.mock('../services/runtime', () => ({ appRuntimeMode: () => 'browser-fixture' }));
@@ -40,6 +40,25 @@ describe('viewer back navigation', () => {
     expect(viewer.getState().tab).toBe('recent');
     viewerBack();
     expect(viewer.getState().tab).toBe('home');
+  });
+
+  it('keeps a saved topic while connecting, then returns to its parent if it was deleted', () => {
+    const { push } = viewer.getState();
+    push({ kind: 'project', deviceId: 'a', projectId: 'p' });
+    push({ kind: 'topic', deviceId: 'a', topicId: 't' });
+    const laptop = { id: 'a', name: 'Laptop' };
+    reconcileBrowse([{ ...laptop, phase: 'connecting' }]);
+    expect(viewer.getState().browse).toHaveLength(2);
+    reconcileBrowse([
+      {
+        ...laptop,
+        phase: 'online',
+        workspace: { machineId: 'm', projects: [{ id: 'p', name: 'P' }], topics: [], sessions: [] },
+      },
+    ]);
+    expect(viewer.getState().browse.map(r => r.kind)).toEqual(['project']);
+    reconcileBrowse([]);
+    expect(viewer.getState().browse).toEqual([]);
   });
 
   it('preserves project depth when switching tabs and bounds history on revisits', () => {

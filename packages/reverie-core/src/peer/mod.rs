@@ -6,7 +6,6 @@ mod resume;
 pub use launch::LaunchGrant;
 
 use crate::WorkspaceSnapshot;
-pub use reverie_peer::Devices;
 use reverie_peer::{Action, Control, Receipt, terminal::TerminalAction};
 use uuid::Uuid;
 

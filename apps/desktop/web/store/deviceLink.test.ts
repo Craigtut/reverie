@@ -1,4 +1,4 @@
-import { ViewerRemoval } from '../components/viewer/ViewerRemoval';
+import { RemoveDevice } from '../components/settings/links/RemoveDevice';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,7 +12,10 @@ vi.mock('../hooks/usePeerState', () => ({
   usePeerState: () => ({ native: true, state: { linkStopped: true } }),
 }));
 
-vi.mock('../services/runtime', () => ({ invoke: vi.fn() }));
+vi.mock('../services/runtime', () => ({
+  invoke: vi.fn(),
+  appRuntimeMode: () => 'browser-fixture',
+}));
 
 const attempt = { phase: 'idle', saved: null, peerConfirmed: false } as const;
 function status(
@@ -339,7 +342,7 @@ describe('Device link settings', () => {
     expect(unknown).not.toContain('Retry removal of Removed');
     for (const uncertain of [false, true]) {
       const viewer = renderToStaticMarkup(
-        createElement(ViewerRemoval, { grant: snapshot.grants[3], panel, busy: false, uncertain }),
+        createElement(RemoveDevice, { grant: snapshot.grants[3], panel, busy: false, uncertain }),
       );
       expect(viewer.includes('Retry removal of Removed')).toBe(!uncertain);
     }

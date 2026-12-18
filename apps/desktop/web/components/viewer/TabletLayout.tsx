@@ -1,10 +1,9 @@
-import { DeviceConnection } from './DeviceConnection';
 import { useBackLayer } from '../../hooks/useViewerBack';
 import { GearSix, House, SidebarSimple } from '@phosphor-icons/react';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 import { css, cx } from '../../styled-system/css';
-import { useDeviceTrees } from '../../hooks/usePeerState';
+import { useHomeIndicator } from '../../hooks/usePeerState';
 import { useNavigationStore } from '../../store/navigationStore';
 import type { RemoteRoute } from '../../store/peerNavigation';
 import { useViewerNavigation } from '../../store/viewerNavigation';
@@ -14,9 +13,8 @@ import { liveIconAttrs, liveStatusIconClass } from '../nav/navStyles';
 import { SidebarViews } from '../nav/SidebarViews';
 import { Typography } from '../primitives/Typography';
 import { PeerWorkspaceStage } from '../session/PeerWorkspaceStage';
-import { ViewerHome } from './ViewerHome';
+import { DashboardSurface } from '../dashboard/DashboardSurface';
 import { ViewerSettings } from './ViewerSettings';
-import { groupRemoteSessions } from './remoteSessions';
 
 type Surface = 'home' | 'settings' | 'session';
 
@@ -32,8 +30,7 @@ export function TabletLayout({ medium }: { medium: boolean }) {
   const setSurfaceMode = useNavigationStore(s => s.setSurfaceMode);
   const tab = useViewerNavigation(s => s.tab);
   const setTab = useViewerNavigation(s => s.setTab);
-  const groups = groupRemoteSessions(useDeviceTrees());
-  const attention = groups.errored.length + groups.blocked.length;
+  const { attention, active } = useHomeIndicator();
   const surface: Surface = selection ? 'session' : tab === 'settings' ? 'settings' : 'home';
   const [sheetOpen, setSheetOpen] = useState(false);
   const show = (next: 'home' | 'settings') => {
@@ -50,22 +47,22 @@ export function TabletLayout({ medium }: { medium: boolean }) {
   const home = (
     <span
       className={liveStatusIconClass}
-      {...liveIconAttrs(groups.active.length > 0, attention)}
+      {...liveIconAttrs(active > 0, attention)}
       aria-hidden="true"
     >
       <House size={18} weight={surface === 'home' ? 'fill' : 'regular'} />
     </span>
   );
   const stage = (
-    <main className={stageClass}>
+    <div className={stageClass}>
       {selection ? (
         <SessionStage selection={selection} />
       ) : surface === 'settings' ? (
         <ViewerSettings />
       ) : (
-        <ViewerHome />
+        <DashboardSurface />
       )}
-    </main>
+    </div>
   );
 
   if (!medium) {
@@ -151,7 +148,7 @@ function Sidebar({
   return (
     <aside className={cx(rimLitPanelClass, sidebarClass, className)} aria-label="Sidebar">
       {header ? <div className={headerClass}>{header}</div> : <div className={sheetTopClass} />}
-      <SidebarViews disconnected={device => <DeviceConnection key={device.id} device={device} />} />
+      <SidebarViews />
       {onSettings ? (
         <div className={footerClass}>
           <button

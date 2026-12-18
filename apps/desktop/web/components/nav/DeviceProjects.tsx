@@ -246,7 +246,7 @@ function Topic({
 
 export function RemoteRow({
   inNow = false,
-  phone = false,
+  fullWidth = false,
   deviceId,
   session,
   online,
@@ -257,7 +257,7 @@ export function RemoteRow({
   online: boolean;
   onOpen: () => void;
   inNow?: boolean;
-  phone?: boolean;
+  fullWidth?: boolean;
 }) {
   const state = online ? remoteCell(session) : 'idle';
   const active = useNavigationStore(
@@ -288,7 +288,7 @@ export function RemoteRow({
     openMenu(event.clientX, event.clientY);
   };
   const row =
-    phone && online ? (
+    fullWidth && online ? (
       <TouchSessionRow
         id={session.id}
         title={agentTabLabel(label)}

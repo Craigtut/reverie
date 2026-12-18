@@ -306,6 +306,7 @@ impl Ownership {
 
     pub fn clear_if_unchanged(self, expected: &SavedFiles) -> Result<(), StoreError> {
         self.prepare_clear(expected)?;
+        crate::previews::PreviewCache::clear(&self.root).map_err(|_| StoreError::Unavailable)?;
         for (name, exists) in [
             (STAGED, expected.staged.is_some()),
             (LIST, expected.list.is_some()),

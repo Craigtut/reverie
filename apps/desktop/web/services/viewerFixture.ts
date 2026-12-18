@@ -1,13 +1,16 @@
 import { createFixtureLink } from './viewerFixtureLink';
 import { fakeTerminal } from './viewerFixtureTerminal';
-import type { PeerAction, PeerDevice, PeerOperation, PeerState } from '../store/peerDevices';
+import type {
+  PeerAction,
+  PeerDevice,
+  PeerOperation,
+  PeerState,
+  WorkspacePreview,
+} from '../store/peerDevices';
 
-// Paired computers for previewing the viewer app in the browser harness
-// (?device=phone or ?device=tablet). It answers the peer commands the viewer
-// uses, with the same shapes the desktop runtime returns, so every phone and
-// tablet screen can be built and screenshotted on a computer. ?paired=none
-// starts with nothing paired, so first launch and pairing can be previewed:
-// pairing then adds the demo laptop.
+// The same paired devices for any window in the browser harness. Phone and
+// tablet start paired by default. Use ?paired=saved on desktop for a saved
+// workspace or ?paired=none for first launch without any pairings.
 
 const MINUTE = 60_000;
 
@@ -19,7 +22,7 @@ export function viewerFixtureEnabled() {
   if (typeof window === 'undefined') return false;
   const params = new URLSearchParams(window.location.search);
   const device = params.get('device');
-  return device === 'phone' || device === 'tablet';
+  return device === 'phone' || device === 'tablet' || params.has('paired');
 }
 
 function startsUnpaired() {
@@ -206,24 +209,48 @@ function workstation(): PeerDevice {
 }
 
 let state: PeerState | null = null;
+const previews: Record<string, WorkspacePreview> = {};
+
+function savedDesktop(phase: 'connecting' | 'offline'): PeerDevice {
+  const { id, name, workspace } = demoDesktop();
+  if (workspace) {
+    previews[id] = {
+      savedAt: Math.floor(Date.now() / 1000) - 420,
+      projects: workspace.projects,
+      topics: workspace.topics.map(({ id, title, projectId }) => ({ id, title, projectId })),
+      sessions: workspace.sessions.map(({ id, title, agent, topicId }) => ({
+        id,
+        title,
+        agent,
+        topicId,
+      })),
+    };
+  }
+  return { id, name, phase };
+}
 
 function current(): PeerState {
   const paired = new URLSearchParams(window.location.search).get('paired');
   state ??= {
     viewerEpoch: 1,
-    localName: 'Demo phone',
+    localName:
+      new URLSearchParams(window.location.search).get('device') === 'windows'
+        ? 'Demo PC'
+        : 'This device',
     discovering: paired === 'offline',
     devices: startsUnpaired()
       ? []
-      : paired === 'connecting' || paired === 'offline' || paired === 'retrying'
-        ? [
-            {
-              ...workstation(),
-              phase: paired === 'connecting' ? 'connecting' : 'offline',
-              retryScheduled: paired === 'retrying',
-            },
-          ]
-        : [demoDesktop(), demoLaptop(), workstation()],
+      : paired === 'saved' || paired === 'refreshing'
+        ? [savedDesktop(paired === 'refreshing' ? 'connecting' : 'offline')]
+        : paired === 'connecting' || paired === 'offline' || paired === 'retrying'
+          ? [
+              {
+                ...workstation(),
+                phase: paired === 'connecting' ? 'connecting' : 'offline',
+                retryScheduled: paired === 'retrying',
+              },
+            ]
+          : [demoDesktop(), demoLaptop(), workstation()],
   };
   return state;
 }
@@ -239,6 +266,7 @@ const deviceLinkAction = createFixtureLink({
     return next;
   },
   remove(id) {
+    delete previews[id];
     const devices = current().devices;
     const index = devices.findIndex(device => device.id === id);
     if (index >= 0) devices.splice(index, 1);
@@ -328,14 +356,15 @@ export async function invokeViewerFixture<T>(
 ): Promise<T> {
   switch (name) {
     case 'peer_state':
-      return structuredClone(current()) as T;
+      return structuredClone({ ...current(), previews }) as T;
     case 'peer_retry': {
       const device = current().devices.find(d => d.id === args?.id);
       if (device) {
         device.phase = 'connecting';
         device.retryScheduled = false;
         setTimeout(() => {
-          const sample = demoLaptop();
+          const sample = previews[device.id] ? demoDesktop() : demoLaptop();
+          delete previews[device.id];
           if (!sample.workspace) return;
           sample.workspace.machineId = device.id;
           Object.assign(device, { phase: 'online', workspace: sample.workspace });

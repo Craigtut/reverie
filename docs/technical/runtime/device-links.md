@@ -346,12 +346,22 @@ A cap on handshakes in progress does not bound what the endpoint keeps afterward
 
 A LAN attacker can still degrade availability (T3). Unbounded retention is not acceptable.
 
+## Saved workspace lists
+
+The shared [pairing controller](../../../packages/reverie-link/src/pairing.rs) owns [device views](../../../packages/reverie-link/src/device_views.rs) on macOS, Windows, Android and iOS. A desktop can host its own workspace while viewing another computer. The current local roster determines which saved lists it can show. The [preview cache](../../../packages/reverie-link/src/previews.rs) stores a file per pairing in the channel's private device link directory, separate from the workspace database.
+
+Each file contains a version, pairing ID, save time, project, topic and session IDs, names, parent relationships and agent labels. Session order preserves recency. Names can contain private text. The cache omits terminal contents, commands, approvals, activity states, launch policies, credentials and drafts. Saved rows stay read only and never supply a live count or command target.
+
+A network drop keeps the list. A fresh workspace replaces it in full, including deletions. Unchanged lists renew at most hourly. The next check discards files over 2 MiB, future dates and lists at least seven days old. Only offline and connecting peers can expose a preview. Suspended and incompatible pairings lose their previews.
+
+Local removal fences access and clears the preview, pending write and read markers. A confirmed reset checks that the installation and roster still match before clearing all saved lists for that channel. Re-pairing starts with a new ID. Removing a peer elsewhere prevents further access there but cannot erase data already delivered to a disconnected device.
+
 ## Mobile client
 
 The [mobile apps plan](../mobile-apps.md) covers the apps, platform setup and responsive UI. This design fixes their boundary.
 
 - **App.** `apps/mobile/`, Tauri v2, Android first. Its Rust side links `reverie-peer` and `device-link` and registers only viewer commands.
-- **One frontend.** The mobile app serves the same web build as the desktop. A device reporting the viewer role mounts the viewer shell, which composes the same components, stores and terminal renderer. See [M2](../mobile-apps.md#decisions).
+- **One frontend.** Every device runs the [same workspace shell](../frontend-architecture.md#workspace-shell). The ability to host local work determines available services. The viewport determines how paired navigation fits on screen.
 - **First release.** Paired desktops, their sessions by state, and the terminal canvas with direct control. Taking control resizes the terminal to the phone's grid under the existing control rules. Flows are drawn in `Mobile Design.pen`.
 - **Conversation view (D18).** Not part of the transport work. It needs an allowlisted paged view, per-adapter reply capability, run binding and uncertain-delivery rules. See the [structured session views](../structured-session-views.md) research.
 - **What a phone cannot do.** Run agents, hold a workspace database, use speech input, exchange agent messages, host a pairing, or serve owner requests.

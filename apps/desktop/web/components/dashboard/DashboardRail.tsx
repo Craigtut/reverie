@@ -21,14 +21,10 @@ import type { DashboardRailVariant } from './sections';
 // follows the tier (see DashboardRailVariant): `prominent` and `card` render full
 // cards, `strip` and `compact` render one-line rows. A `collapsible` rail folds
 // behind a disclosure so already-seen sessions do not spend attention by default.
-export function DashboardRail({
+export function LocalRailItems({
   sectionKey,
-  title,
-  icon,
   tone,
   variant,
-  collapsible,
-  defaultCollapsed,
   sessions,
   shell,
   bindings,
@@ -41,12 +37,8 @@ export function DashboardRail({
   onCancelRename,
 }: {
   sectionKey: SessionState;
-  title: string;
-  icon?: ReactNode;
   tone: DashboardStatus;
   variant: DashboardRailVariant;
-  collapsible?: boolean;
-  defaultCollapsed?: boolean;
   sessions: ShellSession[];
   shell: WorkspaceShellSnapshot;
   bindings: Record<string, SessionTerminalBinding>;
@@ -60,16 +52,7 @@ export function DashboardRail({
 }) {
   const isRows = variant === 'strip' || variant === 'compact';
   return (
-    <RailFrame
-      sectionKey={sectionKey}
-      title={title}
-      icon={icon}
-      tone={tone}
-      variant={variant}
-      collapsible={collapsible}
-      defaultCollapsed={defaultCollapsed}
-      count={sessions.length}
-    >
+    <>
       {isRows
         ? sessions.map(session => {
             const activity = activityForSession(session, cortexActivity);
@@ -114,7 +97,7 @@ export function DashboardRail({
               onCancelRename={onCancelRename}
             />
           ))}
-    </RailFrame>
+    </>
   );
 }
 

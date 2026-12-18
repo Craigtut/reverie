@@ -161,7 +161,7 @@ async fn exercise_canvas() {
         run,
         attachment: Uuid::new_v4(),
     };
-    let projection = serde_json::to_value(a.links.devices("A".into())).unwrap();
+    let projection = serde_json::to_value(a.links.snapshot(0, "A".into())).unwrap();
     let row = &projection["devices"][0];
     assert_eq!(row["id"], pairing.to_string());
     assert_eq!(row["workspace"]["machineId"], b.machine.id.to_string());
@@ -360,7 +360,7 @@ async fn exercise_canvas() {
         screen.released.notified().await;
         assert!(registry.submit(new, 1, Input::Renew).is_err());
     }
-    let removed = serde_json::to_value(a.links.devices("A".into())).unwrap();
+    let removed = serde_json::to_value(a.links.snapshot(0, "A".into())).unwrap();
     assert_eq!(removed["devices"], serde_json::json!([]));
     tokio::join!(a.close(), b.close());
 }

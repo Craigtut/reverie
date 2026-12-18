@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createPanel, type Request, type Send } from './controller';
+import { createPanel, removalWarning, type Request, type Send } from './controller';
 
 type Reply = Awaited<ReturnType<Send>>;
 
@@ -103,5 +103,15 @@ describe('pairing controller', () => {
     await panel.run({ action: 'join', invitation: 'x' });
     stop();
     expect(panel.state.getState().refreshed).toBe(1);
+  });
+});
+
+describe('viewer removal warnings', () => {
+  it('warns about suspended access and unfinished cleanup even when Settings closes', () => {
+    const reply = { result: 'removed', durable: 'committed', cleanupComplete: true } as const;
+    expect(removalWarning(reply)).toBeUndefined();
+    expect(removalWarning({ ...reply, cleanupComplete: false })).toContain('cleanup');
+    expect(removalWarning({ ...reply, durable: 'failed' })).toContain('regain access');
+    expect(removalWarning({ ...reply, durable: 'unknown' })).toContain('restart');
   });
 });

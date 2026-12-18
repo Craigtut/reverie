@@ -1,6 +1,6 @@
 //! One owner for the lifetime of a desktop node. Each grant keeps its
 //! own viewer across connection changes, including an outstanding lookup.
-use super::{super::Devices, Owner};
+use super::Owner;
 use device_link::{Error, LinkContext, LinkReceiver, PairedNode, PairingId};
 use reverie_peer::{
     Command, Viewer,
@@ -151,10 +151,6 @@ impl DesktopSessions {
             return None;
         }
         peer.viewer.clone()
-    }
-
-    pub fn devices(&self, local_name: String, snapshot: &device_link::Snapshot) -> Devices {
-        Devices::list(local_name, snapshot, |id| self.viewer(id))
     }
 
     pub fn command(&self, command: Command) -> Result<(), &'static str> {

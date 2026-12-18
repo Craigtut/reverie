@@ -1,4 +1,5 @@
-import { DeviceConnection, DeviceHeading } from './DeviceConnection';
+import { SavedWorkspace } from '../nav/SavedWorkspace';
+import { DeviceHeading } from '../nav/DeviceConnection';
 import { CaretRight, Folder, Plus, Tray } from '@phosphor-icons/react';
 import type { ReactNode } from 'react';
 
@@ -23,7 +24,7 @@ export function ViewerBrowse() {
   const route = browse[browse.length - 1];
   const tree = route && trees.find(t => t.device.id === route.deviceId);
   if (!route || !tree) return <AllDevices trees={trees} />;
-  if (tree.device.phase !== 'online') return <AllDevices trees={[tree]} />;
+  if (tree.device.phase !== 'online') return <SavedBrowse tree={tree} route={route} />;
   if (route.kind === 'project') return <ProjectScreen tree={tree} projectId={route.projectId} />;
   if (route.kind === 'topic') return <TopicScreen tree={tree} topicId={route.topicId} />;
   return <AllDevices trees={[tree]} />;
@@ -43,7 +44,7 @@ function AllDevices({ trees }: { trees: DeviceTree[] }) {
       {trees.map(tree => {
         const { device } = tree;
         const online = !!tree.control;
-        if (device.phase !== 'online') return <DeviceConnection key={device.id} device={device} />;
+        if (device.phase !== 'online') return <SavedBrowse key={device.id} tree={tree} />;
         return (
           <section key={device.id} className={sectionClass} aria-label={device.name}>
             <DeviceHeading name={device.name} />
@@ -76,6 +77,66 @@ function AllDevices({ trees }: { trees: DeviceTree[] }) {
           </section>
         );
       })}
+    </ViewerScreen>
+  );
+}
+
+// Use the same routes as live browsing so the first fresh snapshot can
+// replace the current level in place. A saved session is never a command.
+function SavedBrowse({ tree, route }: { tree: DeviceTree; route?: BrowseRoute }) {
+  const { device } = tree;
+  const push = useViewerNavigation(s => s.push);
+  const back = useBack();
+  const preview = device.preview;
+  const selected =
+    route?.kind === 'topic' ? preview?.topics.find(t => t.id === route.topicId) : undefined;
+  const projectId = route?.kind === 'project' ? route.projectId : selected?.projectId;
+  const project = preview?.projects.find(p => p.id === projectId);
+  const topics = preview?.topics.filter(t => t.projectId === (project?.id ?? null)) ?? [];
+  const projects = project ? [] : (preview?.projects ?? []);
+  const content = (
+    <section className={sectionClass}>
+      <SavedWorkspace
+        device={device}
+        mode={selected ? 'topic' : 'projects'}
+        topicId={selected?.id}
+      />
+      {!selected && (topics.length > 0 || projects.length > 0) && (
+        <div className={listClass}>
+          {topics.map(t => (
+            <DrillRow
+              key={t.id}
+              icon={t.projectId ? <Folder size={20} /> : <Tray size={22} />}
+              label={t.title}
+              attention={0}
+              onOpen={() => push({ kind: 'topic', deviceId: device.id, topicId: t.id })}
+            />
+          ))}
+          {projects.map(p => (
+            <DrillRow
+              key={p.id}
+              icon={<Folder size={22} />}
+              label={p.name}
+              attention={0}
+              onOpen={() => push({ kind: 'project', deviceId: device.id, projectId: p.id })}
+            />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+  if (!route) return content;
+  return (
+    <ViewerScreen
+      title={selected?.title ?? project?.name ?? 'Projects'}
+      path={
+        selected || project
+          ? [device.name, selected && project?.name].filter(Boolean).join('\n')
+          : undefined
+      }
+      back={back}
+    >
+      {content}
     </ViewerScreen>
   );
 }
@@ -138,7 +199,7 @@ function TopicScreen({ tree, topicId }: { tree: DeviceTree; topicId: string }) {
         <div className={listClass}>
           {topic.sessions.map(session => (
             <RemoteRow
-              phone
+              fullWidth
               key={session.id}
               deviceId={tree.device.id}
               session={session}
@@ -194,7 +255,7 @@ function DrillRow({
 }: {
   icon: ReactNode;
   label: string;
-  count: number;
+  count?: number;
   attention: number;
   onOpen: () => void;
 }) {
@@ -207,9 +268,11 @@ function DrillRow({
       {attention ? (
         <span className={attentionDotClass} role="img" aria-label={`${attention} need you`} />
       ) : null}
-      <Typography variant="caption" tone="muted">
-        {count}
-      </Typography>
+      {count != null && (
+        <Typography variant="caption" tone="muted">
+          {count}
+        </Typography>
+      )}
       <CaretRight size={14} className={drillCaretClass} />
     </button>
   );

@@ -262,16 +262,44 @@ fn i3_i4_i6_i7_i14_desktop_commands_pair_cancel_and_remove() {
                 })
     });
     assert_eq!(result["devices"][0]["phase"], "online");
+    // Exercise the desktop command with a real outage. The local roster
+    // survives, but only a saved list may be visible after the peer exits.
+    assert_eq!(result["previews"], json!({}));
+    b.close(&runtime);
+    let offline = a.observe(|peer| peer["workspace"].is_null());
+    let saved = &offline["previews"][id.as_str().unwrap()];
+    assert_eq!(saved["projects"][0]["name"], "Laptop");
+    assert!(
+        saved["topics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["title"] == "Shared topic")
+    );
+    assert!(saved.get("control").is_none());
+    assert!(command(&a.main, "peer_command", create.clone()).is_err());
+    let files = || {
+        std::fs::read_dir(a._root.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|f| {
+                f.file_name()
+                    .to_string_lossy()
+                    .starts_with("viewer-preview-")
+            })
+            .count()
+    };
+    assert_eq!(files(), 1);
     let removed = a.send(json!({"action":"remove","pairing":id}));
     assert_eq!(removed["durable"], "committed");
     assert_eq!(removed["cleanupComplete"], true);
+    assert_eq!(files(), 0);
     assert!(a.snapshot()["devices"].as_array().unwrap().is_empty());
     let mut next = create;
     next["request"]["operationId"] = json!(Uuid::new_v4());
     assert!(command(&a.main, "peer_command", next).is_err());
     assert!(a.phase("done")["grants"].as_array().unwrap().is_empty());
     a.close(&runtime);
-    b.close(&runtime);
 }
 
 #[test]

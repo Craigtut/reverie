@@ -104,7 +104,7 @@ const detailsClass = css({
 });
 
 const summaryClass = css({
-  '[data-viewer] &': { minHeight: '44px' },
+  '[data-touch-ui] &': { minHeight: '44px' },
   listStyle: 'none',
   '&::-webkit-details-marker': { display: 'none' },
   display: 'flex',
@@ -124,7 +124,7 @@ const summaryClass = css({
 });
 
 const panelClass = css({
-  '[data-viewer] &': {
+  '[data-touch-ui] &': {
     width: 'min(320px,calc(100vw - 32px))',
     maxHeight: 'calc(100dvh - 120px)',
     overflowY: 'auto',
@@ -143,7 +143,7 @@ const panelClass = css({
 });
 
 const applyClass = css({
-  '[data-viewer] &': { minHeight: '44px', minWidth: '88px' },
+  '[data-touch-ui] &': { minHeight: '44px', minWidth: '88px' },
   justifySelf: 'end',
   padding: '3px 9px',
   border: '1px solid var(--line)',

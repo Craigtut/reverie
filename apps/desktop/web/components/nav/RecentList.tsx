@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
-import { CaretRight } from '@phosphor-icons/react';
+import { listClass as surface } from '../viewer/chrome';
+import { CaretRight, Tray } from '@phosphor-icons/react';
 
 import { css } from '../../styled-system/css';
 import { groupNowRunsByProject, type NowProjectGroup, type NowRun } from '../../domain';
@@ -21,6 +22,7 @@ export function RecentList<S extends { id: string }>({
   generalLabel,
   renderRow,
   emptyHint,
+  fullWidth = false,
 }: {
   runs: NowRun<S>[];
   earlierRuns: NowRun<S>[];
@@ -28,13 +30,15 @@ export function RecentList<S extends { id: string }>({
   renderRow: (session: S, list: RecentListKind) => ReactNode;
   // Shown when nothing on this machine is in play (and there is no Earlier).
   emptyHint?: ReactNode;
+  fullWidth?: boolean;
 }) {
   const [earlierOpen, setEarlierOpen] = useState(false);
   const earlierCount = earlierRuns.reduce((sum, run) => sum + run.sessions.length, 0);
   return (
-    <div className={listClass}>
+    <div className={listClass} data-wide={fullWidth || undefined}>
       {runs.length === 0 && earlierCount === 0 ? emptyHint : null}
       <Groups
+        fullWidth={fullWidth}
         groups={groupNowRunsByProject(runs)}
         generalLabel={generalLabel}
         render={session => renderRow(session, 'now')}
@@ -60,6 +64,7 @@ export function RecentList<S extends { id: string }>({
           </button>
           <NavReveal open={earlierOpen}>
             <Groups
+              fullWidth={fullWidth}
               groups={groupNowRunsByProject(earlierRuns)}
               generalLabel={generalLabel}
               render={session => renderRow(session, 'earlier')}
@@ -75,24 +80,33 @@ function Groups<S extends { id: string }>({
   groups,
   generalLabel,
   render,
+  fullWidth,
 }: {
   groups: NowProjectGroup<S>[];
   generalLabel: string;
   render: (session: S) => ReactNode;
+  fullWidth: boolean;
 }) {
+  function rows(run: NowRun<S>) {
+    return fullWidth ? (
+      <div className={surface}>{run.sessions.map(render)}</div>
+    ) : (
+      run.sessions.map(render)
+    );
+  }
   return groups.map(group => {
     const name = group.projectName ?? generalLabel;
     const single = group.runs.length === 1 ? group.runs[0] : null;
     const heading = single?.topicTitle ? `${name} / ${single.topicTitle}` : name;
     return (
       <div className={groupClass} key={group.key}>
-        <Label text={heading} />
+        <Label text={heading} wide={fullWidth} general={group.projectName == null} />
         {single
-          ? single.sessions.map(render)
+          ? rows(single)
           : group.runs.map(run => (
               <div className={topicClass} key={run.key}>
-                {run.topicTitle ? <Label text={run.topicTitle} topic /> : null}
-                {run.sessions.map(render)}
+                {run.topicTitle ? <Label text={run.topicTitle} wide={fullWidth} topic /> : null}
+                {rows(run)}
               </div>
             ))}
       </div>
@@ -100,7 +114,25 @@ function Groups<S extends { id: string }>({
   });
 }
 
-function Label({ text, topic = false }: { text: string; topic?: boolean }) {
+function Label({
+  text,
+  topic = false,
+  wide,
+  general,
+}: {
+  text: string;
+  topic?: boolean;
+  wide: boolean;
+  general?: boolean;
+}) {
+  if (wide)
+    return (
+      <Typography variant="caption" tone="muted" className={headingClass}>
+        {general && <Tray size={18} />}
+        {text}
+      </Typography>
+    );
+
   return (
     <Typography
       as="span"
@@ -115,13 +147,22 @@ function Label({ text, topic = false }: { text: string; topic?: boolean }) {
   );
 }
 
+const headingClass = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '6px',
+  paddingInline: '4px',
+  overflowWrap: 'anywhere',
+});
 const listClass = css({
+  '&[data-wide]': { gap: '12px' },
   display: 'grid',
   gridTemplateColumns: 'minmax(0, 1fr)',
   gap: '1px',
 });
 
 const groupClass = css({
+  '[data-wide] &': { gap: '8px' },
   display: 'grid',
   gridTemplateColumns: 'minmax(0, 1fr)',
   gap: '1px',
@@ -131,6 +172,7 @@ const groupClass = css({
 });
 
 const topicClass = css({
+  '[data-wide] &': { gap: '8px' },
   display: 'grid',
   gridTemplateColumns: 'minmax(0, 1fr)',
   gap: '1px',
@@ -160,7 +202,7 @@ const topicLabelClass = css({
 });
 
 const earlierToggleClass = css({
-  '[data-viewer] &': { minHeight: '48px' },
+  '[data-touch-ui] &': { minHeight: '48px' },
   display: 'flex',
   alignItems: 'center',
   gap: '6px',

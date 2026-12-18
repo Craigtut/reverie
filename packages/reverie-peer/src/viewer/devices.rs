@@ -35,6 +35,11 @@ impl Devices {
         }
     }
 
+    /// Only the views admitted for this window, keyed by pairing, never machine.
+    pub fn views(&self) -> impl Iterator<Item = (Uuid, &Viewing)> {
+        self.devices.iter().map(|device| (device.id, &device.view))
+    }
+
     /// Selection and read markers belong to the grant. The projection keeps
     /// the owner's separate machine ID for remote commands.
     pub fn list(

@@ -189,7 +189,7 @@ export function SessionCard({
 
 const dashboardCardClass = css({
   '&[data-touch]': {
-    background: 'var(--viewer-panel)',
+    background: 'var(--list-surface)',
     borderColor: 'var(--line-strong)',
     borderRadius: '16px',
     padding: '15px',

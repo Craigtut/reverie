@@ -10,13 +10,14 @@ pub(crate) mod terminal;
 pub(crate) use network::observe as observe_network;
 pub(crate) use startup::restore;
 
-use device_link::{Error, PairedNode, PairingId};
+use device_link::{Error, PairedNode};
 use reverie_link::{
-    Pairing, SavedRoutes,
+    Pairing, PeerSnapshot, SavedRoutes,
     pairing::{Action, Reply},
+    previews::PreviewCache,
     terminal::Terminals,
 };
-use reverie_peer::{Command, Devices, PhoneSessions, link::DeviceKind};
+use reverie_peer::{Command, PhoneSessions, link::DeviceKind};
 use startup::Installed;
 use std::sync::{Mutex, MutexGuard};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
@@ -30,7 +31,11 @@ pub(crate) struct PhoneLinks {
 }
 
 impl PhoneLinks {
-    async fn bind(config: device_link::Config, routes: SavedRoutes) -> Result<Self, Error> {
+    async fn bind(
+        config: device_link::Config,
+        routes: SavedRoutes,
+        previews: PreviewCache,
+    ) -> Result<Self, Error> {
         let runtime = tokio::runtime::Handle::current();
         let (node, links) = PairedNode::start(&runtime, config).await?;
         let (sessions, service) = PhoneSessions::bind(&node, links);
@@ -38,7 +43,7 @@ impl PhoneLinks {
         #[cfg(debug_assertions)]
         runtime.spawn(trace(node.status()));
         Ok(Self {
-            pairing: Pairing::new(node, DeviceKind::Phone),
+            pairing: Pairing::new(node, DeviceKind::Phone, previews),
             sessions,
             terminals: Terminals::new(runtime),
             routes,
@@ -57,7 +62,8 @@ impl PhoneLinks {
     async fn perform(&self, action: Action) -> Result<Reply, Error> {
         self.pairing
             .perform(action, |id| async move {
-                self.terminals.remove(Uuid::from_bytes(*id.as_bytes()));
+                let pairing = Uuid::from_bytes(*id.as_bytes());
+                self.terminals.remove(pairing);
                 tokio::time::timeout(
                     std::time::Duration::from_secs(3),
                     self.sessions.wait_removed(id),
@@ -154,54 +160,27 @@ fn local_name() -> String {
     }
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PeerSnapshot {
-    viewer_epoch: u32,
-    #[serde(flatten)]
-    devices: Devices,
-    checking: bool,
-    discovering: bool,
-    load_failed: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reset_token: Option<Uuid>,
+#[tauri::command]
+pub(crate) async fn peer_state(window: WebviewWindow) -> Result<PeerSnapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || snapshot(&window))
+        .await
+        .map_err(|_| UNAVAILABLE.to_owned())?
 }
 
-#[tauri::command]
-pub(crate) fn peer_state(
-    window: WebviewWindow,
-    viewers: State<'_, Viewers>,
-) -> Result<PeerSnapshot, String> {
-    let viewer_epoch = *viewers.check(&window)?;
-    let installed = window.state::<Installed>();
-    let checking = installed.checking();
+fn snapshot(window: &WebviewWindow) -> Result<PeerSnapshot, String> {
+    let viewer_epoch = *window.state::<Viewers>().check(window)?;
     if let Some(links) = window.try_state::<PhoneLinks>() {
-        let stopped = links.running().is_err();
-        let snapshot = links.node().status().snapshot();
-        return Ok(PeerSnapshot {
-            viewer_epoch,
-            devices: if stopped {
-                Devices::empty(local_name(), Some(STOPPED))
-            } else {
-                Devices::list(local_name(), &snapshot, |id: PairingId| {
-                    links.sessions.viewer(id)
-                })
-            },
-            checking: false,
-            discovering: !stopped && snapshot.discovering,
-            load_failed: stopped,
-            reset_token: None,
-        });
+        return Ok(links
+            .pairing
+            .snapshot(viewer_epoch, local_name(), |id| links.sessions.viewer(id)));
     }
-    let failure = installed.failure();
-    Ok(PeerSnapshot {
+    let installed = window.state::<Installed>();
+    Ok(PeerSnapshot::startup(
         viewer_epoch,
-        devices: Devices::empty(local_name(), failure.map(|(message, _)| message)),
-        checking,
-        discovering: false,
-        load_failed: failure.is_some(),
-        reset_token: failure.and_then(|(_, token)| token),
-    })
+        local_name(),
+        installed.checking(),
+        installed.failure(),
+    ))
 }
 
 #[tauri::command]

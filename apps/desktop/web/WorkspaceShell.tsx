@@ -1,3 +1,5 @@
+import { WorkspaceFrame } from './components/layout/WorkspaceFrame';
+import { useDevice } from './services/device';
 import { useEffect, useMemo } from 'react';
 
 import {
@@ -26,13 +28,14 @@ import { AppLayout } from './components/layout';
 import { WorkspaceLoadError } from './components/onboarding';
 import { maybeRunHarnessSmokeTest } from './harnessSmoke';
 
-// The workspace shell: the running application. It composes the read model
-// (useWorkspaceModel), the imperative terminal island (useTerminalSession), and
-// the command layers (navigation, creation, mutations), wires the ambient
-// effect hooks, and hands the five resulting objects to AppLayout to render.
-// It holds no business logic and no markup of its own: read model + command
-// hooks here, layout there. App mounts this; nothing above it holds app logic.
+// Only a device with a local workspace can mount the local command hooks.
+// Every window uses the same frame, device store and workspace surfaces.
 export function WorkspaceShell() {
+  const { role } = useDevice();
+  return role === 'owner' ? <LocalWorkspace /> : <WorkspaceFrame />;
+}
+
+function LocalWorkspace() {
   const writeLog = useUiStore(s => s.appendLog);
   const setBusy = useUiStore(s => s.setBusy);
   const workspaceLoadFailed = useUiStore(s => s.workspaceLoadFailed);

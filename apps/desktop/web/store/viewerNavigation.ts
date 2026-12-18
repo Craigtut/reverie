@@ -1,3 +1,4 @@
+import type { PeerDevice } from './peerDevices';
 import { create } from 'zustand';
 
 import { preserveStoreAcrossHmr } from './hmr';
@@ -50,3 +51,19 @@ preserveStoreAcrossHmr(useViewerNavigation, import.meta.hot, s => ({
   history: s.history,
   browse: s.browse,
 }));
+
+// A saved route can disappear while offline. Walk up to the closest surviving
+// parent when the owner sends the next workspace, including behind Settings.
+export function reconcileBrowse(devices: readonly PeerDevice[]) {
+  const { browse } = useViewerNavigation.getState();
+  const invalid = browse.findIndex(route => {
+    const device = devices.find(d => d.id === route.deviceId);
+    if (!device || device.phase === 'blocked') return true;
+    if (device.phase !== 'online' || !device.workspace) return false;
+    if (route.kind === 'project')
+      return !device.workspace.projects.some(p => p.id === route.projectId);
+    if (route.kind === 'topic') return !device.workspace.topics.some(t => t.id === route.topicId);
+    return false;
+  });
+  if (invalid !== -1) useViewerNavigation.setState({ browse: browse.slice(0, invalid) });
+}

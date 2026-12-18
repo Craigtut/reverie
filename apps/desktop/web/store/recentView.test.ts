@@ -89,7 +89,8 @@ describe('Recent view', () => {
       'Roses',
       'Prune',
       'Office',
-      'Offline.',
+      '>Offline<',
+      '>Retry<',
     ];
     const positions = order.map(text => markup.indexOf(text));
     expect(positions.every(position => position >= 0)).toBe(true);

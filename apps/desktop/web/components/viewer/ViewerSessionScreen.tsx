@@ -18,11 +18,15 @@ export function ViewerSessionScreen({ selection }: { selection: RemoteRoute }) {
   const tree = useDeviceTrees().find(t => t.device.id === selection.deviceId);
   const topic = selection.topicId ? tree?.topics.get(selection.topicId) : undefined;
   const session = topic?.sessions.find(s => s.id === selection.sessionId);
+  const saved = tree?.device.preview?.sessions.find(
+    s => s.topicId === selection.topicId && s.id === selection.sessionId,
+  );
   const project = selection.newTopicProjectId
     ? tree?.projects.find(p => p.id === selection.newTopicProjectId)
     : null;
   const title =
     session?.title ??
+    saved?.title ??
     (selection.sessionId ? 'Session' : selection.newTopicProjectId ? 'New topic' : 'New session');
   const place = [tree?.device.name, project?.name ?? topic?.label.replace(' / ', ' · ')]
     .filter(Boolean)
@@ -35,6 +39,8 @@ export function ViewerSessionScreen({ selection }: { selection: RemoteRoute }) {
           <div className={nameClass}>
             {session ? (
               <AgentGlyph kind={peerAgentKind(session.agent)} state={remoteCell(session)} />
+            ) : saved ? (
+              <AgentGlyph kind={peerAgentKind(saved.agent)} state="unknown" />
             ) : null}
             <Typography variant="bodyAlt" truncate>
               {title}

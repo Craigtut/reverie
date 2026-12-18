@@ -22,7 +22,7 @@ export function FirstLaunch() {
   const [pairing, setPairing] = useState<PairEntry>();
   if (state?.loadFailed || (!state && error)) {
     return (
-      <main className={screen}>
+      <div className={screen}>
         <header className={brand}>
           <ReverieMark size={20} />
           <Typography variant="bodyAlt">Reverie</Typography>
@@ -37,11 +37,11 @@ export function FirstLaunch() {
             local="viewer"
           />
         </div>
-      </main>
+      </div>
     );
   }
   return (
-    <main className={screen}>
+    <div className={screen}>
       <header className={brand}>
         <ReverieMark size={20} />
         <Typography variant="bodyAlt">Reverie</Typography>
@@ -79,7 +79,7 @@ export function FirstLaunch() {
         </button>
       </div>
       {pairing ? <JoinDevice entry={pairing} onClose={() => setPairing(undefined)} /> : null}
-    </main>
+    </div>
   );
 }
 

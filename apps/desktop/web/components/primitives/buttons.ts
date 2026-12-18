@@ -12,7 +12,7 @@ import { css } from '../../styled-system/css';
 
 export const primaryComposerButtonClass = css({
   height: '34px',
-  '[data-viewer] &': { minHeight: '44px' },
+  '[data-touch-ui] &': { minHeight: '44px' },
   display: 'inline-flex',
   alignItems: 'center',
   justifyContent: 'center',
@@ -32,7 +32,7 @@ export const primaryComposerButtonClass = css({
 
 export const secondaryComposerButtonClass = css({
   height: '34px',
-  '[data-viewer] &': { minHeight: '44px' },
+  '[data-touch-ui] &': { minHeight: '44px' },
   display: 'inline-flex',
   alignItems: 'center',
   justifyContent: 'center',
@@ -52,7 +52,7 @@ export const secondaryComposerButtonClass = css({
 
 export const dangerComposerButtonClass = css({
   height: '34px',
-  '[data-viewer] &': { minHeight: '44px' },
+  '[data-touch-ui] &': { minHeight: '44px' },
   display: 'inline-flex',
   alignItems: 'center',
   justifyContent: 'center',

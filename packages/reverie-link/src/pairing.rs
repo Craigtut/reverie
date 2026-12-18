@@ -2,7 +2,7 @@
 //! The WebView only sees an explicit invitation response, an approved
 //! display projection and local operation handles: never a key, a secret or
 //! an invitation it did not ask to display.
-use crate::qr;
+use crate::{PeerSnapshot, device_views::DeviceViews, previews::PreviewCache, qr};
 use device_link::{
     AttemptId, AttemptProgress, AttemptStatus, Error, Join, Outcome, PairedNode, PairingId, Phase,
     Review, Role, SavedGrant, Snapshot,
@@ -207,19 +207,31 @@ pub struct Pairing {
     node: PairedNode,
     local: DeviceKind,
     actions: Mutex<Actions>,
+    views: DeviceViews,
 }
 
 impl Pairing {
-    pub fn new(node: PairedNode, local: DeviceKind) -> Self {
+    pub fn new(node: PairedNode, local: DeviceKind, cache: PreviewCache) -> Self {
         Self {
             node,
             local,
             actions: Mutex::default(),
+            views: DeviceViews::new(cache),
         }
     }
 
     pub fn node(&self) -> &PairedNode {
         &self.node
+    }
+
+    /// Read the live roster and saved names on a blocking worker.
+    pub fn snapshot(
+        &self,
+        epoch: u32,
+        name: String,
+        viewer: impl Fn(PairingId) -> Option<std::sync::Arc<reverie_peer::Viewer>>,
+    ) -> PeerSnapshot {
+        self.views.snapshot(&self.node, epoch, name, viewer)
     }
 
     /// `cleared` runs after the node has fenced a removed grant. It releases
@@ -233,6 +245,7 @@ impl Pairing {
         if let Action::Remove { pairing } = action {
             let id = PairingId::from_bytes(*pairing.as_bytes());
             let removal = self.node.remove(id).await?;
+            let forgotten = self.views.forget(pairing).await;
             let cleared = cleared(id).await;
             return Ok(Reply::Removed {
                 durable: match removal.durable {
@@ -241,7 +254,7 @@ impl Pairing {
                     Outcome::Unknown => "unknown",
                 },
                 suspended: removal.suspended,
-                cleanup_complete: removal.cleanup.is_ok() && cleared,
+                cleanup_complete: removal.cleanup.is_ok() && cleared && forgotten,
             });
         }
         let mut actions = self.actions.try_lock().map_err(|_| Error::Deferred)?;

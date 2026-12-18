@@ -11,8 +11,17 @@ import { css, cx } from '../styled-system/css';
 
 // The palette alone: the warm-neutral custom properties (dark by default,
 // light under [data-theme="light"]) plus base text color and type. Every
-// shell mounts it on its root: the desktop frame below and the viewer shell.
+// workspace uses the same palette, with stronger secondary text for touch.
 export const appPaletteClass = css({
+  '&[data-touch-ui]': {
+    '--text-3': '#A49A8E',
+    '--text-4': '#91877C',
+  },
+  '&[data-touch-ui][data-theme="light"]': {
+    '--text-3': '#70675D',
+    '--text-4': '#796F64',
+  },
+  '--list-surface': 'var(--surface-3)',
   '--bg': '#0B0A09',
   '--bg-deep': '#060605',
   '--surface-1': '#131210',
@@ -60,6 +69,7 @@ export const appPaletteClass = css({
   letterSpacing: '-0.005em',
   transition: 'background 0.45s ease, color 0.45s ease',
   '&[data-theme="light"]': {
+    '--list-surface': 'var(--surface-1)',
     '--bg': '#F4F1EB',
     '--bg-deep': '#ECE7DD',
     '--surface-1': '#FAF7F0',

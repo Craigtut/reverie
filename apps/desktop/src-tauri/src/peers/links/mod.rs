@@ -20,8 +20,9 @@ use reverie_link::qr;
 #[cfg(all(test, feature = "device-link-loopback"))]
 use reverie_link::store;
 use reverie_link::{
-    Pairing,
+    Pairing, PeerSnapshot,
     pairing::{Action, Reply},
+    previews::PreviewCache,
 };
 use reverie_peer::link::DeviceKind;
 #[cfg(all(test, feature = "device-link-loopback"))]
@@ -64,16 +65,18 @@ impl DesktopLinks {
             return Err(Error::Policy);
         }
         let local = identity.peer();
+        let previews = PreviewCache::new(root.to_owned());
         let root = root.to_owned();
         let store = tokio::task::spawn_blocking(move || store::FileStore::open(&root, local))
             .await
             .map_err(|_| Error::Store)?
             .map_err(|_| Error::Store)?;
-        Self::start_with_store(identity, machine, name, preface, Arc::new(store)).await
+        Self::start_with_store(previews, identity, machine, name, preface, Arc::new(store)).await
     }
 
     #[cfg(all(test, feature = "device-link-loopback"))]
     async fn start_with_store(
+        previews: PreviewCache,
         identity: Identity,
         machine: Machine,
         name: String,
@@ -91,14 +94,17 @@ impl DesktopLinks {
             validators: Arc::new(machine),
             store,
         };
-        Self::bind(config).await
+        Self::bind(config, previews).await
     }
 
-    async fn bind(config: device_link::Config) -> Result<(Self, LinkReceiver), Error> {
+    async fn bind(
+        config: device_link::Config,
+        previews: PreviewCache,
+    ) -> Result<(Self, LinkReceiver), Error> {
         let (node, links) = PairedNode::start(&tokio::runtime::Handle::current(), config).await?;
         Ok((
             Self {
-                pairing: Arc::new(Pairing::new(node, DeviceKind::Desktop)),
+                pairing: Arc::new(Pairing::new(node, DeviceKind::Desktop, previews)),
                 routes: tokio::sync::Mutex::new(None),
                 sessions: None,
                 terminals: reverie_link::terminal::Terminals::new(tokio::runtime::Handle::current()),
@@ -160,11 +166,9 @@ impl DesktopLinks {
 }
 
 impl DesktopLinks {
-    pub(super) fn devices(&self, name: String) -> reverie_core::peer::Devices {
-        match &self.sessions {
-            Some(sessions) => sessions.devices(name, &self.node().status().snapshot()),
-            None => reverie_core::peer::Devices::empty(name, None),
-        }
+    pub(super) fn snapshot(&self, epoch: u32, name: String) -> PeerSnapshot {
+        self.pairing
+            .snapshot(epoch, name, |id| self.sessions.as_ref()?.viewer(id))
     }
 
     pub(super) fn suspend(&self) {

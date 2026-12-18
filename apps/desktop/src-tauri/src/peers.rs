@@ -13,9 +13,10 @@ use crate::{
     },
 };
 use reverie_core::{
-    peer::{Devices, LaunchGrant, Terminal},
+    peer::{LaunchGrant, Terminal},
     workspace_service::AgentLaunch,
 };
+use reverie_link::PeerSnapshot;
 use reverie_peer::{Command, Run};
 use std::sync::{Mutex, MutexGuard};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
@@ -96,52 +97,25 @@ impl Peers {
     }
 }
 
-#[derive(serde::Serialize)]
-pub(crate) struct PeerSnapshot {
-    #[serde(rename = "viewerEpoch")]
-    viewer_epoch: u32,
-    #[serde(flatten)]
-    devices: Devices,
-    #[serde(rename = "linkStopped")]
-    link_stopped: bool,
-    #[serde(rename = "loadFailed")]
-    load_failed: bool,
-    #[serde(rename = "resetToken", skip_serializing_if = "Option::is_none")]
-    reset_token: Option<Uuid>,
-}
-
-#[tauri::command(async)]
-pub(crate) fn peer_state<R: tauri::Runtime>(
+#[tauri::command]
+pub(crate) async fn peer_state<R: tauri::Runtime>(
     window: WebviewWindow<R>,
-    peers: State<'_, Peers>,
 ) -> Result<PeerSnapshot, String> {
-    let state = peers.main(&window)?;
-    if let Some(links) = window.try_state::<links::DesktopLinks>() {
-        let link_stopped = links.stopped();
-        return Ok(PeerSnapshot {
-            viewer_epoch: state.viewer_epoch,
-            link_stopped,
-            devices: if link_stopped {
-                Devices::empty(local_name(), None)
-            } else {
-                links.devices(local_name())
-            },
-            load_failed: false,
-            reset_token: None,
-        });
-    }
-    if let Some(installed) = window.try_state::<links::Installed>() {
-        let failure = installed.failure();
-        let failed = failure.is_some();
-        return Ok(PeerSnapshot {
-            viewer_epoch: state.viewer_epoch,
-            devices: Devices::empty(local_name(), failure.map(|(message, _)| message)),
-            link_stopped: false,
-            load_failed: failed,
-            reset_token: failure.and_then(|(_, token)| token),
-        });
-    }
-    Err(UNAVAILABLE.into())
+    let viewer_epoch = window.state::<Peers>().main(&window)?.viewer_epoch;
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(links) = window.try_state::<links::DesktopLinks>() {
+            return Ok(links.snapshot(viewer_epoch, local_name()));
+        }
+        let installed = window.try_state::<links::Installed>().ok_or(UNAVAILABLE)?;
+        Ok(PeerSnapshot::startup(
+            viewer_epoch,
+            local_name(),
+            installed.checking(),
+            installed.failure(),
+        ))
+    })
+    .await
+    .map_err(|_| UNAVAILABLE.to_owned())?
 }
 
 #[tauri::command]

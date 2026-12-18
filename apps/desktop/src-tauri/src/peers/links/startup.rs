@@ -85,7 +85,7 @@ impl Installed {
             _ => None,
         }
     }
-    pub(super) fn checking(&self) -> bool {
+    pub(crate) fn checking(&self) -> bool {
         matches!(*self.phase.lock().unwrap(), Phase::Checking)
     }
     pub(super) fn idle(&self) -> bool {
@@ -317,7 +317,8 @@ async fn open(
         .try_state::<Arc<reverie_core::ConnectionService>>()
         .map(|s| s.inner().clone());
     let owner = LinkOwner::new(installation.machine.id, repo, Arc::new(control), bridge);
-    let (mut links, incoming) = DesktopLinks::bind(installation.config).await?;
+    let (mut links, incoming) =
+        DesktopLinks::bind(installation.config, installation.previews).await?;
     // Until publication or successful disposal, Quit must report incomplete cleanup.
     *binding = Err(Error::Cleanup);
     let unpublished = {

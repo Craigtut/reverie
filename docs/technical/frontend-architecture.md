@@ -1,5 +1,11 @@
 # Reverie Frontend Architecture
 
+## Workspace shell
+
+A device can view another computer whether or not it hosts a workspace of its own. `WorkspaceShell` mounts `LocalWorkspace` only when the native app supplies local services such as agent launch, Git and terminal hosting. `WorkspaceFrame` owns the shared palette, typography, overlays and viewport measurements. A desktop keeps its native window controls and resizable grid. With only paired work available, the frame fits navigation to the window using compact tabs, a sidebar sheet or a persistent sidebar. Touch targets follow the input capability.
+
+Use the same peer store, lists and actions wherever a paired session appears. Home combines live local and remote work in one set of sections. The Home indicator includes both sources. Recent groups sessions by computer. [Saved lists](runtime/device-links.md#saved-workspace-lists) are separate from live sessions so they cannot enable actions, raise an alert or contribute to a count.
+
 ## Stack decision
 
 Reverie's production app shell should use:

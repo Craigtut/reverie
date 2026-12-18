@@ -19,7 +19,9 @@ import type {
 } from '../../domain';
 import { NavContextMenu, type NavMenuModel } from '../nav/NavContextMenu';
 import { buildSessionMenuItems } from '../nav/sessionMenu';
-import { DashboardRail } from './DashboardRail';
+import { RemoteCard } from './RemoteCard';
+import type { RemoteItem } from './remoteSessions';
+import { LocalRailItems, RailFrame } from './DashboardRail';
 import { DASHBOARD_SECTIONS, type DashboardSection } from './sections';
 
 // The header glyph for a tier: errored and blocked both warn, but read as
@@ -49,16 +51,7 @@ export interface SessionCardActions {
 // each surface own only its own header and empty states. It also owns the shared
 // right-click menu and inline-rename cursor for the cards, so the same session
 // context menu the left nav offers is available on every dashboard card.
-export function DashboardStateRails({
-  groups,
-  shell,
-  bindings,
-  cortexActivity,
-  sessionTimelines,
-  sessionActions,
-  onOpenSession,
-  sections = DASHBOARD_SECTIONS,
-}: {
+interface LocalRails {
   groups: GroupedSessions;
   shell: WorkspaceShellSnapshot;
   bindings: Record<string, SessionTerminalBinding>;
@@ -66,10 +59,18 @@ export function DashboardStateRails({
   sessionTimelines: Record<string, SessionStateTimeline>;
   sessionActions: SessionCardActions;
   onOpenSession: (session: ShellSession) => void;
-  // Which sections to render, in order. Defaults to every section; Home passes a
-  // filtered list (fresh off the home, into the nav).
-  sections?: DashboardSection[];
-}) {
+}
+
+type RemoteGroups = Record<SessionState, RemoteItem[]>;
+
+export function DashboardStateRails(
+  props: (LocalRails | { groups?: never; remote: RemoteGroups }) & {
+    remote?: RemoteGroups;
+    sections?: DashboardSection[];
+  },
+) {
+  const { remote, sections = DASHBOARD_SECTIONS } = props;
+  const local = props.groups ? props : null;
   // The right-click menu model and the id of the card whose title is being edited
   // inline. Both live here, the common parent of every card in a surface, so a
   // single floating menu and one rename cursor serve all the rails at once.
@@ -77,6 +78,8 @@ export function DashboardStateRails({
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
 
   function openSessionMenu(event: MouseEvent<HTMLElement>, session: ShellSession) {
+    if (!local) return;
+    const { bindings, cortexActivity, sessionActions } = local;
     event.preventDefault();
     const activity = activityForSession(session, cortexActivity);
     const followingUp = isFollowingUp(session, activity);
@@ -99,40 +102,61 @@ export function DashboardStateRails({
 
   function commitRename(session: ShellSession, value: string) {
     setRenamingSessionId(null);
-    sessionActions.onRename(session, value);
+    local?.sessionActions.onRename(session, value);
   }
 
   return (
     <>
-      {sections.map(section =>
-        groups[section.key].length > 0 ? (
-          <DashboardRail
-            key={section.key}
-            sectionKey={section.key}
-            title={section.title}
-            icon={iconForSection(section.key)}
-            tone={section.tone}
-            variant={section.variant}
-            collapsible={section.collapsible}
-            defaultCollapsed={section.defaultCollapsed}
-            sessions={sortGroupByRecency(
-              groups[section.key],
-              section.key,
-              sessionTimelines,
-              cortexActivity,
+      {sections.map(section => {
+        const { key, title, tone, variant, collapsible, defaultCollapsed } = section;
+        const paired = remote?.[key] ?? [];
+        const count = (local?.groups[key].length ?? 0) + paired.length;
+        if (!count) return null;
+        return (
+          <RailFrame
+            key={key}
+            sectionKey={key}
+            title={title}
+            icon={iconForSection(key)}
+            tone={tone}
+            variant={variant}
+            collapsible={collapsible}
+            defaultCollapsed={defaultCollapsed}
+            count={count}
+          >
+            {local && (
+              <LocalRailItems
+                sectionKey={key}
+                tone={tone}
+                variant={variant}
+                sessions={sortGroupByRecency(
+                  local.groups[key],
+                  key,
+                  local.sessionTimelines,
+                  local.cortexActivity,
+                )}
+                shell={local.shell}
+                bindings={local.bindings}
+                cortexActivity={local.cortexActivity}
+                sessionTimelines={local.sessionTimelines}
+                renamingSessionId={renamingSessionId}
+                onOpenSession={local.onOpenSession}
+                onContextMenuSession={openSessionMenu}
+                onCommitRename={commitRename}
+                onCancelRename={() => setRenamingSessionId(null)}
+              />
             )}
-            shell={shell}
-            bindings={bindings}
-            cortexActivity={cortexActivity}
-            sessionTimelines={sessionTimelines}
-            renamingSessionId={renamingSessionId}
-            onOpenSession={onOpenSession}
-            onContextMenuSession={openSessionMenu}
-            onCommitRename={commitRename}
-            onCancelRename={() => setRenamingSessionId(null)}
-          />
-        ) : null,
-      )}
+            {paired.map(item => (
+              <RemoteCard
+                key={JSON.stringify([item.tree.device.id, item.session.id])}
+                item={item}
+                tone={tone}
+                prominent={variant === 'prominent'}
+              />
+            ))}
+          </RailFrame>
+        );
+      })}
       <NavContextMenu model={menu} onClose={() => setMenu(null)} />
     </>
   );

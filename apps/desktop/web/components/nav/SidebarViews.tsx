@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { SavedWorkspace } from './SavedWorkspace';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ClockCounterClockwise, SquaresFour } from '@phosphor-icons/react';
 import { css } from '../../styled-system/css';
 import { useDeviceTrees, usePeerState } from '../../hooks/usePeerState';
@@ -9,7 +10,6 @@ import { OverlayScrollbar } from '../primitives/OverlayScrollbar';
 import { DeviceGroup, RemoteProjects, RemoteRow } from './DeviceProjects';
 import { RecentList, type RecentListKind } from './RecentList';
 import { slidePanelIn } from './navMotion';
-import { retainPeerViews } from '../../store/peerViews';
 import { remoteCell, remoteNowRuns, type DeviceTree } from '../../store/peerNavigation';
 import { useNavigationStore } from '../../store/navigationStore';
 
@@ -28,24 +28,9 @@ export interface LocalRecent {
 // and Projects (the whole tree). Both navigate the same stage. Only the local
 // tree accepts workspace drops. A viewer (phone or tablet) has no local
 // workspace: it passes no `local` and shows paired computers only.
-export function SidebarViews({
-  children,
-  local,
-  disconnected,
-}: {
-  local?: LocalRecent;
-  children?: ReactNode;
-  disconnected?: (device: DeviceTree['device']) => ReactNode;
-}) {
+export function SidebarViews({ children, local }: { local?: LocalRecent; children?: ReactNode }) {
   const peers = usePeerState();
   const trees = useDeviceTrees();
-  const roster =
-    peers.state && !peers.state.loadFailed
-      ? JSON.stringify(peers.state.devices.map(device => device.id).sort())
-      : null;
-  useEffect(() => {
-    if (roster) retainPeerViews(JSON.parse(roster));
-  }, [roster]);
   const localName = peers.state?.localName || 'This computer';
   const open = useNavigationStore(s => s.openRemote);
 
@@ -166,8 +151,12 @@ export function SidebarViews({
                   <>
                     {local ? <DeviceGroup name={localName}>{localRecent}</DeviceGroup> : null}
                     {remote.map(device =>
-                      disconnected && device.tree.device.phase !== 'online' ? (
-                        disconnected(device.tree.device)
+                      device.tree.device.phase !== 'online' ? (
+                        <SavedWorkspace
+                          key={device.tree.device.id}
+                          device={device.tree.device}
+                          mode="recent"
+                        />
                       ) : (
                         <DeviceGroup
                           key={device.tree.device.id}
@@ -199,8 +188,8 @@ export function SidebarViews({
                 children
               )}
               {trees.map(tree =>
-                disconnected && tree.device.phase !== 'online' ? (
-                  disconnected(tree.device)
+                tree.device.phase !== 'online' ? (
+                  <SavedWorkspace key={tree.device.id} device={tree.device} mode="sidebar" />
                 ) : (
                   <RemoteProjects key={tree.device.id} tree={tree} open={open} />
                 ),
@@ -232,23 +221,25 @@ export function RemoteRecent({
   tree,
   runs,
   earlierRuns,
+  fullWidth = false,
   open,
 }: {
   tree: DeviceTree;
+  fullWidth?: boolean;
   runs: ReturnType<typeof remoteNowRuns>;
   earlierRuns: ReturnType<typeof remoteNowRuns>;
   open: ReturnType<typeof useNavigationStore.getState>['openRemote'];
 }) {
   const { device } = tree;
-  const online = device.phase === 'online';
   return (
     <RecentList
+      fullWidth={fullWidth}
       runs={runs}
       earlierRuns={earlierRuns}
       generalLabel={tree.general[0]?.title ?? 'General'}
       emptyHint={
         <Typography as="p" variant="caption" tone="faint" className={hintClass}>
-          {online ? 'Nothing in play.' : device.phase === 'connecting' ? 'Connecting…' : 'Offline.'}
+          Nothing in play.
         </Typography>
       }
       renderRow={(session, list) => (
@@ -256,7 +247,8 @@ export function RemoteRecent({
           key={session.id}
           deviceId={device.id}
           session={session}
-          online={online}
+          online
+          fullWidth={fullWidth}
           inNow={list === 'now'}
           onOpen={() =>
             open({ deviceId: device.id, topicId: session.topicId, sessionId: session.id })

@@ -43,6 +43,7 @@ pub(super) struct Installation {
     pub machine: Machine,
     pub grant: LaunchGrant,
     pub routes: reverie_link::SavedRoutes,
+    pub previews: reverie_link::previews::PreviewCache,
 }
 
 impl Installation {
@@ -73,6 +74,7 @@ impl Installation {
         let launch = load_or_create(&launch_store, installation.machine.id)?;
         Ok(Opened::Ready(Box::new(Self {
             machine: installation.machine,
+            previews: installation.previews,
             grant: LaunchGrant::new(&launch),
             routes: reverie_link::SavedRoutes::open(root),
             config: installation.config,

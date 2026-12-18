@@ -29,7 +29,7 @@ import {
 } from '../../store';
 import { css } from '../../styled-system/css';
 import { DEFAULT_TERMINAL_FONT_SIZE } from '../../terminal/terminalMetrics';
-import { appShellClass } from '../../themes/appShell';
+import { WorkspaceFrame } from './WorkspaceFrame';
 import { CrtBootSequence } from '../../crtLoading';
 import { DotField } from '../chrome';
 import { PeerWorkspaceStage } from '../session/PeerWorkspaceStage';
@@ -47,7 +47,6 @@ import { DashboardSurface, ProjectDashboardSurface, type SessionCardActions } fr
 import { CreationComposer } from '../creation';
 import { SettingsSurface } from '../settings';
 import { ConnectionPanel, ConnectionRequestBanner } from '../connections';
-import { ConfirmDialog, ToastStack } from '../overlays';
 import { useConnectionPanelStore } from '../../store';
 import { SidebarResizeHandle } from './SidebarResizeHandle';
 
@@ -245,13 +244,11 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
     surfaceMode === 'project-dashboard' && !selectedProject ? 'dashboard' : surfaceMode;
 
   return (
-    <main
+    <WorkspaceFrame
       ref={sidebarResize.shellRef}
-      className={appShellClass}
       data-theme={theme}
       data-terminal-view={terminalView ? 'true' : 'false'}
       data-app-focused={appFocused ? 'true' : 'false'}
-      data-testid="reverie-app-shell"
       onWheel={event => {
         // Edge-to-edge scroll target: forward wheels that land in the gaps around
         // the terminal (beside the sidebar, the window padding, the tabs band) to
@@ -560,10 +557,7 @@ export function AppLayout({ model, nav, creation, mutations, terminal }: AppLayo
           }}
         />
       ) : null}
-
-      <ConfirmDialog />
-      <ToastStack />
-    </main>
+    </WorkspaceFrame>
   );
 }
 

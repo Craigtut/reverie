@@ -66,6 +66,14 @@ type Reply =
       cleanupComplete: boolean;
     };
 
+export function removalWarning(result: Extract<Reply, { result: 'removed' }>) {
+  if (result.durable === 'failed')
+    return 'Access is suspended. Retry removal before restarting or the device may regain access.';
+  if (result.durable === 'unknown')
+    return 'Access is suspended. Removal is unconfirmed and the device may return after restart.';
+  if (!result.cleanupComplete) return 'Access revoked. Local cleanup is still pending.';
+}
+
 export type Request =
   | { action: 'status' }
   | { action: 'host' }
@@ -235,16 +243,7 @@ export function createPanel(send: Send, role: PanelRole = 'owner') {
           });
           break;
         case 'removed':
-          update({
-            message:
-              result.durable === 'failed'
-                ? 'Access is suspended. Retry removal before restarting or the device may regain access.'
-                : result.durable === 'unknown'
-                  ? 'Access is suspended. Removal is unconfirmed and the device may return after restart.'
-                  : result.cleanupComplete
-                    ? 'Device removed.'
-                    : 'Access revoked. Local cleanup is still pending.',
-          });
+          update({ message: removalWarning(result) ?? 'Device removed.' });
           break;
       }
       return true;

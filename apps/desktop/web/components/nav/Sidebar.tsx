@@ -50,6 +50,7 @@ import { SidebarDropOverlay } from './SidebarDropOverlay';
 import { UpdateNavRow } from './UpdateNavRow';
 import { FocusRow } from './FocusRow';
 import { SessionRow } from './SessionRow';
+import { useHomeIndicator } from '../../hooks/usePeerState';
 import { SidebarViews } from './SidebarViews';
 import { NavContextMenu, type NavMenuItem, type NavMenuModel } from './NavContextMenu';
 import { buildSessionMenuItems } from './sessionMenu';
@@ -429,6 +430,7 @@ export function Sidebar({
     cortexActivity,
     viewedSessionId,
   );
+  const home = useHomeIndicator(workspaceRollup);
   // The Now set and the Earlier list, both in tree order. Earlier holds dormant
   // sessions whose last turn was within the past week: the ones that aged out
   // of Now or were marked done for now.
@@ -479,12 +481,12 @@ export function Sidebar({
           data-testid="home-nav-button"
           data-active={surfaceMode === 'dashboard' ? 'true' : 'false'}
           aria-label="Home"
-          title={homeTitle(workspaceRollup.attention, workspaceRollup.finished)}
+          title={homeTitle(home.attention, home.finished)}
           onClick={onGoToDashboard}
         >
           <span
             className={liveStatusIconClass}
-            {...liveIconAttrs(workspaceRollup.active > 0, workspaceRollup.attention)}
+            {...liveIconAttrs(home.active > 0, home.attention)}
             aria-hidden="true"
           >
             <House size={16} weight={surfaceMode === 'dashboard' ? 'fill' : 'regular'} />

@@ -1,8 +1,8 @@
-import { useOverlayStore } from '../../store/overlayStore';
-import { css } from '../../styled-system/css';
-import { secondaryComposerButtonClass } from '../primitives/buttons';
-import { Typography } from '../primitives/Typography';
-import type { Grant, Panel } from '../settings/links/controller';
+import { useOverlayStore } from '../../../store/overlayStore';
+import { css } from '../../../styled-system/css';
+import { secondaryComposerButtonClass } from '../../primitives/buttons';
+import { Typography } from '../../primitives/Typography';
+import type { Grant, Panel } from './controller';
 
 interface Props {
   grant: Grant;
@@ -11,14 +11,16 @@ interface Props {
   uncertain: boolean;
 }
 
-export function ViewerRemoval({ grant, panel, busy, uncertain }: Props) {
+export function RemoveDevice({ grant, panel, busy, uncertain }: Props) {
   const requestConfirm = useOverlayStore(s => s.requestConfirm);
   const remove = () =>
     requestConfirm({
       title: grant.suspended ? `Retry removal of ${grant.name}?` : `Remove ${grant.name}?`,
       body: grant.suspended
         ? 'Access will stay suspended.'
-        : 'Its sessions leave this device. Agents running on it keep working. To pair again, show a new invitation on the computer.',
+        : grant.kind === 'desktop'
+          ? 'This clears saved project, topic and session names from this device. Agents keep working. Pair again with a new invitation.'
+          : 'This device will lose access to this computer. Agents running here keep working.',
       confirmLabel: grant.suspended ? 'Retry removal' : 'Remove device',
       danger: true,
       onConfirm: () => void panel.run({ action: 'remove', pairing: grant.pairing }),

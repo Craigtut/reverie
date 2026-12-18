@@ -94,7 +94,7 @@ const panel = css({
   padding: '16px',
   borderRadius: '16px',
   border: '1px solid var(--line-strong)',
-  background: 'var(--viewer-panel)',
+  background: 'var(--list-surface)',
   '& > svg': { color: 'var(--text-2)' },
 });
 const details = css({ display: 'grid', gap: '3px', minWidth: 0, overflowWrap: 'anywhere' });

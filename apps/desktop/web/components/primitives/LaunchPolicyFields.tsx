@@ -93,14 +93,14 @@ const fieldsClass = css({
 });
 
 const fieldClass = css({
-  '[data-viewer] &': { width: '100%', minWidth: 0, gridTemplateColumns: 'minmax(0,1fr)' },
+  '[data-touch-ui] &': { width: '100%', minWidth: 0, gridTemplateColumns: 'minmax(0,1fr)' },
   display: 'grid',
   gap: '4px',
   '[data-layout="inline"] &': { display: 'flex', alignItems: 'center', gap: '7px' },
 });
 
 const selectClass = css({
-  '[data-viewer] &': { minHeight: '44px', width: '100%' },
+  '[data-touch-ui] &': { minHeight: '44px', width: '100%' },
   background: 'var(--surface-1)',
   border: '1px solid var(--line)',
   borderRadius: '8px',

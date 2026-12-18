@@ -1,6 +1,7 @@
 //! Provision only from a local pairing action. Reopening a saved installation
 //! never replaces the device key, and a missing key with saved pairings is
 //! offered as an explicit reset rather than silently replaced.
+use crate::previews::PreviewCache;
 use crate::store::{Ownership, SavedFiles};
 use device_link::{
     Config, Discovery, Error, Identity, IdentityError, IdentitySource, Network, ReleaseChannel,
@@ -99,6 +100,7 @@ impl Recovery {
 }
 
 pub struct Installation {
+    pub previews: PreviewCache,
     pub config: Config,
     pub machine: Machine,
 }
@@ -123,6 +125,7 @@ impl Installation {
         let owner = Ownership::acquire(root).map_err(|_| Error::Store)?;
         let saved = owner.has_records().map_err(|_| Error::Store)?;
         if !saved && !initiated {
+            let _ = PreviewCache::clear(root);
             return Ok(Opened::Idle);
         }
         let id = machine_id(root, !saved).map_err(|_| Error::Store)?;
@@ -165,6 +168,7 @@ impl Installation {
         };
         Ok(Opened::Ready(Box::new(Self {
             machine,
+            previews: PreviewCache::new(root.to_owned()),
             config: Config {
                 app: "reverie".into(),
                 channel: local.channel,

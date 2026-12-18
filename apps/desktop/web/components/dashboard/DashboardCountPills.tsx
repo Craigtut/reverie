@@ -11,30 +11,39 @@ import { Typography } from '../primitives/Typography';
 // Only the bucket sizes matter, so local and remote sessions both fit.
 export function DashboardCountPills({
   groups,
+  paired,
+  compact,
   showIdle = false,
 }: {
   showIdle?: boolean;
+  paired?: Record<SessionState, readonly unknown[]>;
+  compact?: boolean;
   groups: Record<SessionState, readonly unknown[]>;
 }) {
   // "Need attention" rolls the two act-now tiers (errored + blocked) into one
   // tally, matching how the nav rollup counts them, so the pill reads as a single
   // "this many need you" number.
-  const attention = groups.errored.length + groups.blocked.length;
+  const count = (key: SessionState) => groups[key].length + (paired?.[key].length ?? 0);
+  const attention = count('errored') + count('blocked');
+  if (compact)
+    return (
+      <CompactCounts working={count('active')} attention={attention} ready={count('finished')} />
+    );
   return (
     <div className={dashboardCountsClass}>
       <Typography
         as="span"
         variant="caption"
         tone="muted"
-        data-tone={groups.active.length > 0 ? 'live' : 'idle'}
+        data-tone={count('active') > 0 ? 'live' : 'idle'}
         data-testid="dashboard-live-count"
       >
         <i
           className={cx(liveDotClass, liveHaloClass)}
-          data-live={groups.active.length > 0 ? 'true' : undefined}
-          style={{ background: groups.active.length > 0 ? 'var(--good)' : 'var(--text-4)' }}
+          data-live={count('active') > 0 ? 'true' : undefined}
+          style={{ background: count('active') > 0 ? 'var(--good)' : 'var(--text-4)' }}
         />
-        {groups.active.length} working
+        {count('active')} working
       </Typography>
       <Typography
         as="span"
@@ -53,10 +62,10 @@ export function DashboardCountPills({
         data-tone="recent"
         data-testid="dashboard-ready-count"
       >
-        <i style={{ background: groups.finished.length > 0 ? 'var(--text-2)' : 'var(--text-4)' }} />
-        {groups.finished.length} ready
+        <i style={{ background: count('finished') > 0 ? 'var(--text-2)' : 'var(--text-4)' }} />
+        {count('finished')} ready
       </Typography>
-      {groups.followup.length > 0 ? (
+      {count('followup') > 0 ? (
         // Only when the user has held something: a calm row by default, with the
         // follow-up tally surfacing exactly when it is relevant.
         <Typography
@@ -67,7 +76,7 @@ export function DashboardCountPills({
           data-testid="dashboard-followup-count"
         >
           <i style={{ background: 'var(--text-2)' }} />
-          {groups.followup.length} following up
+          {count('followup')} following up
         </Typography>
       ) : null}
       {showIdle && (
@@ -79,7 +88,7 @@ export function DashboardCountPills({
           data-testid="dashboard-recent-count"
         >
           <i style={{ background: 'var(--text-4)' }} />
-          {groups.idle.length} idle
+          {count('idle')} idle
         </Typography>
       )}
     </div>
@@ -116,4 +125,46 @@ const dashboardCountsClass = css({
 // call site; this hook is only here to keep the dot a named thing.
 const liveDotClass = css({
   flexShrink: 0,
+});
+
+function CompactCounts({
+  working,
+  attention,
+  ready,
+}: {
+  working: number;
+  attention: number;
+  ready: number;
+}) {
+  const counts = [
+    [working, 'Working', 'good'],
+    [attention, 'Attention', 'warn'],
+    [ready, 'Ready', 'muted'],
+  ] as const;
+  return (
+    <div className={countsClass}>
+      {counts.map(([count, label, tone]) => (
+        <div key={label}>
+          <Typography variant="bodyAlt" tone={count ? tone : 'faint'}>
+            {count}
+          </Typography>
+          <Typography variant="caption" tone="muted">
+            {label}
+          </Typography>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+const countsClass = css({
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  maxWidth: '420px',
+  fontVariantNumeric: 'tabular-nums',
+  whiteSpace: 'nowrap',
+  gap: '10px',
+  overflowX: 'auto',
+  '& > div': { display: 'flex', alignItems: 'center', gap: '6px' },
 });

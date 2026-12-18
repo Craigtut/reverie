@@ -16,9 +16,15 @@ import type { CellSessionState } from '../../domain';
 // inherits from the row, and the opacity tier below dims it (idle recedes most,
 // fresh sits at a quiet baseline, finished stays present). Consumers that pass no
 // `state` (the tab bar and composer) render at full brand color.
-export function AgentGlyph({ kind, state }: { kind: string; state?: CellSessionState }) {
+export function AgentGlyph({
+  kind,
+  state,
+}: {
+  kind: string;
+  state?: CellSessionState | 'unknown';
+}) {
   const brand = BRAND[kind] ?? CORTEX_PLACEHOLDER;
-  const opacity = state ? GLYPH_PRESENCE[state] : 1;
+  const opacity = state === 'unknown' ? 0.8 : state ? GLYPH_PRESENCE[state] : 1;
   // Assert the brand color only when the glyph should be colored: a working
   // session, or any consumer that passes no state. Otherwise leave the svg
   // uncolored so it inherits the row's muted gray. When colored, the color is set

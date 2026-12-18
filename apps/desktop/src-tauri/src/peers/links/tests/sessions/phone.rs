@@ -2,7 +2,7 @@
 //! shared pairing controller and the phone session service over a viewer
 //! node. It pairs with a desktop, sees its workspace and acts on it.
 use super::*;
-use reverie_link::Pairing;
+use reverie_link::{Pairing, previews::PreviewCache};
 use reverie_peer::PhoneSessions;
 
 struct Phone {
@@ -43,7 +43,11 @@ impl Phone {
             .unwrap();
         let (sessions, service) = PhoneSessions::bind(&node, links);
         Self {
-            pairing: Pairing::new(node, DeviceKind::Phone),
+            pairing: Pairing::new(
+                node,
+                DeviceKind::Phone,
+                PreviewCache::new(root.path().to_owned()),
+            ),
             sessions,
             machine,
             task: tokio::spawn(service),
@@ -229,14 +233,33 @@ async fn phone_exercise() {
     assert!(desktop.sessions.viewer(id).is_none());
 
     // The phone lists the computer the way the web app reads it.
-    let devices = reverie_peer::Devices::list(
-        "This device".into(),
-        &phone.pairing.node().status().snapshot(),
-        |id| phone.sessions.viewer(id),
-    );
-    let row = serde_json::to_value(&devices).unwrap();
+    let snapshot = || {
+        serde_json::to_value(
+            phone
+                .pairing
+                .snapshot(1, "This device".into(), |id| phone.sessions.viewer(id)),
+        )
+        .unwrap()
+    };
+    let row = snapshot();
+    assert_eq!(row["previews"], serde_json::json!({}));
     assert_eq!(row["devices"].as_array().unwrap().len(), 1);
     assert_eq!(row["devices"][0]["phase"], "online");
+
+    // Reopen the saved list with this real roster before a viewer has
+    // delivered a projection. A saved name cannot populate a live workspace.
+    let pairing = Uuid::from_bytes(*id.as_bytes());
+    let cache = || PreviewCache::new(phone._root.path().to_owned());
+    let waiting = reverie_peer::Devices::list(
+        "This device".into(),
+        &phone.pairing.node().status().snapshot(),
+        |_| None,
+    );
+    let saved = cache().refresh(waiting.views());
+    let saved = serde_json::to_value(&saved[&pairing]).unwrap();
+    assert_eq!(saved["projects"][0]["name"], "Studio");
+    assert!(saved.get("control").is_none());
+    assert!(waiting.views().all(|(_, view)| view.workspace.is_none()));
 
     // Drop the viewer’s candidates and force the desktop to redial.
     // The application roles must survive a change in transport direction.
@@ -309,8 +332,14 @@ async fn phone_exercise() {
             .is_err()
     );
 
-    // Removing from the phone clears its viewer and reports clean cleanup.
-    let pairing = Uuid::from_bytes(*id.as_bytes());
+    assert_eq!(snapshot()["previews"], serde_json::json!({}));
+    assert!(
+        serde_json::to_string(&cache().refresh(waiting.views()))
+            .unwrap()
+            .contains("From the phone")
+    );
+
+    // Removing from the phone clears its viewer and the saved names.
     let sessions = phone.sessions.clone();
     let removed = phone
         .pairing
@@ -329,6 +358,7 @@ async fn phone_exercise() {
             ..
         }
     ));
+    assert!(cache().refresh(waiting.views()).is_empty());
     assert!(phone.sessions.viewer(id).is_none());
     assert!(viewer.view().workspace.is_none());
     tokio::join!(desktop.close(), phone.close());

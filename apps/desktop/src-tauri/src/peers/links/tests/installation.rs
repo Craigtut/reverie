@@ -128,7 +128,9 @@ async fn i1_i4_i6_i7_saved_installation_requires_original_identity_but_survives_
         let initial = digest(&first);
         first.config.network = Network::Loopback;
         first.config.discovery = Discovery::Off;
-        let (left, mut a) = DesktopLinks::bind(first.config).await.unwrap();
+        let (left, mut a) = DesktopLinks::bind(first.config, first.previews)
+            .await
+            .unwrap();
         let (right, mut b) = DesktopLinks::start(
             other.path(),
             Identity::disposable().unwrap(),
@@ -161,7 +163,9 @@ async fn i1_i4_i6_i7_saved_installation_requires_original_identity_but_survives_
         assert!(std::fs::read(root.join("link-list.v1")).unwrap() == bytes);
         reopened.config.network = Network::Loopback;
         reopened.config.discovery = Discovery::Off;
-        let (again, mut incoming) = DesktopLinks::bind(reopened.config).await.unwrap();
+        let (again, mut incoming) = DesktopLinks::bind(reopened.config, reopened.previews)
+            .await
+            .unwrap();
         let Reply::Invitation { text, .. } = right.perform(Action::Host).await.unwrap() else {
             panic!()
         };
@@ -203,11 +207,15 @@ fn i6_reset_is_specific_to_the_confirmed_missing_device_installation() {
     let reset = vault.missing(root);
     let token = reset.token;
     std::fs::write(&staged, b"new content").unwrap();
+    let preview = root.join(format!("viewer-preview-{}.json", Uuid::new_v4()));
+    std::fs::write(&preview, b"replacement").unwrap();
     assert!(reset.reset(root, token, vault.identity.clone()).is_err());
     assert_eq!(std::fs::read(&staged).unwrap(), b"new content");
+    assert_eq!(std::fs::read(&preview).unwrap(), b"replacement");
     let reset = vault.missing(root);
     let token = reset.token;
     reset.reset(root, token, vault.identity.clone()).unwrap();
+    assert!(!preview.exists());
     assert!(vault.open(root, false).unwrap().is_none());
     assert_eq!(vault.open(root, true).unwrap().unwrap().machine.id, id);
     assert_eq!(std::fs::read(&legacy).unwrap(), b"legacy");
@@ -250,7 +258,9 @@ async fn i5_i14_restart_and_network_change_without_discovery_or_invitation() {
     .await
     .unwrap();
     let first = open(true);
-    let (dialer, mut outgoing) = DesktopLinks::bind(first.config).await.unwrap();
+    let (dialer, mut outgoing) = DesktopLinks::bind(first.config, first.previews)
+        .await
+        .unwrap();
     dialer.follow_routes(first.routes, &tokio::runtime::Handle::current());
     let id = authorize(&host, &dialer).await;
     let (x, y) = timeout(Duration::from_secs(9), async {
@@ -270,7 +280,9 @@ async fn i5_i14_restart_and_network_change_without_discovery_or_invitation() {
     dialer.stop_node().await.unwrap();
     drop((dialer, outgoing, x, y));
     let second = open(false);
-    let (again, mut outgoing) = DesktopLinks::bind(second.config).await.unwrap();
+    let (again, mut outgoing) = DesktopLinks::bind(second.config, second.previews)
+        .await
+        .unwrap();
     again.follow_routes(second.routes, &tokio::runtime::Handle::current());
     for network_change in [false, true] {
         let (x, y) = timeout(Duration::from_secs(9), async {

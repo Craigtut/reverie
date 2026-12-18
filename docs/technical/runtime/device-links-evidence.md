@@ -1046,3 +1046,21 @@ A paired viewer can [take control](connections.md#live-terminal-control) of the 
 - The restart test observed a saved route move from offline to connecting to connected. The reconnect tests checked that repeated sightings leave the retry deadline intact and that a lost route clears progress. The peer store tests covered the initial installation check and local discovery.
 - The browser harness covered discovery, connecting, retry and loading the workspace. The phone screen tests covered unavailable and mixed-device views. An Android emulator exercised native Back with a fixture workspace. The iOS simulator target passed a locked Cargo check. No physical phone reconnect trial ran.
 - The [independent review](device-links-viewer-status-review.md) found inconsistent tablet status and stale retry errors. Both are corrected.
+
+## Saved workspace lists
+
+2026-12-15. [Mobile behavior and retention](../mobile-apps.md#saved-workspace-lists) and [independent review](device-links-preview-review.md). Both findings were corrected.
+
+- Native preview tests covered restart, replacement with an empty session list, no saved activity or control fields, cleanup after interrupted writes, isolated removal, reset, a different pairing ID, suspended access, version mismatch, expiry, clock rollback, oversized files and malformed records.
+- The loopback phone test paired with a desktop and saved an actual projection. It reopened the cache against that roster with the viewer withheld, checked that the saved list had no control and the live workspace was empty, then checked the updated topic after reconnect and an empty cache after removal.
+- Frontend tests covered live and saved devices together, late replies racing removal, read markers, hidden controls, removal warnings and navigation after a topic disappears. Chrome showed saved lists at 320 and 390 px, Retry returning to the same live topic, last removal and a tablet sidebar at 1120 px. The Android debug build and a locked iOS simulator Cargo check passed.
+- No physical phone cold start, iOS UI trial or remote wipe test ran. The phone can only act on its own roster. An offline phone has no way to distinguish remote removal from an outage.
+
+## Shared device views
+
+2026-12-15. [Shared cache contract](device-links.md#saved-workspace-lists) and [independent review](device-links-shared-views-review.md). All review findings are closed.
+
+- The desktop command test paired two computers over loopback, created a topic, closed the other computer and read the saved topic without workspace access. A command failed while disconnected. Local removal cleared the file and roster. The phone test uses the same pairing snapshot and removal path, reopening the saved list with the viewer withheld.
+- The installation test checks that a changed roster prevents an old reset from clearing replacement data. A fresh confirmation clears it. The link suite and targeted reset, phone and cache tests passed.
+- All 692 frontend tests passed. The browser harness showed saved names and Retry on the Windows layout at 1280 px. The Home indicator matched the dashboard with one remote request and with four requests across local and remote work. Resizing a paired window from 1120 to 760 to 390 px and back preserved the saved list. Recent and a topic fit at 360 px.
+- An Android debug APK built. Locked Cargo checks passed for the iOS simulator app and the Windows x64 MSVC target of the shared `reverie-link` crate. The latter used Clang and Zig's Windows C headers on macOS. It did not build or run the Windows desktop app. No physical device or cross-machine restart trial ran.

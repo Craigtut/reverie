@@ -1,32 +1,28 @@
 import { Desktop, DeviceMobile, Plus } from '@phosphor-icons/react';
-import { useEffect, useState } from 'react';
-import { useStore } from 'zustand';
-import { usePeerState } from '../../../hooks/usePeerState';
+import { useState } from 'react';
+import { usePairingPanel } from './usePairingPanel';
+import { RemoveDevice } from './RemoveDevice';
+import { connectionLabel } from '../../nav/DeviceConnection';
+import { PairFlow } from '../../viewer/pairing/PairFlow';
+import { usePeerState, type PeerDevice } from '../../../hooks/usePeerState';
 import { useDevice } from '../../../services/device';
-import { invoke } from '../../../services/runtime';
 import { css } from '../../../styled-system/css';
-import {
-  dangerComposerButtonClass,
-  primaryComposerButtonClass,
-  secondaryComposerButtonClass,
-} from '../../primitives/buttons';
+import { primaryComposerButtonClass } from '../../primitives/buttons';
 import { Typography } from '../../primitives/Typography';
 import { PairDialog } from './PairDialog';
-import { createPanel, type Display, type Grant, type Panel } from './controller';
+import type { Display, Grant, Panel } from './controller';
 
 export default function LinkedDevices() {
-  const [panel] = useState(() => createPanel(request => invoke('device_link_action', { request })));
-  useEffect(() => panel.watch(), [panel]);
-  const view = useStore(panel.state);
+  const { panel, view } = usePairingPanel();
   return <DeviceList panel={panel} view={view} />;
 }
 
 export function DeviceList({ panel, view }: { panel: Panel; view: Display }) {
   const { snapshot, busy, pending, unavailable, message } = view;
   const [draft, setDraft] = useState(false);
-  const [removing, setRemoving] = useState<string>();
   const { role } = useDevice();
-  const localName = usePeerState().state?.localName;
+  const { state } = usePeerState();
+  const localName = state?.localName;
   if (!snapshot)
     return (
       <Typography role="status" variant="smallBody" tone="muted">
@@ -47,7 +43,6 @@ export function DeviceList({ panel, view }: { panel: Panel; view: Display }) {
           className={primaryComposerButtonClass}
           disabled={disabled || open}
           onClick={() => {
-            setRemoving(undefined);
             panel.dismiss();
             setDraft(true);
           }}
@@ -58,7 +53,12 @@ export function DeviceList({ panel, view }: { panel: Panel; view: Display }) {
           </Typography>
         </button>
       </div>
-      {open && <PairDialog panel={panel} view={view} close={() => setDraft(false)} />}
+      {open &&
+        (role === 'viewer' ? (
+          <PairFlow panel={panel} view={view} entry="choose" onClose={() => setDraft(false)} />
+        ) : (
+          <PairDialog panel={panel} view={view} close={() => setDraft(false)} />
+        ))}
       {unavailable && (
         <Typography role="alert" variant="smallBody" tone="warn">
           Unable to refresh. The device list may be out of date.
@@ -108,87 +108,47 @@ export function DeviceList({ panel, view }: { panel: Panel; view: Display }) {
               <Typography variant="smallBodyAlt">
                 <bdi>{grant.name}</bdi>
               </Typography>
-              <GrantStatus grant={grant} />
+              <GrantStatus
+                grant={grant}
+                device={state?.devices?.find(d => d.id === grant.pairing)}
+              />
             </div>
-            {removing !== grant.pairing && !(grant.suspended && snapshot.uncertain) && (
-              <button
-                type="button"
-                disabled={busy || unavailable}
-                className={secondaryComposerButtonClass}
-                aria-label={
-                  grant.suspended ? `Retry removal of ${grant.name}` : `Remove ${grant.name}`
-                }
-                onClick={() => setRemoving(grant.pairing)}
-              >
-                <Typography variant="caption" tone="inherit">
-                  {grant.suspended ? 'Retry removal' : 'Remove'}
-                </Typography>
-              </button>
-            )}
+            <RemoveDevice
+              grant={grant}
+              panel={panel}
+              busy={busy || unavailable}
+              uncertain={snapshot.uncertain}
+            />
           </div>
-          {removing === grant.pairing && !(grant.suspended && snapshot.uncertain) && (
-            <>
-              <Typography variant="smallBody">
-                {grant.suspended
-                  ? 'Retry saving this removal? Access will stay suspended.'
-                  : 'Remove this device? Its views will close. Agents running here will keep working.'}
-              </Typography>
-              <div className={row}>
-                <button
-                  type="button"
-                  disabled={busy}
-                  className={secondaryComposerButtonClass}
-                  onClick={() => setRemoving(undefined)}
-                >
-                  <Typography variant="caption" tone="inherit">
-                    {grant.suspended ? 'Cancel' : 'Keep device'}
-                  </Typography>
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  className={dangerComposerButtonClass}
-                  onClick={async () => {
-                    if (
-                      await panel.run({
-                        action: 'remove',
-                        pairing: grant.pairing,
-                      })
-                    )
-                      setRemoving(undefined);
-                  }}
-                >
-                  <Typography variant="caption" tone="inherit">
-                    {grant.suspended ? 'Retry removal' : 'Remove device'}
-                  </Typography>
-                </button>
-              </div>
-            </>
-          )}
         </div>
       ))}
+      {snapshot.grants.some(grant => grant.kind === 'desktop') && (
+        <Typography variant="caption" tone="muted">
+          This device keeps project, topic and session names for up to seven days offline. Removing
+          a computer clears its saved list.
+        </Typography>
+      )}
     </section>
   );
 }
 
-function GrantStatus({ grant }: { grant: Grant }) {
+function GrantStatus({ grant, device }: { grant: Grant; device?: PeerDevice }) {
   if (grant.suspended)
     return (
       <Typography variant="caption" tone="warn">
         Access suspended. Removal is unconfirmed and access may return after restart.
       </Typography>
     );
+  const phase = device ? connectionLabel(device) : grant.connected ? 'Online' : 'Offline';
   return (
     <>
       <Typography
         variant="caption"
-        tone={grant.versionMismatch ? 'warn' : grant.connected ? 'good' : 'muted'}
+        tone={grant.versionMismatch ? 'warn' : phase === 'Online' ? 'good' : 'muted'}
       >
         {grant.versionMismatch
           ? 'Different versions. Update both devices to the same version.'
-          : grant.connected
-            ? 'Online'
-            : 'Offline'}
+          : phase}
       </Typography>
       {!grant.peerConfirmed && (
         <Typography variant="caption" tone="warn">

@@ -95,7 +95,7 @@ export const listClass = css({
   flexDirection: 'column',
   borderRadius: '16px',
   border: '1px solid var(--line-strong)',
-  background: 'var(--viewer-panel)',
+  background: 'var(--list-surface)',
   overflow: 'hidden',
   '& > * + *': { borderTop: '1px solid var(--line)' },
 });

@@ -1,3 +1,4 @@
+import { retainPeerViews } from './peerViews';
 import type { LaunchPolicy } from '../domain';
 import { createStore } from 'zustand/vanilla';
 import { appRuntimeMode, invoke } from '../services/runtime';
@@ -91,7 +92,16 @@ export interface PeerWorkspace {
   }[];
 }
 
+// A separate display model. No status, launch policy, machine or operation.
+export interface WorkspacePreview {
+  savedAt: number;
+  projects: { id: string; name: string }[];
+  topics: { id: string; projectId: string | null; title: string }[];
+  sessions: { id: string; topicId: string; title: string; agent: string }[];
+}
+
 export interface PeerDevice {
+  preview?: WorkspacePreview;
   id: string;
   name: string;
   retryScheduled?: boolean;
@@ -170,12 +180,42 @@ export function watchPeerDevices() {
   };
 }
 
+// Invalidate reads that were already in flight when the native roster changed.
+export function viewerRemoved(pairing: string, committed: boolean) {
+  revision++;
+  clearTimeout(timer);
+  const { state } = peerDevices.getState();
+  if (state) {
+    const devices = state.devices.flatMap((device): PeerDevice[] => {
+      if (device.id !== pairing) return [device];
+      return committed ? [] : [{ id: device.id, name: device.name, phase: 'blocked' }];
+    });
+    retainPeerViews(devices.filter(d => d.phase !== 'blocked').map(d => d.id));
+    peerDevices.setState({ state: { ...state, devices } });
+  }
+  if (subscribers) void read();
+}
+
 async function read() {
   const current = revision;
+  let delay = 1000;
   try {
-    let state = await invoke<PeerState>('peer_state');
+    const { previews, ...snapshot } = await invoke<
+      PeerState & {
+        previews?: Record<string, WorkspacePreview>;
+      }
+    >('peer_state');
+    let state = snapshot;
+    if (state.checking) delay = 250;
     if (current !== revision) return;
     if (!Array.isArray(state.devices)) throw new Error('Unsupported device snapshot');
+    if (previews && !state.loadFailed && !state.checking) {
+      state.devices = state.devices.map(device =>
+        (device.phase === 'connecting' || device.phase === 'offline') && previews[device.id]
+          ? { ...device, preview: previews[device.id] }
+          : device,
+      );
+    }
     // Most installations have no peers. Avoid re-rendering the sidebar on
     // every poll when nothing is paired and setup is idle.
     const previous = peerDevices.getState().state;
@@ -204,13 +244,30 @@ async function read() {
       previous.error === state.error;
     // An installation check has no roster yet. Keep the initial loader or
     // the current pairing flow mounted until the native read finishes.
-    if (subscribers && !idle && !state.checking)
+    if (subscribers && !idle && !state.checking) {
+      const unchangedRoster =
+        previous &&
+        !previous.loadFailed &&
+        !previous.linkStopped &&
+        previous.devices.length === state.devices.length &&
+        state.devices.every((device, i) => {
+          const prior = previous.devices[i];
+          return (
+            prior.id === device.id && (prior.phase === 'blocked') === (device.phase === 'blocked')
+          );
+        });
+      if (!unchangedRoster && !state.loadFailed && !state.linkStopped)
+        retainPeerViews(state.devices.filter(d => d.phase !== 'blocked').map(d => d.id));
       peerDevices.setState({ state, unavailable: false });
+    }
   } catch {
     if (current !== revision) return;
     if (subscribers) peerDevices.setState({ state: null, unavailable: true });
   }
-  if (subscribers && current === revision) timer = setTimeout(read, 1000);
+  if (subscribers && current === revision) {
+    clearTimeout(timer);
+    timer = setTimeout(read, delay);
+  }
 }
 
 async function run({ command, args }: PeerRequest): Promise<boolean> {

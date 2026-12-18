@@ -18,8 +18,8 @@ Not in scope: running agents on mobile, push notifications, the Conversation vie
 | ID | Decision | Why |
 | --- | --- | --- |
 | M1 | One mobile Tauri project for Android and iOS. iPad is the iOS build on a larger screen, not a separate app. | One Rust shell, one command allowlist, one release. |
-| M2 | The mobile app serves the same web build as the desktop (`apps/desktop/web`). `App` mounts a viewer shell when the device reports the viewer role, in place of `WorkspaceShell`, which assumes a local workspace. Both shells compose the same components, stores and terminal renderer. The viewport decides the layout. | The shipped components are the source of truth for style. A second frontend would drift. |
-| M3 | Layout follows viewport width, not device type. Compact below 640 CSS px, medium to 1024, expanded above. | iPad split view and slide over give phone-width windows. A tablet in landscape gets the desktop layout. |
+| M2 | Every device runs the same React build in `apps/desktop/web`. `WorkspaceShell` mounts local services only where available. All windows share `WorkspaceFrame`, Home, Recent lists, paired session controls, device settings and connection status. | Pairing and saved views work the same wherever a device views another workspace. |
+| M3 | Compact below 640 CSS px, medium from 640 to 1023, expanded from 1024. Touch controls follow the input capability. | A tablet window can cross both breakpoints during one session. |
 | M4 | The canvas boards are wireframes. They settle layout and interaction patterns. Visual style comes from the existing components. | Owner direction, 2026-12-13. |
 | M5 | The mobile Rust crate is its own Cargo workspace, like the desktop crate. It never depends on `reverie-core`, `reverie-persistence`, Ghostty, speech or PTY code. | The [mobile dependency rule](runtime/device-links.md). Keeps root `cargo test` free of Tauri. |
 | M6 | Identifiers: `com.muselab.reverie.mobile`, and `com.muselab.reverie.mobile.dev` for the dev channel. | Dev and production cannot see each other (I12). Distinct from the macOS app's identifier. |
@@ -29,10 +29,10 @@ Not in scope: running agents on mobile, push notifications, the Conversation vie
 ## What exists
 
 - **Desktop app.** `apps/desktop/src-tauri` (own Cargo workspace) and `apps/desktop/web` (Vite root at the repo root's `vite.config.ts`). Windows is the same app with `tauri.windows.conf.json`. No repo restructure was needed for it.
-- **Remote browsing on desktop.** Remote devices already render through the shipped components: `DeviceProjects`, `PeerWorkspaceStage`, the `peerDevices`, `peerViews` and `peerNavigation` stores and `services/peerTerminal.ts`. A viewer app is mostly this path without a local workspace.
+- **Remote browsing.** Any device can view paired computers. Desktops can also host their own sessions. The [workspace shell](frontend-architecture.md#workspace-shell) composes the available work.
 - **Runtime shim.** `services/runtime.ts` routes commands to Tauri, the browser fixture or the terminal bridge. `services/device.ts` carries per-device capabilities.
-- **Device link.** `packages/device-link` and the viewer driver in `packages/reverie-peer/src/viewer` are in progress (WP5, partial). Gate B is open. SSH is still the default.
-- **No responsive layout.** The desktop window has a 960 px minimum and the UI has no breakpoints.
+- **Device link.** Both runtimes use `reverie-link` for pairing, saved workspace names and the current roster. The shared viewer in `reverie-peer` supplies live work.
+- **Responsive layout.** Paired navigation uses a tab bar at compact widths, a sidebar sheet at medium widths and a persistent sidebar at expanded widths. Desktops with a local workspace keep their resizable grid and minimum window width.
 - See the setup instructions below for the Android and iOS toolchains.
 
 ## Phases
@@ -105,7 +105,7 @@ Depends on the device-link work reaching Gate B. Coordinate with that work befor
 - Identity storage: Android Keystore-wrapped file excluded from backup, iOS Keychain this-device-only. Done.
 - Lifecycle: suspend the viewers and terminals in the background, redial and take a fresh projection on return. Done. The link itself stays up for as long as the OS keeps the process running.
 - Permissions: Android local network permission, iOS local network usage description, camera usage text. Done. iOS declares both channel-specific Bonjour service types and browses for paired computers using the native DNS-SD API. The physical-device trial remains open.
-- Channel: a debug build pairs with the desktop's dev channel (`npm run dev`), a release build with production. Android's package name can't carry the `.dev` suffix without a second Android project, so the build type decides, not the identifier.
+- Channel: a debug build pairs with the desktop's dev channel (`npm run dev`), a release build with production. The Android build type also sets the application ID: debug builds install as `com.muselab.reverie.mobile.dev` ("Reverie Dev") beside the release app. `debugApplicationIdSuffix` in `tauri.conf.json` adds the suffix. The base identifier must stay `com.muselab.reverie.mobile` on Android because it names the Kotlin package, so `mobile:android:dev` applies `tauri.dev.android.conf.json` after the shared dev overlay to restore it.
 - This covers the WP7 Android probe in the device-links plan.
 
 ### Phase 8. Distribution
@@ -158,7 +158,7 @@ One-time setup on a Mac:
 - Phase 0: `scripts/mobile-env.mjs` resolves the toolchain on macOS.
 - Phase 1: `apps/mobile` scaffolded and both projects generated. The arm64 debug APK ran on Android. The iOS debug build ran on phone and tablet simulators.
 - Phase 2: `scripts/make-mobile-icons.py` builds the iOS and Android adaptive icon sources (with a monochrome layer) from the brand mark into `branding/mobile/`, then runs `tauri icon`.
-- Phase 3 started: device capabilities carry `role` and `touch`. `App` mounts `ViewerShell` for viewers. The palette is its own class (`appPaletteClass`), so both shells share it without the desktop frame. `useLayoutSize` gives compact, medium or expanded. With nothing paired, the viewer shows the first-launch screen, reusing the Devices panel's empty state. Add a device is disabled until pairing lands. The harness previews it with `?device=phone` or `?device=tablet`.
+- Phase 3 added device capabilities, layout breakpoints and first launch. Both runtimes now use the [shared workspace shell](frontend-architecture.md#workspace-shell). Preview paired navigation with `?device=phone` or `?device=tablet`.
 - Android launches on Reverie's dark background with light system bar icons, edge to edge.
 - Phase 3 done: `services/viewerFixture.ts` serves a three-computer peer snapshot to the harness (`?device=phone` or `?device=tablet`; add `paired=none` for first launch), so viewer layouts can be built without a live link. The desktop's dashboard pieces are now presentational at the bottom (`SessionCard`, `RailRow`, `RailFrame`), with the local wrappers deriving their props, so the viewer fills the same cards and rails with remote sessions. `SidebarViews` takes an optional `local` workspace, so a viewer's sidebar is the desktop's Recent and Projects with paired computers only. Rows grow to 44px and hide hover actions under `pointer: coarse`.
 - Phase 4 mostly done (compact, under 640px): a floating glass tab bar (Home, Recent, Projects, Settings). Home is the desktop's state rails across every online computer, with Approve and Deny on the cards (`answerRemote`, a `decide` through the same confirmed `peer_command` path as edits). Recent is the sidebar's Recent per computer. Projects drills computer, project, topic, with New topic and New session as real buttons. A session takes the whole screen with a glass back button; `PeerWorkspaceStage` takes a `toolbar` element so its permission mode chip sits in the phone header instead of a tab strip. The permission banner stacks its buttons below 640px and its buttons grow on touch. Not done: swipe and press-and-hold row actions.
@@ -189,3 +189,9 @@ One-time setup on a Mac:
 - Phones and tablets use 16 px body text and 14 px captions. Recent and topic sessions on phones have a full-width touch target with agent and status beneath the title. Home omits idle sessions. Projects still lists them.
 - Android Back closes the topmost overlay, then leaves a session or composer, walks up the project tree and returns through recently visited tabs. At Home the system handles Back.
 - The viewer waits for the saved roster before showing first launch. To preview the [connection states](runtime/device-links-evidence.md#mobile-connection-status), use the browser harness with `?device=phone&paired=connecting`, `paired=retrying` or `paired=offline`. The offline fixture starts with discovery. Retry loads a workspace after two seconds.
+
+### Saved workspace lists
+
+Every device uses the [same local cache and removal rules](runtime/device-links.md#saved-workspace-lists). Home shows up to four recent saved sessions per unavailable computer. Recent and Projects let you browse the rest. A spinner replaces the status mark during discovery or connection. A clock marks an offline row. The compact layout keeps the current topic open after reconnect if it still exists.
+
+Try `?device=phone&paired=refreshing`, `?device=tablet&paired=saved` or `?device=windows&paired=saved` in the browser harness. Retry returns a live workspace after two seconds. See [test evidence](runtime/device-links-evidence.md#shared-device-views).

@@ -187,7 +187,7 @@ async fn open(
         Opened::Missing(recovery) => return Ok(Phase::Missing(recovery)),
         Opened::Ready(installation) => *installation,
     };
-    let links = PhoneLinks::bind(installation.config, routes).await?;
+    let links = PhoneLinks::bind(installation.config, routes, installation.previews).await?;
     if !app.manage(links) {
         return Err(Error::Policy);
     }

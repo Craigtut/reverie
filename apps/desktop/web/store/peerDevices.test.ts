@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DevicesPanel } from '../components/settings/DevicesPanel';
 import { type PeerState, usePeerState } from '../hooks/usePeerState';
 import { invoke } from '../services/runtime';
-import { peerDevices, watchPeerDevices } from './peerDevices';
+import { markPeerViewed, peerViews } from './peerViews';
+import { peerDevices, watchPeerDevices, viewerRemoved } from './peerDevices';
 
 vi.mock('../hooks/usePeerState', () => ({ usePeerState: vi.fn() }));
 vi.mock('../services/runtime', () => ({
@@ -77,10 +78,94 @@ describe('shared peer snapshots', () => {
     const stop = watchPeerDevices();
     await vi.advanceTimersByTimeAsync(0);
     expect(peerDevices.getState().state).toBeNull();
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(250);
     expect(peerDevices.getState().state?.devices[0].searching).toBe(true);
     await vi.advanceTimersByTimeAsync(1000);
     expect(peerDevices.getState().state?.devices[0].searching).toBeFalsy();
+    stop?.();
+  });
+
+  it('attaches names only to waiting roster entries and replaces them on reconnect', async () => {
+    const preview = { savedAt: 100, projects: [], topics: [], sessions: [] };
+    const previews = { a: preview, b: preview, c: preview, d: preview, removed: preview };
+    ipc
+      .mockResolvedValueOnce({
+        ...empty,
+        previews,
+        devices: [
+          { id: 'a', phase: 'connecting' },
+          { id: 'b', phase: 'blocked' },
+          { id: 'c', phase: 'incompatible' },
+          { id: 'd', phase: 'offline' },
+        ],
+      })
+      .mockResolvedValueOnce({
+        ...empty,
+        previews,
+        devices: [{ id: 'a', phase: 'online', workspace: { sessions: [] } }],
+      });
+    const stop = watchPeerDevices();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(peerDevices.getState().state?.devices.map(d => d.preview)).toEqual([
+      preview,
+      undefined,
+      undefined,
+      preview,
+    ]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(peerDevices.getState().state?.devices).toEqual([
+      { id: 'a', phase: 'online', workspace: { sessions: [] } },
+    ]);
+    stop?.();
+  });
+
+  it('keeps the last computer blocked without a preview during unconfirmed removal', async () => {
+    const blocked = { ...empty, devices: [{ id: 'a', name: 'One', phase: 'blocked' }] };
+    ipc
+      .mockResolvedValueOnce({
+        ...empty,
+        devices: [{ id: 'a', name: 'One', phase: 'offline' }],
+        previews: { a: { savedAt: 100, projects: [], topics: [], sessions: [] } },
+      })
+      .mockResolvedValue(blocked);
+    const stop = watchPeerDevices();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(peerDevices.getState().state?.devices[0].preview).toBeDefined();
+    viewerRemoved('a', false);
+    expect(peerDevices.getState().state).toEqual(blocked);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(peerDevices.getState().state).toEqual(blocked);
+    stop?.();
+  });
+
+  it('discards a late preview reply and the removed pairing’s read markers', async () => {
+    const first = {
+      ...empty,
+      devices: [
+        { id: 'a', name: 'One', phase: 'offline' },
+        { id: 'b', name: 'Two', phase: 'offline' },
+      ],
+    };
+    let finish!: (value: unknown) => void;
+    ipc
+      .mockResolvedValueOnce(first)
+      .mockReturnValueOnce(
+        new Promise(done => {
+          finish = done;
+        }),
+      )
+      .mockResolvedValue({ ...empty, devices: first.devices.slice(1) });
+    const stop = watchPeerDevices();
+    await vi.advanceTimersByTimeAsync(0);
+    markPeerViewed('a', 's', 100);
+    markPeerViewed('b', 's', 200);
+    await vi.advanceTimersByTimeAsync(1000);
+    viewerRemoved('a', true);
+    finish(first);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(peerDevices.getState().state?.devices).toEqual(first.devices.slice(1));
+    expect([...peerViews.getState().values()]).toEqual([200]);
+    peerViews.setState(new Map(), true);
     stop?.();
   });
 
