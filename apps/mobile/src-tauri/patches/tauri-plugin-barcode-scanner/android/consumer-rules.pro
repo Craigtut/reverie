@@ -23,3 +23,10 @@
 -keep class app.tauri.barcodescanner.BarcodeScannerPlugin {
     public static androidx.camera.core.Camera getActiveCamera();
 }
+
+# ML Kit creates its component registrars by reflection. Its own rule keeps the
+# classes only, and R8 in AGP 9 no longer keeps the default constructor with
+# them. Without it the first camera frame crashes a release build.
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+    <init>();
+}

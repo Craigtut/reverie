@@ -39,7 +39,7 @@ MARK_COLOR = (244, 241, 238)
 # Mark height as a share of the canvas. The adaptive foreground is smaller
 # because launchers crop the outer third of the 108 dp layer.
 IOS_MARK_HEIGHT = 0.50
-ANDROID_MARK_HEIGHT = 0.40
+ANDROID_MARK_HEIGHT = 0.35
 
 
 def panel_gradient() -> Image.Image:

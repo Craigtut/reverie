@@ -17,7 +17,8 @@
       "frameworks": ["Network", "SystemConfiguration", "libresolv.tbd"]
     },
     "android": {
-      "minSdkVersion": 26
+      "minSdkVersion": 26,
+      "debugApplicationIdSuffix": ".dev"
     }
   },
   "app": {

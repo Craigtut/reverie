@@ -29,7 +29,7 @@
     "dev:reset": "node scripts/reset-dev-data.mjs",
     "icon:dev": "python3 scripts/make-dev-icon.py",
     "mobile:env": "node scripts/mobile-env.mjs",
-    "mobile:android:dev": "cd apps/mobile && node ../../scripts/mobile-env.mjs npm run tauri -- android dev --config src-tauri/tauri.dev.conf.json",
+    "mobile:android:dev": "cd apps/mobile && node ../../scripts/mobile-env.mjs npm run tauri -- android dev --config src-tauri/tauri.dev.conf.json --config src-tauri/tauri.dev.android.conf.json",
     "mobile:android:build": "cd apps/mobile && node ../../scripts/mobile-env.mjs npm run tauri -- android build --apk --target aarch64",
     "mobile:ios:dev": "cd apps/mobile && npm run tauri -- ios dev --config src-tauri/tauri.dev.conf.json",
     "mobile:ios:build": "cd apps/mobile && npm run tauri -- ios build",
