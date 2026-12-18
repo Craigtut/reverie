@@ -68,9 +68,6 @@ export const rowShellClass = css({
     background: 'var(--surface-3)',
     color: 'var(--text)',
   },
-  // An expanded group hides its caret at rest (its children below already say
-  // it is open); hovering or focusing the row brings the caret back.
-  '&:hover [data-row-caret], &:has(:focus-visible) [data-row-caret]': { opacity: 1 },
   // A hovered, focused or selected row comes up to full strength.
   '&:hover [data-rank], &:has(:focus-visible) [data-rank], &[data-active="true"] [data-rank]': {
     color: 'var(--text)',
@@ -110,10 +107,8 @@ export const rowCaretButtonClass = css({
   cursor: 'pointer',
   color: 'var(--text-3)',
   borderRadius: '7px',
-  transition: 'color 120ms ease, opacity 120ms ease',
+  transition: 'color 120ms ease',
   _hover: { color: 'var(--text)' },
-  // Collapsed groups keep the caret so hidden contents stay discoverable.
-  '&[data-expanded="true"]': { opacity: 0 },
 });
 
 export function caretIconClass(expanded: boolean) {
