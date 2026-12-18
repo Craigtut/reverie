@@ -86,9 +86,8 @@ export function SidebarViews({
     if (navScrollRef.current) navScrollRef.current.scrollTop = scroll.current[tab];
     if (switched.current) {
       switched.current = false;
-      // The panel arrives from the side its tab sits on: Projects from the
-      // right, Recent from the left, so the content moves with the pill.
-      slidePanelIn(panels.current[tab], tab === 'projects' ? 1 : -1);
+      // The panel arrives from the side its tab sits on.
+      slidePanelIn(panels.current[tab], tab === 'projects' ? -1 : 1);
     }
   }, [tab]);
   function select(next: Tab) {
@@ -124,13 +123,13 @@ export function SidebarViews({
           value={tab}
           onChange={select}
           tabs={[
+            { id: 'projects', label: 'Projects', icon: <SquaresFour size={13} /> },
             {
               id: 'recent',
               label: 'Recent',
               icon: <ClockCounterClockwise size={13} />,
               badge: <RecentBadge count={count} attention={attention} />,
             },
-            { id: 'projects', label: 'Projects', icon: <SquaresFour size={13} /> },
           ]}
         />
       </div>
