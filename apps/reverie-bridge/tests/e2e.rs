@@ -34,6 +34,7 @@ fn exercise(modern: bool) {
         InMemoryConnectionRepository::new(),
     )));
 
+    service.set_agent_messaging_enabled(true).unwrap();
     let caller_session_id: SessionId = Uuid::from_bytes([0xA1; 16]);
     let caller_secret = "caller-secret".to_owned();
     let peer_session_id: SessionId = Uuid::from_bytes([0xB2; 16]);
@@ -160,9 +161,6 @@ fn exercise(modern: bool) {
     }
     if modern {
         use serde_json::json;
-        service
-            .set_policy(reverie_core::ConnectionPolicy::AutoAllowFocus)
-            .unwrap();
         let mut call = |id: u64, name: &str, args: Value| {
             let frame = json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":args,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}});
             writeln!(helper_stdin, "{frame}").unwrap();

@@ -7,6 +7,22 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-17
+
+To use the new messaging behavior in an existing conversation, wait for the agent to finish, type `/exit`, then choose Resume in Reverie. If you pair computers, update both to 0.9.1.
+
+### Fixed
+
+- On macOS, a new local message can wake an idle Claude Code or Codex session, including one running in Bypass. This uses tokens and the session's existing permissions. Reverie limits automatic starts to four per recipient in ten minutes.
+- Codex 0.178.x now supports automatic wake. Resumed Codex sessions keep their selected approval and sandbox settings.
+- Agents can reply using the sender's ID or the conversation ID. Reverie keeps the reply in the original conversation.
+- Settings now points to the CLI configuration file when an older bridge entry blocks messaging.
+
+### Changed
+
+- Settings → Agents now has one Agent messaging switch. Turning it on lets agents communicate across all projects on this computer. Paired devices still require approval.
+- Messaging stays on if you previously allowed the whole workspace without narrower topic rules. Otherwise it starts off so you can choose whether to allow workspace access.
+
 ## [0.9.0] - 2026-12-14
 
 Reverie now runs on Apple Silicon Macs and Windows x64. Upgrade both computers to 0.9.0 before pairing. If you paired devices using a development build or the first 0.9.0 draft, remove the old pairing on any device that still lists it and create a new invitation.
@@ -493,7 +509,8 @@ Targets macOS (Apple Silicon).
 - Pre-commit linting/formatting (Biome, rustfmt) and Conventional Commit
   validation (commitlint) via Husky.
 
-[Unreleased]: https://github.com/Craigtut/reverie/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/Craigtut/reverie/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/Craigtut/reverie/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/Craigtut/reverie/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/Craigtut/reverie/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/Craigtut/reverie/compare/v0.7.0...v0.7.1

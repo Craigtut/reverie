@@ -31,9 +31,11 @@ fn address(
 }
 
 fn service() -> Arc<ConnectionService> {
-    Arc::new(ConnectionService::new(Arc::new(
+    let service = Arc::new(ConnectionService::new(Arc::new(
         InMemoryConnectionRepository::new(),
-    )))
+    )));
+    service.set_policy(ConnectionPolicy::AlwaysAsk).unwrap();
+    service
 }
 
 fn register(svc: &ConnectionService, id: SessionId, address: SessionAddress) {
@@ -460,6 +462,7 @@ fn observer_is_notified_on_auto_allow() {
 // does on relaunch.
 fn restart_over(repo: &Arc<dyn ConnectionRepository>, focus: FocusId) -> ConnectionService {
     let svc = ConnectionService::new(repo.clone());
+    svc.set_policy(ConnectionPolicy::AlwaysAsk).unwrap();
     register(
         &svc,
         session_id(0x01),
@@ -1114,7 +1117,7 @@ fn deny_marks_pair_as_recently_denied() {
 #[test]
 fn focus_override_short_circuits_workspace_default_for_requests_in_that_focus() {
     let svc = service();
-    // Workspace default is AlwaysAsk (set in ConnectionService::new).
+    // The test workspace requires approval.
     // But focus 0x10 has been overridden to AutoAllowFocus.
     let focus = focus_id(0x10);
     svc.set_focus_policy_override(focus, Some(ConnectionPolicy::AutoAllowFocus))
@@ -1284,4 +1287,107 @@ fn expired_request_cannot_release_queued_mail() {
             .is_err()
     );
     assert_eq!(svc.poll_decision(request_id), Some(WaitOutcome::Denied));
+}
+
+#[test]
+fn workspace_messaging_never_expands_older_permissions() {
+    let repo: Arc<dyn ConnectionRepository> = Arc::new(InMemoryConnectionRepository::new());
+    for policy in [
+        None,
+        Some(ConnectionPolicy::AlwaysAsk),
+        Some(ConnectionPolicy::AutoAllowFocus),
+        Some(ConnectionPolicy::AutoAllowProject),
+        Some(ConnectionPolicy::Off),
+    ] {
+        repo.save_collaboration(&Collaboration {
+            policy,
+            ..Default::default()
+        })
+        .unwrap();
+        let svc = ConnectionService::new(repo.clone());
+        assert_eq!(svc.current_policy(), ConnectionPolicy::Off);
+        assert_eq!(repo.collaboration().unwrap().policy, policy);
+    }
+    repo.save_collaboration(&Collaboration {
+        policy: Some(ConnectionPolicy::AutoAllowWorkspace),
+        topics: HashMap::from([(focus_id(1), ConnectionPolicy::Off)]),
+    })
+    .unwrap();
+    let svc = ConnectionService::new(repo.clone());
+    assert!(!svc.agent_messaging_enabled());
+    svc.set_agent_messaging_enabled(true).unwrap();
+    assert!(repo.collaboration().unwrap().topics.is_empty());
+    assert!(ConnectionService::new(repo).agent_messaging_enabled());
+}
+
+#[test]
+fn workspace_messaging_allows_cross_project_then_revokes_both_sessions() {
+    let repo: Arc<dyn ConnectionRepository> = Arc::new(InMemoryConnectionRepository::new());
+    let svc = ConnectionService::new(repo.clone());
+    let launch = |n| {
+        register(
+            &svc,
+            session_id(n),
+            address(
+                AgentKind::CodexCli,
+                Some((project_id(n), "Project")),
+                (focus_id(n), "Topic"),
+                "Agent",
+            ),
+        )
+    };
+    launch(1);
+    assert_eq!(svc.registered_session_count(), 0);
+    svc.set_agent_messaging_enabled(true).unwrap();
+    launch(1);
+    launch(2);
+    let RequestOutcome::Allowed { connection_id } = svc
+        .request_connection(session_id(1), session_id(2), "Question", "t0", "t10")
+        .unwrap()
+    else {
+        panic!("workspace messaging requires no local approval")
+    };
+    svc.set_agent_messaging_enabled(false).unwrap();
+    assert_eq!(svc.registered_session_count(), 0);
+    assert!(
+        !svc.get_connection(connection_id)
+            .unwrap()
+            .unwrap()
+            .is_open()
+    );
+    assert!(!ConnectionService::new(repo).agent_messaging_enabled());
+    svc.set_agent_messaging_enabled(true).unwrap();
+    assert_eq!(svc.registered_session_count(), 0);
+}
+
+#[test]
+fn replying_to_the_sender_uses_only_the_original_open_conversation() {
+    use serde_json::json;
+    let svc = service();
+    svc.set_agent_messaging_enabled(true).unwrap();
+    let (a, b, c) = (session_id(1), session_id(2), session_id(3));
+    for id in [a, b, c] {
+        register(
+            &svc,
+            id,
+            address(AgentKind::ClaudeCode, None, (focus_id(1), "f"), "s"),
+        );
+    }
+    let send = |who, args| svc.mail_call(who, "mail.send", args, &crate::SystemClock);
+    let first = send(a, json!({"to":b, "text":"question"})).unwrap();
+    let reply = json!({"to":a, "replyTo":first["messageId"], "text":"answer"});
+    assert!(send(c, reply.clone()).is_err());
+    let mut wrong = reply.clone();
+    wrong["to"] = json!(c);
+    assert!(send(b, wrong).is_err());
+    assert!(svc.list_connections_for(c).unwrap().is_empty());
+    let result = send(b, reply.clone()).unwrap();
+    assert_eq!(result["conversationId"], first["conversationId"]);
+    assert_eq!(result["state"], "stored");
+    assert!(svc.inbox_notice(b).unwrap().is_empty());
+    let cid = serde_json::from_value(first["conversationId"].clone()).unwrap();
+    svc.close(ConnectionCaller::User, cid, "now", None).unwrap();
+    let newer = send(a, json!({"to":b, "text":"another question"})).unwrap();
+    assert_ne!(newer["conversationId"], first["conversationId"]);
+    assert!(send(b, reply).is_err());
 }

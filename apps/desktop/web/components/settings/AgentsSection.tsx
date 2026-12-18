@@ -5,7 +5,7 @@ import type {
   BridgeInstallationStatus,
   BridgeStatusReport,
 } from '../../domain';
-import { AGENT_INSTALL_GUIDES, AGENT_KIND_TO_BRIDGE_CLI } from '../../domain';
+import { AGENT_INSTALL_GUIDES, AGENT_KIND_TO_BRIDGE_CLI, CLI_LABELS } from '../../domain';
 import { CliInstallActions } from '../onboarding';
 import { Switch } from '../primitives/Switch';
 import { Typography } from '../primitives/Typography';
@@ -227,11 +227,11 @@ function AgentRow({
           <Typography
             as="span"
             variant="caption"
-            tone="muted"
+            tone={bridgeEntry.mismatchedPaths ? 'warn' : 'muted'}
             data-testid={`agent-cli-tools-${kind}`}
           >
             {bridgeEntry.mismatchedPaths
-              ? 'Existing bridge configuration differs. Reverie will leave it unchanged.'
+              ? `Agent messaging is blocked. Check the Reverie bridge settings in ${CLI_LABELS[AGENT_KIND_TO_BRIDGE_CLI[kind]].configPath}.`
               : 'Reverie tools are configured at launch when messaging is on.'}
           </Typography>
         ) : toolsInstalled ? (

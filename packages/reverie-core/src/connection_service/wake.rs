@@ -1,6 +1,9 @@
 //! Only a newly committed inbound message can schedule a turn. The desktop
 //! supplies an adapter for a specific live run. No adapter owns mail or acks.
 use super::*;
+use crate::bridge_protocol::HookWake;
+use std::sync::mpsc;
+use uuid::Uuid;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum WakeResult {
@@ -16,8 +19,52 @@ pub trait WakeDriver: Send + Sync {
     fn try_start(&self, pending: &dyn Fn() -> bool) -> WakeResult;
 }
 
+// Claude's async hook supplies a one-shot receiver. Keep its lifetime
+// separate from the registration so rearming cannot reset the wake budget.
+struct IdleHook {
+    token: Uuid,
+    waiter: Option<mpsc::Sender<()>>,
+}
+enum Driver {
+    Managed(Arc<dyn WakeDriver>),
+    Claude(Mutex<Option<IdleHook>>),
+}
+
+impl Driver {
+    fn available(&self) -> bool {
+        match self {
+            Self::Managed(driver) => driver.available(),
+            Self::Claude(slot) => slot
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|h| h.waiter.is_some()),
+        }
+    }
+
+    fn try_start(&self, pending: &dyn Fn() -> bool) -> WakeResult {
+        match self {
+            Self::Managed(driver) => driver.try_start(pending),
+            Self::Claude(slot) => {
+                if !pending() {
+                    return WakeResult::Unavailable;
+                }
+                let mut slot = slot.lock().unwrap();
+                if let Some(tx) = slot.as_mut().and_then(|h| h.waiter.take())
+                    && tx.send(()).is_ok()
+                {
+                    slot.take();
+                    WakeResult::Attempted
+                } else {
+                    WakeResult::Busy
+                }
+            }
+        }
+    }
+}
+
 struct Target {
-    driver: Arc<dyn WakeDriver>,
+    driver: Arc<Driver>,
     pending: HashMap<ConnectionId, MessageId>,
     started: Vec<Instant>,
     retry_at: Instant,
@@ -36,6 +83,31 @@ impl Target {
 pub(super) struct Scheduler(Mutex<HashMap<SessionId, Target>>);
 
 impl Scheduler {
+    fn install(&self, id: SessionId, driver: Driver) {
+        self.0.lock().unwrap().insert(
+            id,
+            Target {
+                driver: Arc::new(driver),
+                pending: HashMap::new(),
+                started: Vec::new(),
+                retry_at: Instant::now(),
+                busy: false,
+            },
+        );
+    }
+
+    pub(super) fn register_claude(&self, id: SessionId) {
+        self.install(id, Driver::Claude(Mutex::default()));
+    }
+
+    pub(super) fn disarm(&self, id: SessionId) {
+        if let Some(target) = self.0.lock().unwrap().get(&id)
+            && let Driver::Claude(slot) = target.driver.as_ref()
+        {
+            slot.lock().unwrap().take();
+        }
+    }
+
     pub(super) fn retire(&self, id: SessionId) {
         self.0.lock().unwrap().remove(&id);
     }
@@ -60,17 +132,61 @@ impl ConnectionService {
         if !self.sessions.lock().unwrap().contains_key(&id) {
             return;
         }
-        self.wakes.0.lock().unwrap().insert(
-            id,
-            Target {
-                driver,
-                pending: HashMap::new(),
-                started: Vec::new(),
-                busy: false,
-                retry_at: Instant::now(),
-            },
-        );
+        self.wakes.install(id, Driver::Managed(driver));
     }
+
+    // Waiting is private host IPC. Never expose it as an agent tool. Replacing
+    // the sender cancels a previous hook, including one on a superseded run.
+    pub(crate) fn wait_for_claude_wake(
+        &self,
+        id: SessionId,
+        renew: Option<Uuid>,
+        timeout: Duration,
+    ) -> Result<HookWake> {
+        let token = Uuid::new_v4();
+        let (tx, rx) = mpsc::channel();
+        let driver = {
+            let targets = self.wakes.0.lock().unwrap();
+            let target = targets
+                .get(&id)
+                .ok_or_else(|| anyhow!("Inactive session"))?;
+            let Driver::Claude(slot) = target.driver.as_ref() else {
+                bail!("Expected Claude session");
+            };
+            let mut current = slot.lock().unwrap();
+            if let Some(previous) = renew
+                && !current
+                    .as_ref()
+                    .is_some_and(|h| h.token == previous && h.waiter.is_none())
+            {
+                return Ok(HookWake::Cancel);
+            }
+            *current = Some(IdleHook {
+                token,
+                waiter: Some(tx),
+            });
+            Arc::downgrade(&target.driver)
+        };
+        let outcome = rx.recv_timeout(timeout);
+        drop(rx);
+        let Some(driver) = driver.upgrade() else {
+            return Ok(HookWake::Cancel);
+        };
+        match outcome {
+            Ok(()) if self.require_active(id).is_ok() => return Ok(HookWake::Wake),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if let Driver::Claude(slot) = driver.as_ref()
+                    && let Some(hook) = slot.lock().unwrap().as_mut().filter(|h| h.token == token)
+                {
+                    hook.waiter = None;
+                    return Ok(HookWake::Renew(token));
+                }
+            }
+            _ => {}
+        }
+        Ok(HookWake::Cancel)
+    }
+
     fn can_wake(&self, who: SessionId, conversation: ConnectionId, message: MessageId) -> bool {
         let Ok(Some(c)) = self.get_connection(conversation) else {
             return false;
@@ -117,7 +233,12 @@ impl ConnectionService {
                 let Some(t) = targets.get_mut(&id) else {
                     continue;
                 };
-                if t.pending.is_empty() || t.busy || Instant::now() < t.retry_at {
+                if t.pending.is_empty()
+                    || t.busy
+                    || Instant::now() < t.retry_at
+                    || (matches!(t.driver.as_ref(), Driver::Claude(_))
+                        && (!t.driver.available() || !self.mailbox.is_ready(id)))
+                {
                     continue;
                 }
                 t.busy = true;
@@ -184,17 +305,16 @@ mod tests {
         }
     }
 
-    #[test]
-    fn coalesces_and_caps_new_turns_without_consuming_mail() {
+    fn pair(kind: AgentKind) -> (Arc<ConnectionService>, Uuid, Uuid) {
         let svc = ConnectionService::new(Arc::new(InMemoryConnectionRepository::new()));
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
-        svc.set_policy(ConnectionPolicy::AutoAllowFocus).unwrap();
+        svc.set_agent_messaging_enabled(true).unwrap();
         for id in [a, b] {
             svc.register_session(RegisteredSession {
                 session_id: id,
                 secret: "s".into(),
                 address: SessionAddress {
-                    agent_kind: AgentKind::CodexCli,
+                    agent_kind: if id == a { AgentKind::CodexCli } else { kind },
                     focus_id: b,
                     project_id: None,
                     project_name: None,
@@ -205,6 +325,70 @@ mod tests {
             svc.mail_call(id, "mail.ready", json!({}), &SystemClock)
                 .unwrap();
         }
+        (Arc::new(svc), a, b)
+    }
+
+    #[test]
+    fn claude_wait_survives_renewal_but_never_a_prompt_or_disabling_messaging() {
+        let (svc, a, b) = pair(AgentKind::ClaudeCode);
+        let renew = || {
+            let HookWake::Renew(token) = svc.wait_for_claude_wake(b, None, Duration::ZERO).unwrap()
+            else {
+                panic!("expected renewal")
+            };
+            token
+        };
+        let wait = |token| {
+            let service = svc.clone();
+            let join = std::thread::spawn(move || {
+                service
+                    .wait_for_claude_wake(b, Some(token), Duration::from_secs(3))
+                    .unwrap()
+            });
+            let start = Instant::now();
+            while !svc.wakes.automatic(b) {
+                assert!(start.elapsed() < Duration::from_secs(2));
+                std::thread::yield_now();
+            }
+            join
+        };
+        assert!(svc.wait_for_claude_wake(a, None, Duration::ZERO).is_err());
+        let stale = renew();
+        let first = wait(renew());
+        assert_eq!(
+            svc.wait_for_claude_wake(b, Some(stale), Duration::ZERO)
+                .unwrap(),
+            HookWake::Cancel
+        );
+        svc.pre_turn_nudge_for(b);
+        assert_eq!(first.join().unwrap(), HookWake::Cancel);
+        let send = || {
+            svc.mail_call(a, "mail.send", json!({"to":b,"text":"test"}), &SystemClock)
+                .unwrap()
+        };
+        send();
+        svc.dispatch_wakes();
+        let idle = wait(renew());
+        svc.mailbox.retire(b);
+        svc.dispatch_wakes();
+        assert!(svc.wakes.automatic(b));
+        svc.mail_call(b, "mail.ready", json!({}), &SystemClock)
+            .unwrap();
+        svc.dispatch_wakes();
+        assert_eq!(idle.join().unwrap(), HookWake::Wake);
+        assert!(!svc.wakes.automatic(b));
+        assert_eq!(svc.repo.unread_by_conversation(b).unwrap()[0].1, 1);
+        let next = wait(renew());
+        svc.wakes.0.lock().unwrap().get_mut(&b).unwrap().retry_at = Instant::now();
+        svc.dispatch_wakes();
+        assert!(svc.wakes.automatic(b));
+        svc.set_agent_messaging_enabled(false).unwrap();
+        assert_eq!(next.join().unwrap(), HookWake::Cancel);
+    }
+
+    #[test]
+    fn coalesces_and_caps_new_turns_without_consuming_mail() {
+        let (svc, a, b) = pair(AgentKind::CodexCli);
         let driver = Arc::new(Driver::default());
         svc.attach_wake(b, driver.clone());
         let send = || {

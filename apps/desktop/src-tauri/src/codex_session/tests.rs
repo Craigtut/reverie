@@ -3,6 +3,55 @@ use reverie_core::{TerminalSpawnSpec, pty::PtyProcess};
 use std::{fs, thread};
 
 #[test]
+fn only_resume_policy_moves_to_the_private_server() -> Result<()> {
+    let mut command = Command::new("codex");
+    let args = [
+        "resume",
+        "session",
+        "--cd",
+        "folder",
+        "--sandbox",
+        "workspace-write",
+        "--ask-for-approval",
+        "on-request",
+        "-c",
+        "approvals_reviewer=auto_review",
+        "-c",
+        "tui.fullscreen_transcript=true",
+        "--",
+        "--dangerously-bypass-approvals-and-sandbox",
+    ]
+    .map(str::to_owned);
+    assert_eq!(resume_args(&args[2..], &mut command)?, args[2..]);
+    assert_eq!(command.get_args().count(), 0);
+    assert_eq!(
+        resume_args(&args, &mut command)?,
+        [
+            "resume",
+            "session",
+            "--cd",
+            "folder",
+            "-c",
+            "tui.fullscreen_transcript=true",
+            "--",
+            "--dangerously-bypass-approvals-and-sandbox",
+        ]
+    );
+    assert_eq!(
+        command.get_args().collect::<Vec<_>>(),
+        [
+            "-c",
+            r#"sandbox_mode="workspace-write""#,
+            "-c",
+            r#"approval_policy="on-request""#,
+            "-c",
+            "approvals_reviewer=auto_review",
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn only_durable_user_threads_can_receive_a_turn() {
     let mut row = json!({"threadSource":"user","ephemeral":false,"parentThreadId":null});
     assert!(user_thread(&row));
@@ -19,8 +68,46 @@ fn only_durable_user_threads_can_receive_a_turn() {
 /// Run explicitly with the supported CLI installed. The temporary CLI
 /// home trusts only the fixture folder. All inference goes to loopback.
 #[test]
-#[ignore = "requires installed Codex 0.177.x"]
+#[ignore = "requires installed Codex 0.177.x or 0.178.x"]
 fn managed_terminal_accepts_an_idle_turn_and_preserves_the_draft() -> Result<()> {
+    exercise_idle_turn(
+        &[
+            "--ask-for-approval",
+            "on-request",
+            "-c",
+            "approvals_reviewer=user",
+        ],
+        ("on-request", "workspaceWrite"),
+    )?;
+    exercise_idle_turn(
+        &["--dangerously-bypass-approvals-and-sandbox"],
+        ("never", "dangerFullAccess"),
+    )?;
+    exercise_idle_turn(
+        &[
+            "--sandbox",
+            "workspace-write",
+            "--ask-for-approval",
+            "never",
+            "-c",
+            "approvals_reviewer=user",
+        ],
+        ("never", "workspaceWrite"),
+    )?;
+    exercise_idle_turn(
+        &[
+            "--sandbox",
+            "danger-full-access",
+            "--ask-for-approval",
+            "on-request",
+            "-c",
+            "approvals_reviewer=auto_review",
+        ],
+        ("on-request", "dangerFullAccess"),
+    )
+}
+
+fn exercise_idle_turn(policy: &[&str], expected: (&str, &str)) -> Result<()> {
     let tmp = tempfile::tempdir_in("/tmp")?;
     let cwd = tmp.path().canonicalize()?;
     let home = cwd.join(".codex");
@@ -35,8 +122,17 @@ fn managed_terminal_accepts_an_idle_turn_and_preserves_the_draft() -> Result<()>
     let http = tiny_http::Server::http("127.0.0.1:0").map_err(anyhow::Error::from_boxed)?;
     let port = http.server_addr().to_ip().unwrap().port();
     let (tx, rx) = std::sync::mpsc::channel();
+    let (started, sessions) = std::sync::mpsc::channel();
     thread::spawn(move || {
         while let Ok(Some(mut req)) = http.recv_timeout(Duration::from_secs(10)) {
+            if req.url() == "/hooks/codex/test" {
+                let event: Value = serde_json::from_reader(req.as_reader()).unwrap();
+                if event["hook_event_name"] == "SessionStart" {
+                    let _ = started.send(event["session_id"].as_str().unwrap().to_owned());
+                }
+                let _ = req.respond(tiny_http::Response::empty(204));
+                continue;
+            }
             if !req.url().starts_with("/v1/responses") {
                 let _ = req.respond(tiny_http::Response::empty(404));
                 continue;
@@ -62,12 +158,8 @@ fn managed_terminal_accepts_an_idle_turn_and_preserves_the_draft() -> Result<()>
     for (key, path) in [("HOME", &cwd), ("CODEX_HOME", &home)] {
         cmd.env.insert(key.into(), path.display().to_string());
     }
-    cmd.args.extend([
-        "--cd".into(),
-        cwd.display().to_string(),
-        "--ask-for-approval".into(),
-        "on-request".into(),
-    ]);
+    cmd.args.extend(["--cd".into(), cwd.display().to_string()]);
+    cmd.args.extend(policy.iter().map(|flag| flag.to_string()));
     for kv in [
         "model_provider=\"localtest\"".to_owned(),
         format!(
@@ -82,11 +174,18 @@ fn managed_terminal_accepts_an_idle_turn_and_preserves_the_draft() -> Result<()>
         .join("../../../target/debug/reverie-bridge")
         .canonicalize()
         .context("Build the reverie-bridge binary first")?;
+    cmd.args
+        .extend(reverie_core::codex_hooks::codex_hook_config_args(
+            &helper.with_file_name("reverie-codex-hook"),
+        ));
+    cmd.env.insert("REVERIE_HOOK_PORT".into(), port.to_string());
+    cmd.env.insert("REVERIE_HOOK_TOKEN".into(), "test".into());
     let (service, info) = crate::bridge::start_bridge(
         cwd.join("bridge"),
         Arc::new(reverie_core::InMemoryConnectionRepository::new()),
         None,
     )?;
+    service.set_agent_messaging_enabled(true)?;
     let session_id = Uuid::new_v4();
     let secret = crate::bridge::mint_session_secret();
     service.register_session(reverie_core::RegisteredSession {
@@ -121,8 +220,29 @@ fn managed_terminal_accepts_an_idle_turn_and_preserves_the_draft() -> Result<()>
             mismatched_paths: false,
         },
     )?;
-    cmd.args.push("hello".into());
-    let _server = Server::start(&mut cmd, &cwd)?;
+    let id = exercise_run(&cwd, &rx, &sessions, cmd.clone(), None, expected)?;
+    exercise_run(&cwd, &rx, &sessions, cmd, Some(id), expected)?;
+    Ok(())
+}
+
+fn exercise_run(
+    cwd: &Path,
+    rx: &std::sync::mpsc::Receiver<String>,
+    sessions: &std::sync::mpsc::Receiver<String>,
+    mut cmd: CommandSpec,
+    resume: Option<String>,
+    expected: (&str, &str),
+) -> Result<String> {
+    if let Some(id) = &resume {
+        cmd.args.splice(0..0, ["resume".to_owned(), id.clone()]);
+    }
+    let prompt = if resume.is_some() {
+        "resumed test"
+    } else {
+        "hello"
+    };
+    cmd.args.push(prompt.into());
+    let _server = Server::start(&mut cmd, cwd)?;
     let (mut reader, control) =
         PtyProcess::spawn(Uuid::new_v4(), &TerminalSpawnSpec::new(cmd))?.split();
     let responder = control.clone();
@@ -137,12 +257,13 @@ fn managed_terminal_accepts_an_idle_turn_and_preserves_the_draft() -> Result<()>
             }
         }
     });
-    let result = (|| -> Result<()> {
+    let result = (|| -> Result<String> {
         let wait = |text: &str| -> Result<()> {
             let until = Instant::now() + Duration::from_secs(8);
             while Instant::now() < until {
                 if rx
-                    .recv_timeout(until.saturating_duration_since(Instant::now()))?
+                    .recv_timeout(until.saturating_duration_since(Instant::now()))
+                    .with_context(|| format!("waiting for {text}"))?
                     .contains(text)
                 {
                     return Ok(());
@@ -150,18 +271,25 @@ fn managed_terminal_accepts_an_idle_turn_and_preserves_the_draft() -> Result<()>
             }
             bail!("Expected model input missing")
         };
-        wait("hello")?;
+        wait(prompt)?;
         let path = cwd.join(SOCKET);
         let mut client = Client::open(&path)?;
-        let list = client.call("thread/loaded/list", json!({}))?;
-        let mut id = None;
-        for t in list["data"].as_array().unwrap() {
-            if user_thread(&client.call("thread/read", json!({"threadId":t}))?["thread"]) {
-                id = t.as_str();
-            }
+        let native = sessions
+            .recv_timeout(Duration::from_secs(2))
+            .context("Missing SessionStart")?;
+        let id = native.as_str();
+        if let Some(expected) = &resume {
+            assert_eq!(id, expected);
         }
-        let id = id.context("Missing user thread")?;
-        control.write_input(b"draft token 5280")?;
+        let draft = if resume.is_some() {
+            "second draft 9324"
+        } else {
+            "draft token 5280"
+        };
+        let info = client.call("thread/resume", json!({"threadId":id}))?;
+        assert_eq!(info["approvalPolicy"], expected.0);
+        assert_eq!(info["sandbox"]["type"], expected.1);
+        control.write_input(draft.as_bytes())?;
         thread::sleep(Duration::from_millis(400));
         assert!(try_turn(&path, id, &|| false).is_err());
         assert!(matches!(
@@ -171,8 +299,9 @@ fn managed_terminal_accepts_an_idle_turn_and_preserves_the_draft() -> Result<()>
         wait(NOTICE)?;
         thread::sleep(Duration::from_millis(400));
         control.write_input(b"\r")?;
-        wait("draft token 5280")?;
-        Ok(())
+        wait(draft)?;
+        thread::sleep(Duration::from_millis(300));
+        Ok(id.to_owned())
     })();
     let _ = control.terminate();
     result

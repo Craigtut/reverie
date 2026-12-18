@@ -2368,6 +2368,7 @@ mod tests {
             let repo = Arc::new(open());
             let service = ConnectionService::new(repo.clone() as Arc<dyn ConnectionRepository>);
 
+            service.set_policy(ConnectionPolicy::AlwaysAsk).unwrap();
             let alice = session_uuid(0x01);
             let bob = session_uuid(0x02);
             let focus_id = Uuid::from_bytes([0x10; 16]);

@@ -95,29 +95,6 @@ export interface SessionAddress {
   sessionTitle: string;
 }
 
-export const POLICY_LABELS: Record<ConnectionPolicy, { title: string; help: string }> = {
-  off: {
-    title: 'Off',
-    help: 'Stop agent messaging. Restart sessions to reconnect after turning it back on.',
-  },
-  always_ask: {
-    title: 'Always ask before allowing',
-    help: 'Review each new connection before agents can exchange messages.',
-  },
-  auto_allow_focus: {
-    title: 'Auto-allow within the same topic',
-    help: 'Ask before connecting to another topic.',
-  },
-  auto_allow_project: {
-    title: 'Auto-allow within the same project',
-    help: 'Ask before connecting to another project.',
-  },
-  auto_allow_workspace: {
-    title: 'Auto-allow anywhere in the workspace',
-    help: 'Agents can connect across projects on this device.',
-  },
-};
-
 export const CLI_LABELS: Record<BridgeCliKind, { title: string; configPath: string }> = {
   cortex: { title: 'Cortex Code', configPath: '~/.cortex/mcp.json + ~/.cortex/hooks.json' },
   codex: { title: 'Codex CLI', configPath: '~/.codex/config.toml' },

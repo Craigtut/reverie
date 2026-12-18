@@ -3,6 +3,7 @@ import type { TerminalFrame } from '../terminalTypes';
 import type {
   AgentCliDetection,
   AgentKind,
+  BridgeStatusReport,
   LaunchPolicy,
   NoticePreferences,
   RenderMetrics,
@@ -47,6 +48,7 @@ let fixtureShell: WorkspaceShellSnapshot = loadFixtureShellSnapshot();
 // disabled behavior as the real workspace pref so the settings toggle and the
 // downstream gating can be exercised without a Rust backend.
 const fixtureDisabledClis = new Set<AgentKind>();
+let agentMessagingEnabled = false;
 
 export async function invokeBrowserFixture<T>(
   command: string,
@@ -84,6 +86,21 @@ export async function invokeBrowserFixture<T>(
       persistFixtureShellSnapshot();
       return clone(fixtureShell) as T;
     }
+    case 'bridge_installation_status': {
+      const atLaunch = { mcpInstalled: false, hookInstalled: false, mismatchedPaths: false };
+      return {
+        claude: atLaunch,
+        codex: atLaunch,
+        cortex: { mcpInstalled: true, hookInstalled: true, mismatchedPaths: false },
+        reverieBridgePath: 'reverie-bridge',
+        preturnHookPath: 'reverie-bridge-preturn-hook',
+      } satisfies BridgeStatusReport as T;
+    }
+    case 'agent_messaging_enabled':
+      return agentMessagingEnabled as T;
+    case 'set_agent_messaging_enabled':
+      agentMessagingEnabled = readDirectArg<boolean>(args, 'enabled');
+      return agentMessagingEnabled as T;
     case 'set_agent_fullscreen_enabled': {
       const { kind, enabled } = readRequest<{ kind: AgentKind; enabled: boolean }>(args);
       const fullscreenAgentKinds = (fixtureShell.workspace.fullscreenAgentKinds ?? []).filter(

@@ -7,6 +7,7 @@ fn lost_ack_replays_once_and_a_closed_recipient_cannot_confirm_a_reply() {
     let link = Uuid::new_v4();
     let make = |peer: Uuid| {
         let svc = ConnectionService::new(Arc::new(InMemoryConnectionRepository::new()));
+        svc.set_agent_messaging_enabled(true).unwrap();
         svc.register_session(RegisteredSession {
             session_id: session,
             secret: Uuid::new_v4().to_string(),

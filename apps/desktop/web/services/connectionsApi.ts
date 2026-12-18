@@ -6,7 +6,6 @@ import type {
   BridgeStatusReport,
   Connection,
   ConnectionMessage,
-  ConnectionPolicy,
   ConnectionRequestView,
 } from '../domain';
 
@@ -60,25 +59,14 @@ export function fetchConnectionTranscript(connectionId: string) {
   return invoke<ConnectionMessage[]>('connection_transcript', { connectionId });
 }
 
-// -- Policy --------------------------------------------------------------
+// -- Agent messaging -----------------------------------------------------
 
-export function fetchConnectionPolicy() {
-  return invoke<ConnectionPolicy>('connection_policy');
+export function fetchAgentMessagingEnabled() {
+  return invoke<boolean>('agent_messaging_enabled');
 }
 
-export function setConnectionPolicy(policy: ConnectionPolicy) {
-  return invoke<ConnectionPolicy>('set_connection_policy', { policy });
-}
-
-export function fetchFocusPolicyOverride(focusId: string) {
-  return invoke<ConnectionPolicy | null>('focus_policy_override', { focusId });
-}
-
-export function setFocusPolicyOverride(focusId: string, policy: ConnectionPolicy | null) {
-  return invoke<ConnectionPolicy | null>('set_focus_policy_override', {
-    focusId,
-    policy,
-  });
+export function setAgentMessagingEnabled(enabled: boolean) {
+  return invoke<boolean>('set_agent_messaging_enabled', { enabled });
 }
 
 export function pairRecentlyDenied(sourceSessionId: string, targetSessionId: string) {
