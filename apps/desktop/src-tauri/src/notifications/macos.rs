@@ -195,7 +195,10 @@ mod tests {
         let id = uuid::Uuid::new_v4();
         assert_eq!(session_from_thread_id(&notice_thread_id(id)), Some(id));
         // The settings test notice uses the nil id: nothing to open.
-        assert_eq!(session_from_thread_id(&notice_thread_id(uuid::Uuid::nil())), None);
+        assert_eq!(
+            session_from_thread_id(&notice_thread_id(uuid::Uuid::nil())),
+            None
+        );
         assert_eq!(session_from_thread_id("something.else"), None);
     }
 }

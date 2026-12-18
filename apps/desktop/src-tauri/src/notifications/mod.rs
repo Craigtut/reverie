@@ -24,7 +24,9 @@ use reverie_core::WorkspaceService;
 use reverie_core::activity::ActivityState;
 use reverie_core::attention::SessionAttention;
 use reverie_core::domain::{SessionId, WorkspaceSnapshot};
-use reverie_core::notice::{Notice, NoticeKind, NoticePreferences, NoticeRouter, NoticeSink, policy};
+use reverie_core::notice::{
+    Notice, NoticeKind, NoticePreferences, NoticeRouter, NoticeSink, policy,
+};
 use reverie_core::time::now_iso8601;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -147,7 +149,10 @@ fn compose(
 
 /// The session's display name and where it lives ("Project / Topic"). `None`
 /// for a missing or archived session: nothing to send the user to.
-fn describe(snapshot: &WorkspaceSnapshot, session_id: SessionId) -> Option<(String, Option<String>)> {
+fn describe(
+    snapshot: &WorkspaceSnapshot,
+    session_id: SessionId,
+) -> Option<(String, Option<String>)> {
     let session = snapshot.sessions.iter().find(|s| s.id == session_id)?;
     if snapshot.effectively_archived(session) != Some(false) {
         return None;
@@ -262,7 +267,12 @@ mod tests {
         };
         let topic = focus("Notifications", Some(project.id));
         let general = focus("Scratch", None);
-        let mut named = Session::new(topic.id, "Claude Code", AgentKind::ClaudeCode, "/repo".into());
+        let mut named = Session::new(
+            topic.id,
+            "Claude Code",
+            AgentKind::ClaudeCode,
+            "/repo".into(),
+        );
         named.custom_title = Some("Wire the sink".into());
         let loose = Session::new(general.id, "Codex", AgentKind::CodexCli, "/tmp".into());
         let ids = (named.id, loose.id);
