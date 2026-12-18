@@ -7,6 +7,26 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-17
+
+Update both ends of a device link to 0.9.2. On a phone or tablet, the viewer now shows when it is looking for your computer, connecting or waiting to retry.
+
+### Added
+
+- Browse saved project, topic and session names while a paired computer reconnects. Open a live session once the computer is online.
+- Choose Take control to move a running terminal to another paired device. The agent keeps running on its original computer.
+
+### Changed
+
+- Home and Recent use the same session views across desktop, tablet and phone. Phone lists have larger text and full-width touch targets.
+- Android Back closes overlays before walking back through a project or returning to a previous tab.
+- Projects comes before Recent in the desktop sidebar. Unseen replies have a distinct indicator.
+
+### Fixed
+
+- The viewer waits for saved devices to load before offering first-time pairing. If a connection fails, you can see whether Reverie will retry automatically and choose Retry yourself.
+- Android development builds install alongside the release app. The release build preserves the QR scanner components needed to pair a device.
+
 ## [0.9.1] - 2026-12-17
 
 To use the new messaging behavior in an existing conversation, wait for the agent to finish, type `/exit`, then choose Resume in Reverie. If you pair computers, update both to 0.9.1.
@@ -509,7 +529,8 @@ Targets macOS (Apple Silicon).
 - Pre-commit linting/formatting (Biome, rustfmt) and Conventional Commit
   validation (commitlint) via Husky.
 
-[Unreleased]: https://github.com/Craigtut/reverie/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/Craigtut/reverie/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/Craigtut/reverie/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/Craigtut/reverie/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/Craigtut/reverie/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/Craigtut/reverie/compare/v0.7.1...v0.8.0
