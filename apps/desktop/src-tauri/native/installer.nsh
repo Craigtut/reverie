@@ -3,7 +3,7 @@
 ; Replace that macro for both install and uninstall. Fail the build if the
 ; template stops providing it, so a CLI upgrade requires review.
 !macroundef CheckIfAppIsRunning
-!define REVERIE_HOST_PROTOCOL 1
+!define REVERIE_HOST_PROTOCOL 2
 
 !macro RequireWritablePayload path
   ; OPEN_EXISTING and GENERIC_WRITE with exclusive sharing. Never truncate

@@ -10,7 +10,7 @@
 	-->
 	<!-- Must match terminal::host::VERSION. Includes frame and helper contracts. -->
 	<key>ReverieSessionHostProtocol</key>
-	<integer>1</integer>
+	<integer>2</integer>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Reverie uses the microphone for on-device voice input. Audio is transcribed locally and never leaves your Mac.</string>
 </dict>

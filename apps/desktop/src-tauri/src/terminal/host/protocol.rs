@@ -7,7 +7,9 @@ use super::super::engine::{EngineConfig, EngineEvent};
 use super::super::ingress::{Endpoints, Registration, Targets};
 use super::registry::Run;
 
-pub const VERSION: u32 = 1;
+// v2 retires the one-shot Claude hook. v1 sessions can still invoke it
+// after a bundle replacement, so complete that upgrade on quit.
+pub const VERSION: u32 = 2;
 const LIMIT: usize = 32 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]

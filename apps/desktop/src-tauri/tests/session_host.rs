@@ -179,7 +179,7 @@ fn exercise_session(
         ensure!(stream.peer_pid()? == host.0.id());
         stream.set_read_timeout(Some(TIMEOUT))?;
         stream.set_write_timeout(Some(TIMEOUT))?;
-        send(&mut stream, json!([1, secret]))?;
+        send(&mut stream, json!([2, secret]))?;
         let hello = receive(&mut stream)?;
         ensure!(hello["run"]["terminal_id"] == json!(id));
         Ok((stream, hello))

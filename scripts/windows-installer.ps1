@@ -36,6 +36,9 @@ if ($Unsigned) {
 
 $root = Split-Path -Parent $PSScriptRoot
 $desktop = Join-Path $root 'apps/desktop/src-tauri'
+$contract = Select-String -LiteralPath (Join-Path $desktop 'native/installer.nsh') -Pattern '^!define\s+REVERIE_HOST_PROTOCOL\s+([1-9]\d*)\s*$'
+$hostProtocol = [int]$contract.Matches[0].Groups[1].Value
+$newerProtocol = $hostProtocol + 1
 $cli = Join-Path $root 'node_modules/@tauri-apps/cli/tauri.js'
 $zig = Join-Path $root 'scripts/run-with-zig.mjs'
 $id = [guid]::NewGuid().ToString('N').Substring(0, 12)
@@ -100,7 +103,7 @@ function Read-Installation([string] $Version) {
         throw 'Unexpected legacy relay in the installation.'
     }
     $entry = Get-ItemProperty -LiteralPath $registry
-    if ($entry.DisplayVersion -ne $Version -or $entry.ReverieHostProtocol -ne 1 -or
+    if ($entry.DisplayVersion -ne $Version -or $entry.ReverieHostProtocol -ne $hostProtocol -or
         !(Test-Path -LiteralPath $marker -PathType Leaf)) {
         throw "Expected a registered $Version installation with the session host marker."
     }
@@ -195,13 +198,13 @@ function Invoke-LiveUpgrade([string] $TestBinary) {
 
         # Simulate a newer host contract only on this trial's registry entry.
         try {
-            Set-ItemProperty -LiteralPath $registry -Name ReverieHostProtocol -Value 2
+            Set-ItemProperty -LiteralPath $registry -Name ReverieHostProtocol -Value $newerProtocol
             Invoke-Setup $first '/S /NS /UPDATE' 2
-            if ((Get-ItemProperty -LiteralPath $registry).ReverieHostProtocol -ne 2) {
+            if ((Get-ItemProperty -LiteralPath $registry).ReverieHostProtocol -ne $newerProtocol) {
                 throw 'Blocked downgrade changed the registered protocol.'
             }
         } finally {
-            Set-ItemProperty -LiteralPath $registry -Name ReverieHostProtocol -Value 1
+            Set-ItemProperty -LiteralPath $registry -Name ReverieHostProtocol -Value $hostProtocol
         }
         Assert-Payloads $updated '0.0.2'
         # Run in place to observe the uninstaller's actual exit code.
@@ -231,7 +234,7 @@ try {
     New-Item -ItemType Directory -Path target -Force | Out-Null
     $updates = New-Item -ItemType Directory -Path (Join-Path $desktop "target/update-$id")
     $key = Join-Path $updates.FullName 'key'
-    $installer = Join-Path $updates.FullName 'Reverie_0.0.2_x64_host1-setup.exe'
+    $installer = Join-Path $updates.FullName "Reverie_0.0.2_x64_host${hostProtocol}-setup.exe"
     $password = [guid]::NewGuid().ToString('N')
     try {
         & node $cli signer generate --ci -p $password -w $key | Out-Null
