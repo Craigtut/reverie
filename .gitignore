@@ -41,6 +41,7 @@ pnpm-debug.log*
 # Local environment / secrets
 /config/
 /.config/
+/runner.toml
 .env
 .env.*
 !.env.example
