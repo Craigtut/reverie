@@ -7,6 +7,24 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-20
+
+Finish active work and quit Reverie to install this update. Resume your sessions afterward to pick up the new messaging behavior.
+
+### Fixed
+
+- On macOS, Claude Code listens for local messages from startup and reconnects if Reverie briefly loses contact. After you interrupt Claude, automatic delivery stays paused until your next prompt.
+- Codex receives local messages as tool output in an idle or active conversation. This keeps peer messages separate from your prompts and preserves unsent drafts. Automatic delivery also works with Codex 0.179.0.
+- Pending messages survive a reconnect to the same running session. When the limit of four automatic deliveries in ten minutes is reached, queued messages get another chance as the window opens. If a handoff cannot be confirmed, Reverie leaves it in the inbox and avoids starting a duplicate turn.
+
+### Added
+
+- The Connections panel and the agent’s `status` tool show why a local message is waiting and distinguish a handoff from an acknowledgement.
+
+### Changed
+
+- New workspaces use fullscreen by default for Claude Code, Codex and Cortex Code. Existing display preferences are preserved.
+
 ## [0.9.2] - 2026-12-17
 
 Update both ends of a device link to 0.9.2. On a phone or tablet, the viewer now shows when it is looking for your computer, connecting or waiting to retry.
@@ -533,7 +551,8 @@ Targets macOS (Apple Silicon).
 - Pre-commit linting/formatting (Biome, rustfmt) and Conventional Commit
   validation (commitlint) via Husky.
 
-[Unreleased]: https://github.com/Craigtut/reverie/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/Craigtut/reverie/compare/v0.9.3...HEAD
+[0.9.3]: https://github.com/Craigtut/reverie/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/Craigtut/reverie/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/Craigtut/reverie/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/Craigtut/reverie/compare/v0.8.0...v0.9.0
