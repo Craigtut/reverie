@@ -368,6 +368,7 @@ The Rust desktop owns the Tauri v2 updater and the decision to preserve or stop 
 - On macOS the updater downloads the signed `.app.tar.gz`. New installations use the DMG. Local packaging without the updater key disables generation of update artifacts.
 - On Windows the same installer serves new installations and updates. The Windows runner leaves `createUpdaterArtifacts` off. The draft job names the installer `Reverie_<version>_x64_host<protocol>-setup.exe` before signing it with `tauri signer sign --app-version`. This binds the platform and host protocol to the signed file name. The updater verifies the package and the signed version before reading that name. A changed protocol requires stopping local hosts before installation.
 - [release-feed.mjs](../../scripts/release-feed.mjs) produces one `latest.json` containing both download URLs and signatures. The app uses `plugins.updater.endpoints[0]`, which points to `releases/latest/download/latest.json`.
+- The same script stages version-free copies of the installers, `Reverie_aarch64.dmg` and `Reverie_x64-setup.exe`. The website's download buttons link to `releases/latest/download/<name>`, so these names must stay fixed. They are copies: the feed and the Windows signature still refer to the versioned files.
 - **Channel gating.** Updates run on the production channel only. The dev channel
   (`com.muselab.reverie.dev`) is a bare `cargo run` binary with no installable
   bundle; the frontend reads `updater_status` (which returns `enabled: false`

@@ -2,7 +2,14 @@
 // filename carries the host protocol, so signing must follow the rename.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 
 const {
   GITHUB_REF_NAME: tag,
@@ -74,3 +81,9 @@ const feed = {
   },
 };
 writeFileSync('release/latest.json', JSON.stringify(feed, null, 2) + '\n');
+
+// Version-free copies for the website's download buttons, which link to
+// releases/latest/download/<name>. Copies, not renames: the feed above and the
+// installer signature refer to the versioned names.
+copyFileSync(`release/${dmg}`, 'release/Reverie_aarch64.dmg');
+copyFileSync(`release/${installer}`, 'release/Reverie_x64-setup.exe');
