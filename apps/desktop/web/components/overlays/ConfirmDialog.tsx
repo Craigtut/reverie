@@ -9,25 +9,20 @@ import { Typography } from '../primitives/Typography';
 // actions (removing a focus or project). It reads the pending request from the
 // overlay store; raising one is a plain function call from any hook. Quiet,
 // reversible actions (closing a session) skip this and use an Undo toast
-// instead. Esc or a click on the scrim cancels; Enter confirms.
+// instead. Escape or a click on the scrim cancels.
 export function ConfirmDialog() {
   const confirm = useOverlayStore(s => s.confirm);
   const dismissConfirm = useOverlayStore(s => s.dismissConfirm);
   const acceptRef = useRef<HTMLButtonElement | null>(null);
 
-  // Esc cancels, Enter confirms. Self-contained so it depends only on the
-  // request and the stable store action, never a function defined below.
+  // Let the focused button handle Enter and Space. A global Enter handler
+  // would confirm even when the user has tabbed to Cancel.
   useEffect(() => {
     if (!confirm) return;
     function onKey(event: KeyboardEvent) {
       if (event.key === 'Escape') {
         event.preventDefault();
         dismissConfirm();
-      } else if (event.key === 'Enter') {
-        event.preventDefault();
-        const action = confirm?.onConfirm;
-        dismissConfirm();
-        action?.();
       }
     }
     window.addEventListener('keydown', onKey);
@@ -64,13 +59,20 @@ export function ConfirmDialog() {
         role="alertdialog"
         aria-modal="true"
         aria-label={confirm.title}
+        aria-describedby={confirm.body ? 'confirm-dialog-body' : undefined}
         data-testid="confirm-dialog"
       >
         <Typography variant="subtitle" tone="default" className={titleClass}>
           {confirm.title}
         </Typography>
         {confirm.body ? (
-          <Typography as="p" variant="smallBody" tone="muted" className={bodyClass}>
+          <Typography
+            id="confirm-dialog-body"
+            as="p"
+            variant="smallBody"
+            tone="muted"
+            className={bodyClass}
+          >
             {confirm.body}
           </Typography>
         ) : null}

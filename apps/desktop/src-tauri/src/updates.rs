@@ -3,6 +3,7 @@
 #[cfg(not(windows))]
 mod bundle;
 mod journal;
+mod restart;
 #[cfg(all(windows, feature = "update-rehearsal"))]
 #[path = "../tests/session_host/windows.rs"]
 pub(crate) mod trial;
@@ -16,11 +17,13 @@ use crate::terminal::{
     runtime::{TerminalRuntimeStatus, TerminalSessionRuntime},
 };
 use anyhow::{Context, Result, ensure};
+use restart::{RestartDecision, RestartRequests, StopPrompt};
 use reverie_core::session_supervision::ExpectedRuns;
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, State, ipc::Channel};
 use tauri_plugin_updater::{Update, UpdaterExt};
+use uuid::Uuid;
 
 #[derive(Default)]
 pub(crate) struct Updates {
@@ -33,7 +36,7 @@ pub(crate) struct Updates {
 struct Package {
     update: Update,
     bytes: Vec<u8>,
-    protocol: Option<u64>,
+    restart: RestartRequests,
 }
 
 impl Updates {
@@ -170,7 +173,7 @@ pub(crate) async fn download_update(
         Ok(Package {
             update,
             bytes,
-            protocol,
+            restart: RestartRequests::new(protocol),
         })
     })
     .await
@@ -182,9 +185,10 @@ pub(crate) async fn download_update(
     Ok(())
 }
 
-fn apply(app: &AppHandle, package: &Package, preserve: bool) -> Result<()> {
+fn apply(app: &AppHandle, package: &Package, relaunch: bool) -> Result<()> {
     let owner = app.state::<Owner>();
     let runtime = app.state::<TerminalSessionRuntime>();
+    let preserve = relaunch && package.restart.can_preserve;
     if preserve {
         runtime.verify_managed(&owner)?;
     } else {
@@ -210,16 +214,7 @@ fn apply(app: &AppHandle, package: &Package, preserve: bool) -> Result<()> {
                     );
                 }
             }
-            let runs: ExpectedRuns = tickets
-                .into_iter()
-                .filter(|t| !t.settled(&owner.root))
-                .map(|t| (t.run.terminal_id, t.run.session_id))
-                .collect();
-            ensure!(
-                runs.is_empty() || package.protocol == Some(host::VERSION as u64),
-                "This update needs a new session host. Keep working and it will install when you quit Reverie."
-            );
-            Ok(runs)
+            Ok(live_runs(tickets, &owner.root))
         },
     )?;
     #[cfg(windows)]
@@ -227,7 +222,7 @@ fn apply(app: &AppHandle, package: &Package, preserve: bool) -> Result<()> {
         windows::check_helpers(&owner.root, &std::env::current_exe()?)?;
         // Tauri exits directly after starting NSIS. RunEvent::Exit won't run.
         crate::shutdown_marker::note_clean_shutdown(app);
-        windows::install(&package.update, &package.bytes, preserve)
+        windows::install(&package.update, &package.bytes, relaunch)
     })();
     #[cfg(not(windows))]
     let result = package.update.install(&package.bytes);
@@ -316,21 +311,57 @@ pub(crate) fn install_on_quit(app: &AppHandle) {
     }
 }
 
-pub(crate) fn relaunch(app: &AppHandle) -> Result<(), String> {
+fn live_runs(tickets: Vec<host::Ticket>, root: &std::path::Path) -> ExpectedRuns {
+    tickets
+        .into_iter()
+        .filter(|t| !t.settled(root))
+        .map(|t| (t.run.terminal_id, t.run.session_id))
+        .collect()
+}
+
+// A prompt leaves the app open and holds no lock. Confirming starts a fresh
+// check under the launch barrier, including sessions opened during the prompt.
+fn relaunch(app: &AppHandle, request_id: Option<Uuid>) -> Result<Option<StopPrompt>, String> {
     let runtime = app.state::<TerminalSessionRuntime>();
     let shutdown = app.state::<ShutdownState>();
+    let owner = app.state::<Owner>();
     let package = app
         .state::<Updates>()
         .staged()
         .ok_or("Download an update first.")?;
-    {
+    let stop = {
         let _guard = runtime.lifecycle.lock().unwrap();
-        if shutdown.get() != Shutdown::Open || app.state::<Owner>().quitting() {
+        if shutdown.get() != Shutdown::Open || owner.quitting() {
             return Err("Reverie is already quitting or updating.".into());
         }
-        shutdown.set(Shutdown::Installing);
-    }
-    if let Err(e) = apply(app, &package, true) {
+        let decision = package
+            .restart
+            .decide(request_id, || {
+                journal::ensure_available(&owner.root)?;
+                runtime.verify_managed(&owner)?;
+                Ok(live_runs(host::inventory(&owner.root)?, &owner.root))
+            })
+            .map_err(|e| format!("{e:#}"))?;
+        match decision {
+            RestartDecision::Ask(prompt) => return Ok(Some(prompt)),
+            RestartDecision::Stop => {
+                shutdown.set(Shutdown::Stopping);
+                true
+            }
+            RestartDecision::Proceed => {
+                shutdown.set(Shutdown::Installing);
+                false
+            }
+        }
+    };
+    let install = || {
+        if stop {
+            crate::lifecycle::stop_agents(&runtime, &owner)?;
+            shutdown.set(Shutdown::Installing);
+        }
+        apply(app, &package, true)
+    };
+    if let Err(e) = install() {
         shutdown.set(Shutdown::Open);
         return Err(format!("{e:#}"));
     }
@@ -338,12 +369,26 @@ pub(crate) fn relaunch(app: &AppHandle) -> Result<(), String> {
     shutdown.set(Shutdown::Relaunch);
     #[cfg(not(windows))]
     app.request_restart();
+    Ok(None)
+}
+
+pub(crate) fn relaunch_from_tray(app: &AppHandle) -> Result<(), String> {
+    let mut request_id = None;
+    while let Some(prompt) = relaunch(app, request_id)? {
+        if !prompt.confirm_native() {
+            break;
+        }
+        request_id = Some(prompt.request_id);
+    }
     Ok(())
 }
 
 #[tauri::command]
-pub(crate) async fn install_update_and_relaunch(app: AppHandle) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || relaunch(&app))
+pub(crate) async fn install_update_and_relaunch(
+    app: AppHandle,
+    request_id: Option<Uuid>,
+) -> Result<Option<StopPrompt>, String> {
+    tauri::async_runtime::spawn_blocking(move || relaunch(&app, request_id))
         .await
         .map_err(|e| e.to_string())?
 }

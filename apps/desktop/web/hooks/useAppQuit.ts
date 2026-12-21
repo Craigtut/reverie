@@ -43,8 +43,8 @@ export async function handleQuitRequest(request: QuitRequest, writeLog: (line: s
   const cortexActivity = useActivityStore.getState().cortexActivity;
   useOverlayStore.getState().requestConfirm({
     ...quitConfirmCopy(busy, cortexActivity),
-    confirmLabel: 'Quit and stop agents',
-    cancelLabel: 'Keep Reverie open',
+    confirmLabel: 'Stop agents and quit',
+    cancelLabel: 'Cancel',
     danger: true,
     onConfirm: finalizeQuit,
   });

@@ -85,11 +85,27 @@ export async function relaunchToUpdate(): Promise<void> {
   const store = useUpdateStore.getState();
   if (!store.enabled) return;
   if (store.phase === 'available') await downloadStagedUpdate(true);
-  if (useUpdateStore.getState().phase !== 'ready') return;
+  await installStagedUpdate();
+}
 
+async function installStagedUpdate(requestId?: string): Promise<void> {
+  const store = useUpdateStore.getState();
+  if (store.phase !== 'ready') return;
   store.setInstalling();
   try {
-    await installUpdateAndRelaunch();
+    const prompt = await installUpdateAndRelaunch(requestId);
+    if (!prompt) return;
+
+    // The staged download stays ready on Cancel, Escape or a background click.
+    // Only the primary action carries consent back to the owner.
+    store.setReady();
+    const { requestId: pending, ...copy } = prompt;
+    useOverlayStore.getState().requestConfirm({
+      ...copy,
+      cancelLabel: 'Cancel',
+      danger: true,
+      onConfirm: () => void installStagedUpdate(pending),
+    });
   } catch (error) {
     const message = `Reverie couldn't install the update. ${errorMessage(error)}`;
     useOverlayStore.getState().pushToast({ message, durationMs: 10_000 });

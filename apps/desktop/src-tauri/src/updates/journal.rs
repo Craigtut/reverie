@@ -80,6 +80,14 @@ pub(crate) fn commit_exit(root: &Path, terminal_id: Uuid) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn ensure_available(root: &Path) -> Result<()> {
+    ensure!(
+        Handoff::read(root)?.is_none(),
+        "Reverie is still recovering sessions from the previous update. Try again after they reconnect."
+    );
+    Ok(())
+}
+
 pub(super) fn prepare(
     root: &Path,
     from: String,
@@ -87,10 +95,7 @@ pub(super) fn prepare(
     inventory: impl FnOnce() -> Result<ExpectedRuns>,
 ) -> Result<()> {
     let _guard = WRITER.lock().unwrap();
-    ensure!(
-        Handoff::read(root)?.is_none(),
-        "Reverie is still recovering sessions from the previous update. Try again after they reconnect."
-    );
+    ensure_available(root)?;
     let runs = inventory()?;
     Handoff {
         from,

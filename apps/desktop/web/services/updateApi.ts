@@ -26,6 +26,13 @@ export async function downloadPendingUpdate(report: (fraction: number) => void) 
   await invoke<void>('download_update', { onProgress });
 }
 
-export function installUpdateAndRelaunch() {
-  return invoke<void>('install_update_and_relaunch');
+interface StopPrompt {
+  requestId: string;
+  title: string;
+  body: string;
+  confirmLabel: string;
+}
+
+export function installUpdateAndRelaunch(requestId?: string) {
+  return invoke<StopPrompt | null>('install_update_and_relaunch', { requestId: requestId ?? null });
 }

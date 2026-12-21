@@ -366,7 +366,7 @@ The Rust desktop owns the Tauri v2 updater and the decision to preserve or stop 
 
 - The Tauri minisign public key in `tauri.conf.json` verifies updates on both platforms. CI holds the corresponding private key. Apple code signing and notarization apply separately to the Mac app.
 - On macOS the updater downloads the signed `.app.tar.gz`. New installations use the DMG. Local packaging without the updater key disables generation of update artifacts.
-- On Windows the same installer serves new installations and updates. The Windows runner leaves `createUpdaterArtifacts` off. The draft job names the installer `Reverie_<version>_x64_host<protocol>-setup.exe` before signing it with `tauri signer sign --app-version`. This binds the platform and host protocol to the signed file name. The updater verifies the package and the signed version before reading that name. A changed protocol defers a live upgrade until Quit.
+- On Windows the same installer serves new installations and updates. The Windows runner leaves `createUpdaterArtifacts` off. The draft job names the installer `Reverie_<version>_x64_host<protocol>-setup.exe` before signing it with `tauri signer sign --app-version`. This binds the platform and host protocol to the signed file name. The updater verifies the package and the signed version before reading that name. A changed protocol requires stopping local hosts before installation.
 - [release-feed.mjs](../../scripts/release-feed.mjs) produces one `latest.json` containing both download URLs and signatures. The app uses `plugins.updater.endpoints[0]`, which points to `releases/latest/download/latest.json`.
 - **Channel gating.** Updates run on the production channel only. The dev channel
   (`com.muselab.reverie.dev`) is a bare `cargo run` binary with no installable
@@ -380,7 +380,7 @@ Before the DMG step, release CI verifies the app signature, stapled ticket and A
 
 ### When an update takes effect
 
-Reverie leaves the relaunch decision to the user. The desktop binary also runs in a private session host mode. Each existing host stays in memory while the new desktop starts.
+Reverie leaves the relaunch decision to the user. The desktop binary also runs in a private session host mode. Compatible hosts stay in memory while the new desktop starts.
 
 - A delayed first check after boot, then every six hours, plus a manual **Check
   for updates** button in Settings → General (auto-check / auto-download
@@ -388,7 +388,7 @@ Reverie leaves the relaunch decision to the user. The desktop binary also runs i
 - A new version downloads silently in the background. When it is staged, a quiet
   informational toast appears and a persistent **Relaunch to update** affordance
   shows just above the Settings item in the rail (`UpdateNavRow`).
-- **Relaunch to update** invokes `install_update_and_relaunch`. Rust freezes new launches, verifies live hosts and checks the protocol in the signed bundle. Compatible hosts keep running. If the contract changed, the app keeps the download staged and explains when it can install.
+- **Relaunch to update** invokes `install_update_and_relaunch`. Rust freezes new launches, verifies live hosts and checks the protocol in the signed bundle. Compatible hosts keep running. If the update cannot preserve running agents, Reverie offers **Stop agents and update** or **Cancel**. Confirming stops local hosts, verifies their exit, installs the staged update and reopens Reverie. Cancel leaves the download staged and agents running.
 - **Quit** asks about busy work, stops local hosts and verifies cleanup before installing a staged package. It stays closed.
 
 The updater requires a signed version. When signing a test archive manually, supply `--app-version` matching the bundle and feed. The signed archive must include the three helper executables and Ghostty. Keep `ReverieSessionHostProtocol` in Info.plist aligned with the host, frame and helper contracts. See [update compatibility](runtime/updates-migration.md) and [packaged trial results](runtime/implementation.md#evidence-from-packaged-macos-builds).

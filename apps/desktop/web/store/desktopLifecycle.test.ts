@@ -28,6 +28,67 @@ beforeEach(() => {
 });
 
 describe('desktop updates', () => {
+  const prompt = {
+    requestId: 'first',
+    title: 'Stop agents and update Reverie?',
+    body: 'This update requires stopping all running agents on this computer.',
+    confirmLabel: 'Stop agents and update',
+  };
+
+  it('leaves the download staged when the user cancels a required stop', async () => {
+    useUpdateStore.getState().setEnvironment(staged);
+    commands.mockResolvedValueOnce(prompt);
+    await relaunchToUpdate();
+    expect(useOverlayStore.getState().confirm).toMatchObject({
+      title: prompt.title,
+      body: prompt.body,
+      confirmLabel: prompt.confirmLabel,
+      cancelLabel: 'Cancel',
+      danger: true,
+    });
+    useOverlayStore.getState().dismissConfirm();
+    await runUpdateCheck();
+    expect(commands.mock.calls).toEqual([['install_update_and_relaunch', { requestId: null }]]);
+    expect(useUpdateStore.getState()).toMatchObject({
+      phase: 'ready',
+      availableVersion: '1.1.0',
+      error: null,
+    });
+    expect(useOverlayStore.getState().toasts).toEqual([]);
+  });
+
+  it('confirms the current set of running agents and asks again if it changed', async () => {
+    useUpdateStore.getState().setEnvironment(staged);
+    commands
+      .mockResolvedValueOnce(prompt)
+      .mockResolvedValueOnce({ ...prompt, requestId: 'second' })
+      .mockResolvedValueOnce(null);
+    await relaunchToUpdate();
+    const accept = () => {
+      const dialog = useOverlayStore.getState().confirm;
+      useOverlayStore.getState().dismissConfirm();
+      dialog?.onConfirm();
+    };
+    accept();
+    await vi.waitFor(() => expect(useOverlayStore.getState().confirm).not.toBeNull());
+    accept();
+    expect(commands.mock.calls).toEqual([
+      ['install_update_and_relaunch', { requestId: null }],
+      ['install_update_and_relaunch', { requestId: 'first' }],
+      ['install_update_and_relaunch', { requestId: 'second' }],
+    ]);
+    expect(useUpdateStore.getState().phase).toBe('installing');
+    expect(useOverlayStore.getState().toasts).toEqual([]);
+  });
+
+  it('does not prompt for a compatible update', async () => {
+    useUpdateStore.getState().setEnvironment(staged);
+    commands.mockResolvedValueOnce(null);
+    await relaunchToUpdate();
+    expect(useOverlayStore.getState().confirm).toBeNull();
+    expect(useUpdateStore.getState().phase).toBe('installing');
+  });
+
   it('streams native progress and ignores late messages after staging', async () => {
     const store = useUpdateStore.getState;
     commands.mockResolvedValueOnce({ version: '1.1.0', notes: 'Release notes' });
@@ -90,6 +151,10 @@ describe('desktop quit', () => {
     expect(commands).toHaveBeenCalledExactlyOnceWith('acknowledge_quit', { requestId: 7 });
     await handling;
     expect(commands).toHaveBeenCalledOnce();
+    expect(useOverlayStore.getState().confirm).toMatchObject({
+      confirmLabel: 'Stop agents and quit',
+      cancelLabel: 'Cancel',
+    });
     useOverlayStore.getState().confirm?.onConfirm();
     expect(commands).toHaveBeenLastCalledWith('confirm_quit', { requestId: 7 });
   });

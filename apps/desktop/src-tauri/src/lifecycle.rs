@@ -46,14 +46,14 @@ pub(crate) fn request_quit(app: &AppHandle) {
 }
 
 fn confirm_native() -> bool {
-    const QUIT: &str = "Quit and stop agents";
+    const QUIT: &str = "Stop agents and quit";
     let choice = rfd::MessageDialog::new()
         .set_title("Quit Reverie?")
         .set_description("Quitting stops all local agents, including any unfinished work.")
         .set_level(rfd::MessageLevel::Warning)
         .set_buttons(rfd::MessageButtons::OkCancelCustom(
             QUIT.into(),
-            "Keep Reverie open".into(),
+            "Cancel".into(),
         ))
         .show();
     matches!(choice, rfd::MessageDialogResult::Custom(label) if label == QUIT)
@@ -90,16 +90,9 @@ fn quit(app: &AppHandle) -> Result<(), String> {
         if shutdown.get() != Shutdown::Open {
             return Err("Reverie is already quitting or updating.".into());
         }
-        owner.begin_quit().map_err(|e| e.to_string())?;
         shutdown.set(Shutdown::Stopping);
     }
-    // An interrupted or incomplete stop keeps the marker. Reconciliation
-    // continues on the next audit and before new sessions can launch.
-    if let Err(error) = runtime
-        .shutdown_all()
-        .and_then(|_| owner.verify_stopped())
-        .and_then(|_| owner.finish_quit())
-    {
+    if let Err(error) = stop_agents(&runtime, &owner) {
         shutdown.set(Shutdown::Open);
         return Err(error.to_string());
     }
@@ -107,6 +100,15 @@ fn quit(app: &AppHandle) -> Result<(), String> {
     shutdown.set(Shutdown::Quit);
     app.exit(0);
     Ok(())
+}
+
+/// The caller has frozen launches under the lifecycle lock. Leave the quit
+/// marker in place if interrupted so recovery can finish the approved stop.
+pub(crate) fn stop_agents(runtime: &TerminalSessionRuntime, owner: &Owner) -> anyhow::Result<()> {
+    owner.begin_quit()?;
+    runtime.shutdown_all()?;
+    owner.verify_stopped()?;
+    owner.finish_quit()
 }
 
 #[cfg(target_os = "macos")]

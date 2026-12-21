@@ -182,7 +182,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
             "owner.update" => {
                 let app = handle.clone();
                 thread::spawn(move || {
-                    if let Err(error) = crate::updates::relaunch(&app) {
+                    if let Err(error) = crate::updates::relaunch_from_tray(&app) {
                         rfd::MessageDialog::new()
                             .set_title("Reverie update")
                             .set_description(error)
