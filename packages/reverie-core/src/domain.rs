@@ -119,15 +119,9 @@ pub struct Workspace {
     /// name and falls back to the default if it is gone. macOS / Apple Silicon.
     #[serde(default)]
     pub voice_input_device: Option<String>,
-    /// Agent CLIs the user has switched into their own fullscreen
-    /// (alternate-screen) renderer inside Reverie's embedded terminal. Absence
-    /// means inline: Reverie forces the CLI's classic renderer so the
-    /// conversation stays in Reverie's own scrollback, which a fullscreen
-    /// takeover would otherwise fight. Each adapter owns how it expresses the
-    /// choice at launch (Claude an env var, Codex a `-c` override), and sets it
-    /// either way so it overrides the CLI's own saved renderer setting. Only
-    /// adapters that report `supports_fullscreen_toggle` honor it; read at launch.
-    #[serde(default)]
+    /// CLIs that launch in their own fullscreen renderer. All supported CLIs
+    /// start enabled. Removing a CLI keeps it inline in Reverie's scrollback.
+    #[serde(default = "default_fullscreen_agent_kinds")]
     pub fullscreen_agent_kinds: Vec<AgentKind>,
     /// Which "a session needs you" notices the user wants outside the window.
     /// See [`crate::notice`].
@@ -163,7 +157,7 @@ impl Workspace {
             dispatch_window_x: None,
             dispatch_window_y: None,
             voice_input_device: None,
-            fullscreen_agent_kinds: Vec::new(),
+            fullscreen_agent_kinds: default_fullscreen_agent_kinds(),
             notice_preferences: Default::default(),
         }
     }
@@ -177,6 +171,14 @@ impl Workspace {
 /// this one is switched off or not installed.
 fn default_agent_kind() -> AgentKind {
     AgentKind::ClaudeCode
+}
+
+fn default_fullscreen_agent_kinds() -> Vec<AgentKind> {
+    crate::agents::built_in_adapters()
+        .into_iter()
+        .filter(|adapter| adapter.supports_fullscreen_toggle())
+        .map(|adapter| adapter.kind())
+        .collect()
 }
 
 /// Default terminal font size (CSS px) when absent from persisted or serialized

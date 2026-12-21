@@ -221,11 +221,8 @@ export interface ShellWorkspace {
   // Saved dispatch-window position (physical px, top-left). Absent centers it.
   dispatchWindowX?: number | null;
   dispatchWindowY?: number | null;
-  // Per-CLI launch setting: the CLIs that run in their own fullscreen
-  // (alternate-screen) renderer inside Reverie's terminal (Claude Code, Codex).
-  // Absent from the set means inline: Reverie forces the CLI's classic renderer
-  // so the conversation stays in Reverie's own scrollback. Read at launch; takes
-  // effect the next time a session of that CLI starts.
+  // All supported CLIs start in fullscreen. Removing a CLI from this list
+  // switches it to inline rendering on its next launch.
   fullscreenAgentKinds?: AgentKind[];
   // System notification preferences. Absent in hand-built fixtures.
   noticePreferences?: NoticePreferences;

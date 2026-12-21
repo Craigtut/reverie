@@ -1,5 +1,6 @@
 import { makeSyntheticFrame } from '../terminal-canvas-renderer';
 import type { TerminalFrame } from '../terminalTypes';
+import { defaultFullscreenAgentKinds } from '../domain/session';
 import type {
   AgentCliDetection,
   AgentKind,
@@ -936,6 +937,7 @@ function persistFixtureShellSnapshot(snapshot = fixtureShell) {
 }
 
 function normalizeFixtureShellSnapshot(snapshot: WorkspaceShellSnapshot) {
+  snapshot.workspace.fullscreenAgentKinds ??= defaultFullscreenAgentKinds();
   for (const session of snapshot.sessions) {
     session.archived ??= false;
   }
@@ -965,6 +967,7 @@ function makeFixtureShellSnapshot(): WorkspaceShellSnapshot {
     defaultLaunchPolicy: { permission: 'auto' },
     theme: 'dark',
     defaultAgentKind: 'cortex_code',
+    fullscreenAgentKinds: defaultFullscreenAgentKinds(),
     terminalFontSize: 14,
     sidebarWidth: 288,
   };

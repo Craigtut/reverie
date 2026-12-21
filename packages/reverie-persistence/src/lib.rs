@@ -1996,24 +1996,29 @@ mod tests {
     #[test]
     fn save_workspace_round_trips_fullscreen_agent_kinds() {
         let repo = seeded();
-        assert!(
-            repo.load_snapshot()
-                .unwrap()
-                .workspace
-                .fullscreen_agent_kinds
-                .is_empty()
+        let mut workspace = repo.load_snapshot().unwrap().workspace;
+        assert_eq!(
+            workspace.fullscreen_agent_kinds,
+            vec![
+                AgentKind::ClaudeCode,
+                AgentKind::CodexCli,
+                AgentKind::CortexCode
+            ]
         );
 
-        let mut workspace = repo.load_snapshot().unwrap().workspace;
-        workspace.fullscreen_agent_kinds = vec![AgentKind::CodexCli];
-        repo.save_workspace(&workspace).unwrap();
-        assert_eq!(
-            repo.load_snapshot()
-                .unwrap()
-                .workspace
-                .fullscreen_agent_kinds,
-            vec![AgentKind::CodexCli]
-        );
+        for kinds in [vec![AgentKind::CodexCli], vec![]] {
+            workspace.fullscreen_agent_kinds = kinds;
+            repo.save_workspace(&workspace).unwrap();
+            repo.ensure_seeded(&Workspace::new("Local workspace", "General"))
+                .unwrap();
+            assert_eq!(
+                repo.load_snapshot()
+                    .unwrap()
+                    .workspace
+                    .fullscreen_agent_kinds,
+                workspace.fullscreen_agent_kinds
+            );
+        }
     }
 
     #[test]

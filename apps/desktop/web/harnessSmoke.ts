@@ -2,7 +2,7 @@ import { createTerminalGpuRenderer } from './terminal-gpu-renderer';
 import { makeSyntheticFrame, percentile, TERMINAL_SURFACE } from './terminal-canvas-renderer';
 import type { RenderMetrics } from './domain';
 import type { TerminalFrame } from './terminalTypes';
-import { terminalInsetPx } from './terminalScrollback';
+import { terminalInsetPx, type TerminalSurface } from './terminalScrollback';
 
 type HarnessScenario =
   | 'launch-settings'
@@ -177,13 +177,16 @@ async function runLaunchSettingsScenario() {
   await clickTestId(messaging);
   await waitFor(() => messagingIs(false), 'messaging turns off');
 
-  const fullscreen = 'agent-cli-subsetting-cortex_code-fullscreen';
-  await expectTestId(fullscreen, 'Cortex exposes a fullscreen setting');
-  await clickTestId(fullscreen);
-  await waitFor(
-    () => requireTestId(fullscreen).getAttribute('aria-checked') === 'true',
-    'Cortex fullscreen can be enabled',
-  );
+  for (const kind of ['claude_code', 'codex_cli', 'cortex_code']) {
+    const fullscreen = `agent-cli-subsetting-${kind}-fullscreen`;
+    await expectTestId(fullscreen, `${kind} exposes a fullscreen setting`);
+    const isFullscreen = () => requireTestId(fullscreen).getAttribute('aria-checked') === 'true';
+    await waitFor(isFullscreen, `${kind} starts in fullscreen by default`);
+    await clickTestId(fullscreen);
+    await waitFor(() => !isFullscreen(), `${kind} can switch to inline rendering`);
+    await clickTestId(fullscreen);
+    await waitFor(isFullscreen, `${kind} can return to fullscreen`);
+  }
 
   await clickTestId('home-nav-button');
   await expectTestId('onboarding-panel', 'returns to onboarding');
@@ -456,7 +459,7 @@ interface TerminalDebugHook {
   trace(): Array<Record<string, unknown>>;
   clear(): void;
   summary(): {
-    surface?: { cols: number; rows: number; cellWidth: number; cellHeight: number };
+    surface?: TerminalSurface;
     liveFollow?: boolean;
     startRow?: number;
     rowCount?: number;
@@ -599,7 +602,6 @@ async function runTerminalResizeStormScenario() {
     'Resize Storm Topic',
     'resize-storm',
   );
-  await setTerminalViewportRows(viewport, 20, 'resize-storm baseline surface rows');
   fixture.emitRawTerminalFrame(
     terminalId,
     terminalFrameFromLines(
@@ -611,6 +613,10 @@ async function runTerminalResizeStormScenario() {
     () => debug.visibleRows().some(row => row.text.startsWith('resize storm stable row')),
     'resize-storm visible rows show the baseline frame',
   );
+  // The launch predicts fullscreen. Let the inline fixture frame settle the
+  // bottom inset before measuring the viewport for the resize sequence.
+  await waitFor(() => !debug.summary().surface?.fullscreenApp, 'resize-storm frame settles inline');
+  await setTerminalViewportRows(viewport, 20, 'resize-storm baseline surface rows');
   assertCanvasGeometry(canvas, 'resize-storm canvas has a nonzero backing store');
   debug.clear();
 

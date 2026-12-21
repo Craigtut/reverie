@@ -11,6 +11,10 @@ import type {
 // Pure helpers over the session/shell model: breadcrumbs, labels, fallbacks,
 // and project/session filtering.
 
+export function defaultFullscreenAgentKinds(): AgentKind[] {
+  return ['claude_code', 'codex_cli', 'cortex_code'];
+}
+
 export function fallbackShellSnapshot(): WorkspaceShellSnapshot {
   return {
     workspace: {
@@ -20,6 +24,7 @@ export function fallbackShellSnapshot(): WorkspaceShellSnapshot {
       defaultLaunchPolicy: {},
       theme: 'dark',
       defaultAgentKind: 'claude_code',
+      fullscreenAgentKinds: defaultFullscreenAgentKinds(),
       terminalFontSize: 14,
       sidebarWidth: 288,
     },
