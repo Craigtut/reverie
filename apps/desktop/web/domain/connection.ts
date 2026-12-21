@@ -54,7 +54,55 @@ export interface Connection {
   sequence: number;
 }
 
+export type MessageDelivery =
+  | { state: 'handed_off' | 'uncertain'; attemptedAtMs: number }
+  | { state: 'paused'; reason: 'interrupted' | 'approval' }
+  | { state: 'waiting_for_listener'; agent: 'codex_cli' | 'claude_code' }
+  | { state: 'deferred'; retryAtMs: number }
+  | {
+      state:
+        | 'queued'
+        | 'acknowledged'
+        | 'next_turn'
+        | 'closed'
+        | 'run_unavailable'
+        | 'retrying'
+        | 'waiting_for_eligibility';
+    };
+
+export function deliveryLabel(delivery: MessageDelivery): string {
+  switch (delivery.state) {
+    case 'acknowledged':
+      return 'Acknowledged';
+    case 'handed_off':
+      return 'Handed off, awaiting acknowledgement';
+    case 'uncertain':
+      return 'Handoff unconfirmed. Check before resending.';
+    case 'waiting_for_listener':
+      return delivery.agent === 'claude_code'
+        ? 'Waiting for Claude’s monitor'
+        : 'Waiting for Codex';
+    case 'paused':
+      return delivery.reason === 'interrupted' ? 'Paused after interruption' : 'Waiting for input';
+    case 'deferred':
+      return 'Next attempt at ' + new Date(delivery.retryAtMs).toLocaleTimeString();
+    case 'closed':
+      return 'Conversation closed before handoff';
+    case 'run_unavailable':
+      return 'Recipient session unavailable';
+    case 'waiting_for_eligibility':
+      return 'Waiting for both sessions to reconnect';
+    case 'next_turn':
+      return 'Available in the inbox';
+    case 'retrying':
+      return 'Retrying connection';
+    case 'queued':
+      return 'Queued';
+  }
+}
+
 export interface ConnectionMessage {
+  delivery?: MessageDelivery;
   replyTo?: string | null;
   id: string;
   connectionId: string;

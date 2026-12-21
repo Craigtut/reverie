@@ -35,6 +35,107 @@ fn receipt(row: &rusqlite::Row<'_>) -> rusqlite::Result<Submission> {
 }
 
 impl MailboxRepository for SqliteWorkspaceRepository {
+    fn wake_ticket(&self, id: MessageId) -> RepoResult<Option<WakeTicket>> {
+        self.conn()?
+            .query_row(
+                "SELECT run,attempt,started_ms,confirmed FROM message_wakes WHERE id=?1",
+                [id.to_string()],
+                |r| {
+                    Ok(WakeTicket {
+                        run: r.get(0)?,
+                        attempt: r
+                            .get::<_, Option<String>>(1)?
+                            .map(|a| a.parse())
+                            .transpose()
+                            .map_err(conversion_failure)?,
+                        started_ms: r.get(2)?,
+                        confirmed: r.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(backend)
+    }
+    fn pending_wakes(
+        &self,
+        run: &str,
+        after: Option<MessageId>,
+    ) -> RepoResult<Vec<ConnectionMessage>> {
+        let db = self.conn()?;
+        let mut stmt=db.prepare("SELECT m.id,m.connection_id,m.from_session,m.to_session,m.body,m.sent_at,m.delivered_at,m.sequence,m.reply_to
+            FROM message_wakes w JOIN connection_messages m ON m.id=w.id
+            JOIN connections c ON c.id=m.connection_id
+            WHERE w.run=?1 AND w.attempt IS NULL AND m.delivered_at IS NULL AND c.status='open'
+            AND w.rowid > COALESCE((SELECT rowid FROM message_wakes WHERE id=?3 AND run=?1),0)
+            ORDER BY w.rowid LIMIT ?2").map_err(backend)?;
+        stmt.query_map(
+            params![run, PAGE, after.map(|id| id.to_string())],
+            read_message_row,
+        )
+        .map_err(backend)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(backend)
+    }
+    fn wake_attempts(&self, run: &str, since: i64) -> RepoResult<Vec<i64>> {
+        let db = self.conn()?;
+        let mut stmt=db.prepare("SELECT DISTINCT started_ms,attempt FROM message_wakes WHERE run=?1 AND started_ms>?2 ORDER BY started_ms").map_err(backend)?;
+        stmt.query_map(params![run, since], |r| r.get(0))
+            .map_err(backend)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(backend)
+    }
+    fn claim_wake(
+        &self,
+        run: &str,
+        ids: &[MessageId],
+        attempt: uuid::Uuid,
+        ms: i64,
+    ) -> RepoResult<bool> {
+        let mut db = self.conn()?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(backend)?;
+        for id in ids {
+            let changed=tx.execute("UPDATE message_wakes SET attempt=?3,started_ms=?4
+                WHERE id=?1 AND run=?2 AND attempt IS NULL
+                AND NOT EXISTS (SELECT 1 FROM wake_pauses WHERE id=?2)
+                AND EXISTS (SELECT 1 FROM connection_messages m JOIN connections c ON c.id=m.connection_id
+                    WHERE m.id=?1 AND m.delivered_at IS NULL AND c.status='open')",
+                params![id.to_string(),run,attempt.to_string(),ms]).map_err(backend)?;
+            if changed != 1 {
+                return Ok(false);
+            }
+        }
+        tx.commit().map_err(backend)?;
+        Ok(true)
+    }
+    fn confirm_wake(&self, run: &str, attempt: uuid::Uuid) -> RepoResult<()> {
+        self.conn()?
+            .execute(
+                "UPDATE message_wakes SET confirmed=1 WHERE run=?1 AND attempt=?2",
+                params![run, attempt.to_string()],
+            )
+            .map_err(backend)?;
+        Ok(())
+    }
+    fn wake_pause(&self, run: &str) -> RepoResult<Option<Pause>> {
+        self.conn()?
+            .query_row("SELECT reason FROM wake_pauses WHERE id=?1", [run], |r| {
+                serde_json::from_str(&r.get::<_, String>(0)?).map_err(conversion_failure)
+            })
+            .optional()
+            .map_err(backend)
+    }
+    fn set_wake_pause(&self, run: &str, reason: Option<Pause>) -> RepoResult<()> {
+        if let Some(reason) = reason {
+            self.conn()?.execute("INSERT INTO wake_pauses VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET reason=excluded.reason",params![run,encode(&reason)?]).map_err(backend)?;
+        } else {
+            self.conn()?
+                .execute("DELETE FROM wake_pauses WHERE id=?1", [run])
+                .map_err(backend)?;
+        }
+        Ok(())
+    }
     fn collaboration(&self) -> RepoResult<Collaboration> {
         let raw: Option<String> = self
             .conn()?
@@ -142,7 +243,12 @@ impl MailboxRepository for SqliteWorkspaceRepository {
     fn save_submission(&self, item: &Submission) -> RepoResult<()> {
         save(&*self.conn()?, item)
     }
-    fn commit_local(&self, m: &ConnectionMessage, receipt: Option<&Submission>) -> RepoResult<()> {
+    fn commit_local(
+        &self,
+        m: &ConnectionMessage,
+        receipt: Option<&Submission>,
+        wake_run: Option<&str>,
+    ) -> RepoResult<()> {
         let mut db = self.conn()?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -168,6 +274,13 @@ impl MailboxRepository for SqliteWorkspaceRepository {
             }
         }
         insert(&tx, m, position)?;
+        if let Some(run) = wake_run {
+            tx.execute(
+                "INSERT INTO message_wakes(id,run) VALUES(?1,?2)",
+                params![m.id.to_string(), run],
+            )
+            .map_err(backend)?;
+        }
         if let Some(s) = receipt {
             save(&tx, s)?;
         }
@@ -181,6 +294,59 @@ mod tests {
     use reverie_core::ConnectionPolicy;
     use uuid::Uuid;
     #[test]
+    fn tickets_reopen_claim_atomically_and_count_batches_once() {
+        let dir = std::env::temp_dir().join(format!("reverie-mail-{}", Uuid::new_v4()));
+        let path = dir.join("mail.db");
+        let db = SqliteWorkspaceRepository::open(&path).unwrap();
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let c =
+            DomainConnection::user_opened(a, b, "test", ConnectionPolicy::AutoAllowWorkspace, "t");
+        db.upsert_connection(&c).unwrap();
+        let create = |run| {
+            let msg = ConnectionMessage::new(c.id, a, b, "hi", "now", 0);
+            db.commit_local(&msg, None, run).unwrap();
+            msg.id
+        };
+        let history = create(None);
+        let (first, second, third) = (
+            create(Some("run")),
+            create(Some("run")),
+            create(Some("run")),
+        );
+        db.mark_message_delivered(third, "ack").unwrap();
+        db.set_wake_pause("run", Some(Pause::Interrupted)).unwrap();
+        drop(db);
+        let db = SqliteWorkspaceRepository::open(&path).unwrap();
+        assert!(db.wake_ticket(history).unwrap().is_none());
+        assert!(db.pending_wakes("new", None).unwrap().is_empty());
+        let attempt = Uuid::new_v4();
+        assert!(!db.claim_wake("run", &[first], attempt, 10).unwrap());
+        db.set_wake_pause("run", None).unwrap();
+        assert!(!db.claim_wake("run", &[first, third], attempt, 10).unwrap());
+        assert_eq!(
+            db.pending_wakes("run", None)
+                .unwrap()
+                .iter()
+                .map(|m| m.id)
+                .collect::<Vec<_>>(),
+            [first, second]
+        );
+        assert_eq!(db.pending_wakes("run", Some(first)).unwrap()[0].id, second);
+        assert!(db.claim_wake("run", &[first, second], attempt, 10).unwrap());
+        drop(db);
+        let db = SqliteWorkspaceRepository::open(&path).unwrap();
+        assert_eq!(db.wake_attempts("run", 0).unwrap(), [10]);
+        assert!(db.wake_attempts("run", 10).unwrap().is_empty());
+        assert!(db.pending_wakes("run", None).unwrap().is_empty());
+        assert!(!db.claim_wake("run", &[first], Uuid::new_v4(), 12).unwrap());
+        assert!(!db.wake_ticket(first).unwrap().unwrap().confirmed);
+        db.confirm_wake("run", attempt).unwrap();
+        assert!(db.wake_ticket(second).unwrap().unwrap().confirmed);
+        assert_eq!(db.unread_by_conversation(b).unwrap(), [(c.id, 3)]);
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
     fn concurrent_writers_get_distinct_positions_and_stable_pages() {
         let db = SqliteWorkspaceRepository::open_in_memory().unwrap();
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
@@ -192,6 +358,7 @@ mod tests {
                     for _ in 0..10 {
                         db.commit_local(
                             &ConnectionMessage::new(c.id, a, b, "message", "now", 0),
+                            None,
                             None,
                         )
                         .unwrap();

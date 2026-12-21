@@ -234,3 +234,6 @@ fn quiet_host_retries_a_rejected_lifecycle_event_without_a_new_request() {
             .is_none()
     );
 }
+
+#[cfg(target_os = "macos")]
+mod monitor;

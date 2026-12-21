@@ -50,6 +50,8 @@ struct InMemoryState {
     messages: Vec<ConnectionMessage>,
     settings: Collaboration,
     submissions: Vec<Submission>,
+    tickets: std::collections::HashMap<MessageId, WakeTicket>,
+    pauses: std::collections::HashMap<String, Pause>,
 }
 
 /// In-memory [`ConnectionRepository`] for tests and headless use. Not
@@ -304,6 +306,100 @@ impl InMemoryState {
     }
 }
 impl MailboxRepository for InMemoryConnectionRepository {
+    fn wake_ticket(&self, id: MessageId) -> RepoResult<Option<WakeTicket>> {
+        Ok(self.lock()?.tickets.get(&id).cloned())
+    }
+    fn pending_wakes(
+        &self,
+        run: &str,
+        after: Option<MessageId>,
+    ) -> RepoResult<Vec<ConnectionMessage>> {
+        let s = self.lock()?;
+        let start = after
+            .and_then(|id| s.messages.iter().position(|m| m.id == id))
+            .map_or(0, |index| index + 1);
+        Ok(s.messages[start..]
+            .iter()
+            .filter(|m| {
+                m.delivered_at.is_none()
+                    && s.tickets
+                        .get(&m.id)
+                        .is_some_and(|t| t.run == run && t.attempt.is_none())
+                    && s.connections
+                        .iter()
+                        .any(|c| c.id == m.connection_id && c.is_open())
+            })
+            .take(PAGE)
+            .cloned()
+            .collect())
+    }
+    fn wake_attempts(&self, run: &str, since: i64) -> RepoResult<Vec<i64>> {
+        let s = self.lock()?;
+        let attempts: std::collections::HashMap<_, _> = s
+            .tickets
+            .values()
+            .filter(|t| t.run == run)
+            .filter_map(|t| Some((t.attempt?, t.started_ms?)))
+            .filter(|(_, ms)| *ms > since)
+            .collect();
+        let mut times: Vec<_> = attempts.into_values().collect();
+        times.sort_unstable();
+        Ok(times)
+    }
+    fn claim_wake(
+        &self,
+        run: &str,
+        ids: &[MessageId],
+        attempt: uuid::Uuid,
+        ms: i64,
+    ) -> RepoResult<bool> {
+        let mut s = self.lock()?;
+        if s.pauses.contains_key(run)
+            || !ids.iter().all(|id| {
+                s.tickets
+                    .get(id)
+                    .is_some_and(|t| t.run == run && t.attempt.is_none())
+                    && s.messages.iter().any(|m| {
+                        m.id == *id
+                            && m.delivered_at.is_none()
+                            && s.connections
+                                .iter()
+                                .any(|c| c.id == m.connection_id && c.is_open())
+                    })
+            })
+        {
+            return Ok(false);
+        }
+        for id in ids {
+            let t = s.tickets.get_mut(id).unwrap();
+            t.attempt = Some(attempt);
+            t.started_ms = Some(ms);
+        }
+        Ok(true)
+    }
+    fn confirm_wake(&self, run: &str, attempt: uuid::Uuid) -> RepoResult<()> {
+        for t in self
+            .lock()?
+            .tickets
+            .values_mut()
+            .filter(|t| t.run == run && t.attempt == Some(attempt))
+        {
+            t.confirmed = true;
+        }
+        Ok(())
+    }
+    fn wake_pause(&self, run: &str) -> RepoResult<Option<Pause>> {
+        Ok(self.lock()?.pauses.get(run).copied())
+    }
+    fn set_wake_pause(&self, run: &str, reason: Option<Pause>) -> RepoResult<()> {
+        let mut s = self.lock()?;
+        if let Some(p) = reason {
+            s.pauses.insert(run.into(), p);
+        } else {
+            s.pauses.remove(run);
+        }
+        Ok(())
+    }
     fn collaboration(&self) -> RepoResult<Collaboration> {
         Ok(self.lock()?.settings.clone())
     }
@@ -392,6 +488,7 @@ impl MailboxRepository for InMemoryConnectionRepository {
         &self,
         message: &ConnectionMessage,
         receipt: Option<&Submission>,
+        wake_run: Option<&str>,
     ) -> RepoResult<()> {
         let mut s = self.lock()?;
         if !s
@@ -419,6 +516,17 @@ impl MailboxRepository for InMemoryConnectionRepository {
                 })
                 .ok_or_else(|| PersistenceError::Backend("Invalid reply".into()))?;
             target.delivered_at.get_or_insert(m.sent_at.clone());
+        }
+        if let Some(run) = wake_run {
+            s.tickets.insert(
+                m.id,
+                WakeTicket {
+                    run: run.into(),
+                    attempt: None,
+                    started_ms: None,
+                    confirmed: false,
+                },
+            );
         }
         s.messages.push(m);
         if let Some(item) = receipt {

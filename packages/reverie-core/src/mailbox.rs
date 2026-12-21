@@ -65,7 +65,36 @@ pub enum View {
     History(ConnectionId),
 }
 
+/// A run is a one-way fingerprint of a live registration, never its credential.
+#[derive(Clone, Debug)]
+pub struct WakeTicket {
+    pub run: String,
+    pub attempt: Option<Uuid>,
+    pub started_ms: Option<i64>,
+    pub confirmed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pause {
+    Interrupted,
+    Approval,
+}
+
 pub trait MailboxRepository: Send + Sync {
+    fn wake_ticket(&self, id: MessageId) -> RepoResult<Option<WakeTicket>>;
+    fn pending_wakes(
+        &self,
+        run: &str,
+        after: Option<MessageId>,
+    ) -> RepoResult<Vec<ConnectionMessage>>;
+    fn wake_attempts(&self, run: &str, since_ms: i64) -> RepoResult<Vec<i64>>;
+    /// Reserve the entire batch before crossing the harness boundary. If the
+    /// process dies here, a missing confirmation must not allow a second start.
+    fn claim_wake(&self, run: &str, ids: &[MessageId], attempt: Uuid, ms: i64) -> RepoResult<bool>;
+    fn confirm_wake(&self, run: &str, attempt: Uuid) -> RepoResult<()>;
+    fn wake_pause(&self, run: &str) -> RepoResult<Option<Pause>>;
+    fn set_wake_pause(&self, run: &str, reason: Option<Pause>) -> RepoResult<()>;
     fn collaboration(&self) -> RepoResult<Collaboration>;
     fn save_collaboration(&self, settings: &Collaboration) -> RepoResult<()>;
     fn message(&self, id: MessageId) -> RepoResult<Option<ConnectionMessage>>;
@@ -81,5 +110,6 @@ pub trait MailboxRepository: Send + Sync {
         &self,
         message: &ConnectionMessage,
         receipt: Option<&Submission>,
+        wake_run: Option<&str>,
     ) -> RepoResult<()>;
 }

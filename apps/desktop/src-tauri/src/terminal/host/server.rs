@@ -159,6 +159,11 @@ impl Server {
                                 &mut config.spawn_spec.command,
                                 &dir,
                             )
+                            .map_err(|err| {
+                                eprintln!(
+                                    "[reverie-bridge] Codex managed launch unavailable: {err}"
+                                )
+                            })
                             .ok()
                         } else {
                             None

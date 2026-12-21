@@ -88,7 +88,13 @@ fn serve(stream: LocalStream, routes: SharedRoutes) -> Result<()> {
         let request: BridgeRequest = read_frame(&mut helper)?;
         let (path, epoch) = {
             let state = routes.lock().unwrap();
-            (state.targets.bridge_socket.clone(), state.epoch)
+            // On reattach, replay any interruption or permission hooks before
+            // a monitor can claim a batch for the restored session.
+            let blocked = request.method == "mail.take" && !state.hooks_ready;
+            (
+                state.targets.bridge_socket.clone().filter(|_| !blocked),
+                state.epoch,
+            )
         };
         let response = match path {
             Some(path) => {

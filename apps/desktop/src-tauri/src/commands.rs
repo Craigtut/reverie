@@ -2033,14 +2033,10 @@ fn attach_claude_hooks(
         .args
         .windows(2)
         .position(|pair| pair[0] == "--settings" && pair[1].starts_with('{'));
-    let wake = (cfg!(target_os = "macos") && registration.bridge.is_some())
-        .then(|| crate::connection_commands::locate_helper("reverie-bridge-preturn-hook"))
-        .filter(|path| path.is_file());
     let written = match write_claude_settings(
         &config_dir,
         &url,
         inline_settings.map(|index| spawn_spec.command.args[index + 1].as_str()),
-        wake.as_deref(),
     ) {
         Ok(written) => written,
         Err(err) => {
@@ -2062,6 +2058,15 @@ fn attach_claude_hooks(
 
     if let Some(index) = inline_settings {
         spawn_spec.command.args.drain(index..index + 2);
+    }
+    #[cfg(target_os = "macos")]
+    if registration.bridge.is_some() {
+        let helper = crate::connection_commands::locate_helper("reverie-bridge");
+        if let Err(err) =
+            crate::bridge_launch::attach_monitor(&mut spawn_spec.command, &config_dir, &helper)
+        {
+            eprintln!("[reverie-bridge] Claude monitor unavailable: {err}");
+        }
     }
     // The adapter owns the `--settings` flag; the shell owns the file + token.
     spawn_spec

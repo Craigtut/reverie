@@ -26,6 +26,16 @@ impl Mailbox {
     pub(super) fn retire(&self, id: SessionId) {
         self.ready.lock().unwrap().remove(&id);
     }
+    pub(super) fn version(&self) -> u64 {
+        *self.generation.lock().unwrap()
+    }
+    pub(super) fn wait_for_change(&self, version: u64, timeout: Duration) {
+        let lock = self.generation.lock().unwrap();
+        let _wait = self
+            .signal
+            .wait_timeout_while(lock, timeout, |v| *v == version)
+            .unwrap();
+    }
     pub(super) fn changed(&self) {
         *self.generation.lock().unwrap() += 1;
         self.signal.notify_all();
@@ -87,10 +97,10 @@ impl ConnectionService {
     }
 
     fn mode(&self, who: Uuid, peer: Uuid) -> &'static str {
-        if !self.mailbox.is_ready(peer) {
-            "unconfirmed"
-        } else if self.wakes.automatic(peer) && self.automatic_pair(who, peer) {
+        if self.automatic(peer) && self.automatic_pair(who, peer) {
             "automatic"
+        } else if !self.mailbox.is_ready(peer) {
+            "unconfirmed"
         } else {
             "next_turn"
         }
@@ -152,6 +162,9 @@ impl ConnectionService {
             && let Some(m) = self.repo.message(mid)?
         {
             result["acknowledgedAt"] = json!(m.delivered_at);
+            if !c.is_remote() {
+                result["delivery"] = json!(self.wake_status(&m)?);
+            }
         }
         Ok(result)
     }
@@ -257,8 +270,8 @@ impl ConnectionService {
         msg.reply_to = s.reply_to;
         s.message = Some(msg.id);
         s.state = Delivery::Stored;
-        self.repo.commit_local(&msg, Some(s))?;
-        self.wakes.schedule(&msg);
+        self.repo
+            .commit_local(&msg, Some(s), self.wake_run(&msg).as_deref())?;
         self.notify(ConnectionEvent::StateChanged {
             connection_id: c.id,
         });
@@ -386,17 +399,25 @@ impl ConnectionService {
         }
         if let Some(ack) = p.ack {
             ensure!(ack.len() <= PAGE, "Too many acknowledgements");
-            for id in &ack {
-                self.inbound(who, *id, p.conversation_id)?;
-            }
+            let messages = ack
+                .iter()
+                .map(|id| self.inbound(who, *id, p.conversation_id))
+                .collect::<Result<Vec<_>>>()?;
             let now = clock.now_iso8601();
-            for id in ack {
-                self.repo.mark_message_delivered(id, &now)?;
+            let mut changed = std::collections::HashSet::new();
+            for m in messages {
+                if m.delivered_at.is_none() {
+                    self.repo.mark_message_delivered(m.id, &now)?;
+                    changed.insert(m.connection_id);
+                }
+            }
+            for connection_id in changed {
+                self.notify(ConnectionEvent::StateChanged { connection_id });
             }
         }
         let deadline = Instant::now() + Duration::from_millis(wait);
         loop {
-            let version = *self.mailbox.generation.lock().unwrap();
+            let version = self.mailbox.version();
             self.require_active(who)?;
             let page = self.messages(who, View::Unread(who, p.conversation_id), p.cursor)?;
             if wait == 0
@@ -406,16 +427,8 @@ impl ConnectionService {
             {
                 return Ok(page);
             }
-            let generation = self.mailbox.generation.lock().unwrap();
-            let _wait = self
-                .mailbox
-                .signal
-                .wait_timeout_while(
-                    generation,
-                    deadline.saturating_duration_since(Instant::now()),
-                    |v| *v == version,
-                )
-                .unwrap();
+            self.mailbox
+                .wait_for_change(version, deadline.saturating_duration_since(Instant::now()));
         }
     }
     fn messages(&self, who: Uuid, view: View, after: Option<Uuid>) -> Result<Value> {
@@ -466,8 +479,12 @@ impl ConnectionService {
             .message(id)?
             .filter(|m| m.to_session == who || m.from_session == who)
         {
-            self.participant(who, m.connection_id)?;
-            return Ok(json!({"message":message_view(&m)}));
+            let c = self.participant(who, m.connection_id)?;
+            let mut result = json!({"message":message_view(&m)});
+            if !c.is_remote() {
+                result["delivery"] = json!(self.wake_status(&m)?);
+            }
+            return Ok(result);
         }
         let c = self.participant(who, id)?;
         let mut result = self.messages(who, View::History(c.id), p.cursor)?;

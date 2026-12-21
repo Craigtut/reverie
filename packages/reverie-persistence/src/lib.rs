@@ -377,6 +377,8 @@ const MIGRATIONS: &[&str] = &[
     // the user wants; '{}' decodes to the defaults.
     "ALTER TABLE sessions ADD COLUMN attention_json TEXT;
      ALTER TABLE workspace ADD COLUMN notice_preferences_json TEXT NOT NULL DEFAULT '{}';",
+    // v36 -> v37: recover local delivery independently of mailbox reads.
+    include_str!("wakes.sql"),
 ];
 
 const CONNECTION_COLUMNS: &str = "id, participant_a, participant_b, initiator_json, status, \

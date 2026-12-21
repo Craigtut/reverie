@@ -166,6 +166,8 @@ fn verify_records(
         "connections",
         "connection_messages",
         "message_submissions",
+        "message_wakes",
+        "wake_pauses",
     ] {
         let existed: bool = before
             .query_row(

@@ -68,8 +68,8 @@ fn only_durable_user_threads_can_receive_a_turn() {
 /// Run explicitly with the supported CLI installed. The temporary CLI
 /// home trusts only the fixture folder. All inference goes to loopback.
 #[test]
-#[ignore = "requires installed Codex 0.177.x or 0.178.x"]
-fn managed_terminal_accepts_an_idle_turn_and_preserves_the_draft() -> Result<()> {
+#[ignore = "requires installed Codex 0.177 or later"]
+fn managed_terminal_accepts_idle_and_active_mail_and_preserves_the_draft() -> Result<()> {
     exercise_idle_turn(
         &[
             "--ask-for-approval",
@@ -139,7 +139,10 @@ fn exercise_idle_turn(policy: &[&str], expected: (&str, &str)) -> Result<()> {
             }
             let mut body = String::new();
             req.as_reader().read_to_string(&mut body).unwrap();
-            let _ = tx.send(body);
+            // Hold the model response until the test has inspected this request.
+            let (release, held) = std::sync::mpsc::channel();
+            let _ = tx.send((body, release));
+            let _ = held.recv_timeout(Duration::from_secs(5));
             let events = concat!(
                 "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_a\"}}\n\n",
                 "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg_a\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}}\n\n",
@@ -227,7 +230,7 @@ fn exercise_idle_turn(policy: &[&str], expected: (&str, &str)) -> Result<()> {
 
 fn exercise_run(
     cwd: &Path,
-    rx: &std::sync::mpsc::Receiver<String>,
+    rx: &std::sync::mpsc::Receiver<(String, std::sync::mpsc::Sender<()>)>,
     sessions: &std::sync::mpsc::Receiver<String>,
     mut cmd: CommandSpec,
     resume: Option<String>,
@@ -258,15 +261,14 @@ fn exercise_run(
         }
     });
     let result = (|| -> Result<String> {
-        let wait = |text: &str| -> Result<()> {
+        let wait = |text: &str| -> Result<std::sync::mpsc::Sender<()>> {
             let until = Instant::now() + Duration::from_secs(8);
             while Instant::now() < until {
-                if rx
+                let (body, release) = rx
                     .recv_timeout(until.saturating_duration_since(Instant::now()))
-                    .with_context(|| format!("waiting for {text}"))?
-                    .contains(text)
-                {
-                    return Ok(());
+                    .with_context(|| format!("waiting for {text}"))?;
+                if body.contains(text) {
+                    return Ok(release);
                 }
             }
             bail!("Expected model input missing")
@@ -291,12 +293,39 @@ fn exercise_run(
         assert_eq!(info["sandbox"]["type"], expected.1);
         control.write_input(draft.as_bytes())?;
         thread::sleep(Duration::from_millis(400));
-        assert!(try_turn(&path, id, &|| false).is_err());
+        assert!(try_turn(&path, id, "synthetic peer delivery", &|| false).is_err());
         assert!(matches!(
-            try_turn(&path, id, &|| true)?,
-            WakeResult::Attempted
+            try_turn(&path, id, "synthetic peer delivery", &|| true)?,
+            WakeResult::HandedOff
         ));
-        wait(NOTICE)?;
+        let held = wait("synthetic peer delivery")?;
+        assert!(matches!(
+            try_turn(&path, id, "mail during active turn", &|| true)?,
+            WakeResult::HandedOff
+        ));
+        drop(held);
+        wait("mail during active turn")?;
+        let history = client.call("thread/read", json!({"threadId":id,"includeTurns":true}))?;
+        let last = history["thread"]["turns"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap();
+        assert!(
+            last["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["type"] == "functionCallOutput"
+                    && v.to_string().contains("synthetic peer delivery"))
+        );
+        assert!(
+            !last["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["type"] == "userMessage")
+        );
         thread::sleep(Duration::from_millis(400));
         control.write_input(b"\r")?;
         wait(draft)?;

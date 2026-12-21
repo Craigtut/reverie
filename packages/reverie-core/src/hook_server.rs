@@ -97,11 +97,51 @@ impl HookServerControl {
     }
 }
 
-/// Read-only view onto the bridge that the hook server needs to assemble
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeliveryEvent {
+    Interrupted,
+    WaitingForInput,
+    TurnEnded,
+    Prompt,
+}
+
+pub(crate) fn claude_delivery_event(event: &str, payload: &Value) -> Option<DeliveryEvent> {
+    if !payload["agent_id"].is_null() {
+        return None;
+    }
+    match event {
+        "Interrupt" => Some(DeliveryEvent::Interrupted),
+        "PostToolUseFailure" if payload["is_interrupt"] == true => Some(DeliveryEvent::Interrupted),
+        "PermissionRequest" | "Elicitation" => Some(DeliveryEvent::WaitingForInput),
+        "PreToolUse"
+            if payload["tool_name"]
+                .as_str()
+                .is_some_and(translation::is_asking_tool) =>
+        {
+            Some(DeliveryEvent::WaitingForInput)
+        }
+        "Notification" if payload["notification_type"] == "elicitation_dialog" => {
+            Some(DeliveryEvent::WaitingForInput)
+        }
+        "UserPromptSubmit"
+            if payload["prompt"].as_str().is_some_and(|s| {
+                !s.trim().is_empty() && !s.trim_start().starts_with("<task-notification>")
+            }) =>
+        {
+            Some(DeliveryEvent::Prompt)
+        }
+        // Another tool can finish while a parallel approval is still open.
+        "Stop" | "StopFailure" => Some(DeliveryEvent::TurnEnded),
+        _ => None,
+    }
+}
+
+/// Delivery lifecycle and next-turn fallback used to assemble
 /// `additionalContext` responses for `UserPromptSubmit` hooks. Implemented
 /// by [`crate::connection_service::ConnectionService`] so the hook server
 /// does not have to depend on the full service surface.
 pub trait HookPushSource: Send + Sync {
+    fn observe_claude(&self, _id: SessionId, _event: DeliveryEvent) {}
     /// Return a short textual summary of inbound, undelivered messages for
     /// `reverie_session_id` across its currently-open connections. Empty
     /// string means no nudge; a non-empty string is injected verbatim as
@@ -323,7 +363,16 @@ fn run_request_loop(
             .get("hook_event_name")
             .and_then(Value::as_str)
             .unwrap_or("");
-        if event_name == "UserPromptSubmit" {
+        let delivery = claude_delivery_event(event_name, &payload);
+        if source == HookSource::ClaudeCode
+            && let (Some(s), Some(event)) = (push_source.as_ref(), delivery)
+        {
+            s.observe_claude(reverie_session_id, event);
+        }
+        let background = source == HookSource::ClaudeCode
+            && payload["prompt"].is_string()
+            && delivery != Some(DeliveryEvent::Prompt);
+        if event_name == "UserPromptSubmit" && !background {
             if let Some(source) = push_source.as_ref() {
                 let nudge = source.pre_turn_nudge_for(reverie_session_id);
                 if !nudge.is_empty() {

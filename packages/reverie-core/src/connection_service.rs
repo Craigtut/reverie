@@ -32,7 +32,7 @@ use crate::mailbox::Collaboration;
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-pub use wake::{WakeDriver, WakeResult};
+pub use wake::{WakeDriver, WakeResult, WakeStatus};
 
 use crate::activity::ActivityStatus;
 use crate::connection::{
@@ -372,10 +372,7 @@ impl ConnectionService {
         self.paired.lock().unwrap().register(self, &session, same);
         if !same {
             self.mailbox.retire(session.session_id);
-            self.wakes.retire(session.session_id);
-            if session.address.agent_kind == AgentKind::ClaudeCode {
-                self.wakes.register_claude(session.session_id);
-            }
+            self.wakes.register(&session);
         }
         guard.insert(session.session_id, session);
     }
@@ -1036,8 +1033,8 @@ impl ConnectionService {
         }
         self.require_active(peer)?;
         let message = ConnectionMessage::new(connection_id, caller, peer, body, now, 0);
-        self.repo.commit_local(&message, None)?;
-        self.wakes.schedule(&message);
+        self.repo
+            .commit_local(&message, None, self.wake_run(&message).as_deref())?;
         self.notify(ConnectionEvent::StateChanged { connection_id });
         Ok(message.id)
     }
@@ -1276,8 +1273,12 @@ fn scope_matches(scope: PeerScope, caller: &SessionAddress, peer: &SessionAddres
 }
 
 impl HookPushSource for ConnectionService {
+    fn observe_claude(&self, id: SessionId, event: crate::hook_server::DeliveryEvent) {
+        if let Err(err) = self.claude_event(id, event) {
+            eprintln!("[reverie-bridge] could not update delivery pause for {id}: {err}");
+        }
+    }
     fn pre_turn_nudge_for(&self, session: SessionId) -> String {
-        self.wakes.disarm(session);
         self.inbox_notice(session).unwrap_or_default()
     }
 }

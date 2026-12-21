@@ -40,14 +40,17 @@ use crate::connection::{Connection, ConnectionId, ConnectionMessage, MessageId, 
 use crate::connection_service::{PeerScope, PeerView, RequestOutcome, SessionAddress, WaitOutcome};
 use crate::domain::SessionId;
 
-/// Private long poll for Claude's background hook. Only the same idle
-/// interval may renew a wait before the host transport deadline.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HookWake {
-    Wake,
-    Cancel,
-    Renew(uuid::Uuid),
+/// A watch signal can race an acknowledgement or a pause. Keep the empty
+/// result inside an object so it survives the optional JSON-RPC result field.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct MonitorBatch {
+    pub event: Option<MonitorEvent>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct MonitorEvent {
+    pub attempt: uuid::Uuid,
+    pub line: String,
 }
 
 /// JSON-RPC version string used in every frame.

@@ -74,6 +74,10 @@ const DEFAULT_TRANSPORT_TIMEOUT: std::time::Duration = std::time::Duration::from
 impl LocalBridgeTransport {
     /// Connect to the bridge socket at `socket_path`.
     pub fn connect(socket_path: &Path) -> Result<Self> {
+        Self::connect_with_timeout(socket_path, DEFAULT_TRANSPORT_TIMEOUT)
+    }
+
+    pub fn connect_with_timeout(socket_path: &Path, timeout: std::time::Duration) -> Result<Self> {
         let stream = LocalStream::connect(socket_path)
             .with_context(|| format!("connect to bridge socket {}", socket_path.display()))?;
         // Set conservative read/write timeouts so a deadlocked desktop
@@ -81,8 +85,8 @@ impl LocalBridgeTransport {
         // that does not honor the call still gets the un-timed-out
         // behaviour (the parent CLI's per-tool timeout remains the outer
         // kill switch).
-        let _ = stream.set_read_timeout(Some(DEFAULT_TRANSPORT_TIMEOUT));
-        let _ = stream.set_write_timeout(Some(DEFAULT_TRANSPORT_TIMEOUT));
+        let _ = stream.set_read_timeout(Some(timeout));
+        let _ = stream.set_write_timeout(Some(timeout));
         let reader = BufReader::new(
             stream
                 .try_clone()

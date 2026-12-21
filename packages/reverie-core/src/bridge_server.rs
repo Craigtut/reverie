@@ -252,18 +252,12 @@ pub fn dispatch_request(
             ),
         ),
         "mail.ready" | "mail.peers" | "mail.send" | "mail.inbox" | "mail.status"
-        | "mail.notice" | "mail.claude_wait" => {
-            let result = if request.method == "mail.claude_wait" {
-                serde_json::from_value(request.params["renew"].clone())
-                    .map_err(anyhow::Error::from)
-                    .and_then(|renew| {
-                        service.wait_for_claude_wake(
-                            session.session_id,
-                            renew,
-                            Duration::from_secs(300),
-                        )
-                    })
-                    .map(|outcome| serde_json::json!(outcome))
+        | "mail.notice" | "mail.watch" | "mail.take" | "mail.confirm" => {
+            let result = if matches!(
+                request.method.as_str(),
+                "mail.watch" | "mail.take" | "mail.confirm"
+            ) {
+                service.monitor_call(session.session_id, &request.method, &request.params)
             } else if request.method == "mail.notice" {
                 service.inbox_notice(session.session_id).map(Value::String)
             } else {

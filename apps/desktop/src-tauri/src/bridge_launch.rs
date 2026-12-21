@@ -138,3 +138,35 @@ mod tests {
         assert!(check_project(tmp.path(), AgentKind::CodexCli).is_err());
     }
 }
+
+/// Keep the plugin private to this run. Claude loads every component in a
+/// plugin directory, so never reuse an existing directory on resume.
+#[cfg(target_os = "macos")]
+pub(super) fn attach_monitor(command: &mut CommandSpec, dir: &Path, helper: &Path) -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    let path = helper
+        .to_str()
+        .filter(|s| !s.contains(['\r', '\n']) && !s.contains("${"))
+        .ok_or_else(|| anyhow::anyhow!("Invalid monitor executable path"))?;
+    ensure!(
+        helper.is_absolute() && helper.is_file(),
+        "Missing monitor executable"
+    );
+    let root = dir.join(format!("mail-{}", uuid::Uuid::new_v4()));
+    let manifest = root.join(".claude-plugin");
+    std::fs::DirBuilder::new().mode(0o700).create(&root)?;
+    std::fs::create_dir(&manifest)?;
+    let quoted = path.replace('\'', r#"'"'"'"#);
+    let plugin = json!({
+        "name":"reverie-mail","version":env!("CARGO_PKG_VERSION"),
+        "experimental":{"monitors":[{
+            "name":"inbox","description":"Incoming Reverie peer messages",
+            "command":format!("exec '{quoted}' --monitor"),"when":"always"
+        }]}
+    });
+    std::fs::write(manifest.join("plugin.json"), serde_json::to_vec(&plugin)?)?;
+    command
+        .args
+        .extend(["--plugin-dir".into(), root.display().to_string()]);
+    Ok(())
+}

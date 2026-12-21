@@ -276,6 +276,9 @@ fn translate_claude(
             cwd,
             ActivityStatus::AwaitingResponse,
         ),
+        "Interrupt" => {
+            build_simple_state(&session_id, timestamp, sequence, cwd, ActivityStatus::Idle)
+        }
         "PostToolUseFailure" if envelope.is_interrupt => {
             build_simple_state(&session_id, timestamp, sequence, cwd, ActivityStatus::Idle)
         }
@@ -743,6 +746,10 @@ mod tests {
         assert_eq!(
             state(json!({"session_id":"s", "hook_event_name":"ElicitationResult"})).status,
             ActivityStatus::Working
+        );
+        assert_eq!(
+            state(json!({"session_id":"s", "hook_event_name":"Interrupt"})).status,
+            ActivityStatus::Idle
         );
         assert_eq!(state(json!({"session_id":"s", "hook_event_name":"PostToolUseFailure", "is_interrupt":true})).status, ActivityStatus::Idle);
     }

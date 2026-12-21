@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use reverie_core::connection::{Connection, ConnectionMessage, RequestId};
-use reverie_core::connection_service::{ConnectionEvent, DecisionBy};
+use reverie_core::connection_service::{ConnectionEvent, DecisionBy, WakeStatus};
 use reverie_core::domain::{AgentKind, SessionId};
 use reverie_core::{ConnectionCaller, ConnectionId, ConnectionService, WorkspaceService};
 use serde::Serialize;
@@ -190,11 +190,19 @@ pub(crate) fn user_open_connection(
     Ok(connection)
 }
 
+#[derive(Serialize)]
+pub(crate) struct TranscriptMessage {
+    #[serde(flatten)]
+    message: ConnectionMessage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delivery: Option<WakeStatus>,
+}
+
 #[tauri::command]
 pub(crate) fn connection_transcript(
     service: State<'_, Arc<ConnectionService>>,
     connection_id: ConnectionId,
-) -> Result<Vec<ConnectionMessage>, String> {
+) -> Result<Vec<TranscriptMessage>, String> {
     // Use the read-only list_messages path. Reading the panel must not
     // consume the delivery signal for the agent on `participant_a`'s side;
     // `pending_messages` would have stamped delivered_at.
@@ -205,7 +213,21 @@ pub(crate) fn connection_transcript(
     let caller = connection.participant_a;
     service
         .list_messages(caller, connection_id, 0)
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?
+        .into_iter()
+        .map(|message| {
+            let delivery = if connection.is_remote() {
+                None
+            } else {
+                Some(
+                    service
+                        .wake_status(&message)
+                        .map_err(|err| err.to_string())?,
+                )
+            };
+            Ok(TranscriptMessage { message, delivery })
+        })
+        .collect()
 }
 
 #[tauri::command]

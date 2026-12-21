@@ -8,7 +8,7 @@ import {
   listSessionConnections,
   onConnectionStateChange,
 } from '../../services/connectionsApi';
-import type { Connection, ConnectionMessage } from '../../domain';
+import { type Connection, type ConnectionMessage, deliveryLabel } from '../../domain';
 import { Typography } from '../primitives/Typography';
 
 /**
@@ -98,6 +98,29 @@ export function ConnectionPanel({
       stop?.();
     };
   }, [sessionId]);
+
+  // Listener availability and the retry deadline can change without a new
+  // message. Only refresh open conversations still waiting for a handoff.
+  useEffect(() => {
+    if (!sessionId) return;
+    const pending = connections.filter(
+      c =>
+        c.status === 'open' &&
+        transcripts[c.id]?.some(
+          m =>
+            m.delivery &&
+            (m.delivery.state !== 'uncertain' || Date.now() - m.delivery.attemptedAtMs < 30000) &&
+            !['acknowledged', 'handed_off', 'next_turn', 'run_unavailable', 'closed'].includes(
+              m.delivery.state,
+            ),
+        ),
+    );
+    if (!pending.length) return;
+    const timer = window.setTimeout(() => {
+      for (const c of pending) refresh.current(c.id);
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [sessionId, connections, transcripts]);
 
   const ordered = useMemo(() => {
     const out = [...connections];
@@ -319,6 +342,11 @@ function Transcript({
           >
             {message.body}
           </Typography>
+          {message.delivery ? (
+            <Typography as="span" variant="caption" tone="muted">
+              {deliveryLabel(message.delivery)}
+            </Typography>
+          ) : null}
         </li>
       ))}
     </ol>
