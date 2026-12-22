@@ -343,6 +343,7 @@ Releases are cut by pushing a version tag, which triggers
    `## [X.Y.Z]` section, summarizing changes from the commits since the previous
    tag (`git log <prev-tag>..HEAD`). Group by Conventional Commit type
    (Added/Changed/Fixed). Commit as `docs(release): changelog for vX.Y.Z`.
+   In the same commit, update the website changelog, docs review and `reviewedFor` as described in [Updating the website for a release](../website/release-updates.md). The preflight checks them.
 3. Run `npm run version:set -- X.Y.Z` to update the desktop, viewer and shared crates, including the npm lockfile and all three Cargo lockfiles. Run `npm run version:check`, `npm run check` and `npm run test:unit`. Commit the release changes and wait for CI on that commit. Check the [Android signing setup](mobile-apps.md#phase-8-distribution) if this release includes the viewer.
 4. Tag the verified commit and push the tag.
 
@@ -352,7 +353,7 @@ Releases are cut by pushing a version tag, which triggers
    ```
 
 5. The [release workflow](../../.github/workflows/release.yml) builds the Mac app and Windows installer in parallel. The Mac job signs and notarizes the app and DMG and produces the signed updater archive. The Windows job builds the installer without signing secrets. The draft job signs the Windows update, assembles the shared manifest and uploads the packages before the manifest. It uses the matching changelog section for both the release body and updater notes.
-6. Review the draft and both desktop entries in `latest.json` before publishing. If Android is enabled, verify the APK and checksum in the draft and test it with the same desktop version. Android installs use the APK directly. The updater resolves the latest published release. A draft stays invisible to installed clients.
+6. Review the draft and both desktop entries in `latest.json` before publishing. If Android is enabled, verify the APK and checksum in the draft and test it with the same desktop version. Android installs use the APK directly. The updater resolves the latest published release. A draft stays invisible to installed clients. Publishing also triggers the [website workflow](../../.github/workflows/website.yml), which deploys runreverie.com from the release tag.
 
 The macOS target is Apple Silicon only. A universal or Intel build would be a
 later addition and would require building the Ghostty native library for both

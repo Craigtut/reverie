@@ -28,6 +28,10 @@ Documentation for Reverie, a local-first agentic workspace. Start with the visio
 - [`technical/cortex-activity-contract.md`](technical/cortex-activity-contract.md): authoritative spec for the Cortex Code activity-state surface (per-session `activity/state.json` + `events.jsonl`).
 - [`technical/activity-ingestion.md`](technical/activity-ingestion.md): how per-CLI session lifecycle signal is normalized into one `ActivityState`: the `ActivityUpdate` spine, the correlator, the four-axis taxonomy, and the "how to add a CLI" decision tree.
 
+## Website
+
+- [`website/`](website/README.md): the runreverie.com site in `apps/website`: how it is built and deployed, and the [per-release website update](website/release-updates.md).
+
 ## Planning
 
 - [`ideas-and-tickets.md`](ideas-and-tickets.md): the parking lot: ideas, to-dos, and open tickets not yet in active work, each with the what / why / UX shape / open questions.

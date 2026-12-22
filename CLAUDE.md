@@ -20,6 +20,7 @@ Start here, then drill down. `docs/README.md` is the full index.
 | The terminal pipeline: libghostty-vt core, the wire, the WebGL2 renderer, scrollback and reflow | [`docs/technical/terminal/`](docs/technical/terminal/README.md) |
 | Paired devices, the Iroh transport, pairing, mobile clients and their threat model | [`docs/technical/runtime/device-links.md`](docs/technical/runtime/device-links.md) |
 | What to build next + the canonical "checks to keep green" | [`docs/technical/implementation-queue.md`](docs/technical/implementation-queue.md) |
+| The runreverie.com site: canvas architecture, deployment, and the per-release website update | [`docs/website/`](docs/website/README.md) |
 | Bundling, the Ghostty dylib/rpath story, signing, and how to cut a release | [`docs/technical/packaging-and-distribution.md`](docs/technical/packaging-and-distribution.md) |
 
 ## Repo structure
@@ -36,6 +37,7 @@ reverie/
 ├── apps/desktop/
 │   ├── src-tauri/                # Tauri v2 desktop app (Rust)
 │   └── web/                      # Vite + React frontend (WebView UI)
+├── apps/website/                 # runreverie.com (own npm package and lockfile; see docs/website/)
 ├── spikes/                       # Isolated proofs (e.g. ghostty-vt-proof)
 └── docs/                         # Documentation (see map above)
 ```
@@ -119,6 +121,7 @@ Do not broaden this into production. The bridge must stay behind all gates: `deb
 Releases are cut by pushing a `vX.Y.Z` tag, which triggers `.github/workflows/release.yml` (macOS arm64, Windows x64 and optionally Android arm64). Read [`docs/technical/packaging-and-distribution.md`](docs/technical/packaging-and-distribution.md) before cutting one. Before tagging:
 
 - Update `CHANGELOG.md`: move `Unreleased` items into a new `## [X.Y.Z]` section, summarizing the commits since the previous tag (`git log <prev-tag>..HEAD`), grouped by Conventional Commit type. Commit as `docs(release): changelog for vX.Y.Z`.
+- Update the website in the same release: a `## X.Y.Z` entry in `apps/website/content/changelog.md`, a docs review, and `reviewedFor` in `apps/website/content/site.json`. The release preflight fails without them, and publishing the release deploys the site. See [`docs/website/release-updates.md`](docs/website/release-updates.md).
 - Run `npm run version:set -- <x.y.z | patch | minor | major>` to update desktop, mobile and shared crate versions and lockfiles together. Verify with `npm run version:check`, `npm run check` and `npm run test:unit`.
 - Android distribution is opt-in. See [Android release signing](docs/technical/mobile-apps.md#phase-8-distribution) before enabling it.
 - macOS signing/notarization needs these repo secrets: `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`. Without them the build is unsigned.
@@ -168,7 +171,7 @@ refactor(core): split native session ref capture out of app_shell
 
 **Types:** `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`, `style`
 
-**Scopes:** `core` (reverie-core), `desktop` (Tauri app), `web` (React frontend), `terminal` (PTY/Ghostty/runtime/backend), `adapters` (agent CLI adapters), `docs`, `ci`, `release`
+**Scopes:** `core` (reverie-core), `desktop` (Tauri app), `web` (React frontend), `terminal` (PTY/Ghostty/runtime/backend), `adapters` (agent CLI adapters), `website` (runreverie.com, `apps/website`), `docs`, `ci`, `release`
 
 **Rules:**
 
