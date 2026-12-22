@@ -1,0 +1,99 @@
+name: Website
+
+# Builds runreverie.com (apps/website) on every change to it, and deploys it to
+# Cloudflare when a release is published. Drafts never deploy: the release
+# workflow stages a draft, and publishing it is what ships both the app update
+# and the site. Run this workflow by hand to ship a docs fix between releases.
+on:
+  pull_request:
+    paths:
+      - apps/website/**
+      - .github/workflows/website.yml
+  push:
+    branches: [main]
+    paths:
+      - apps/website/**
+      - .github/workflows/website.yml
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: website-${{ github.event_name == 'pull_request' && github.ref || 'deploy' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    working-directory: apps/website
+
+jobs:
+  build:
+    name: Build the website
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/website/package-lock.json
+      - run: npm ci
+      - name: Check the site matches the release
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version="${TAG#v}"
+          grep -qx "## $version" content/changelog.md || {
+            echo "content/changelog.md has no '## $version' entry." >&2
+            exit 1
+          }
+          test "$(node -p 'require("./content/site.json").reviewedFor')" = "$version" || {
+            echo "content/site.json reviewedFor is not $version." >&2
+            exit 1
+          }
+      - run: npm run typecheck
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: website
+          path: apps/website/dist/client
+          if-no-files-found: error
+
+  deploy:
+    name: Deploy to Cloudflare
+    needs: build
+    if: >-
+      (github.event_name == 'release' && !github.event.release.prerelease) ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    # Holds the Cloudflare secrets. Restrict it to main and v* tags in the
+    # repository settings so no other branch can deploy.
+    environment:
+      name: website
+      url: https://runreverie.com
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/website/package-lock.json
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: website
+          path: apps/website/dist/client
+      - name: Deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: npx wrangler deploy

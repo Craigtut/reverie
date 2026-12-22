@@ -46,6 +46,17 @@ jobs:
               ':(exclude)scripts/verify-macos-bundle.sh'
           fi
           node scripts/changelog-extract.mjs "$RELEASE_TAG" > /dev/null
+          # Publishing the release deploys the website from this tag, so its
+          # changelog entry and docs review must ship in the tagged commit.
+          version="${RELEASE_TAG#v}"
+          grep -qx "## $version" apps/website/content/changelog.md || {
+            echo "apps/website/content/changelog.md has no '## $version' entry." >&2
+            exit 1
+          }
+          test "$(node -p 'require("./apps/website/content/site.json").reviewedFor')" = "$version" || {
+            echo "apps/website/content/site.json reviewedFor is not $version." >&2
+            exit 1
+          }
 
   windows:
     needs: preflight
