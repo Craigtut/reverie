@@ -35,6 +35,26 @@ function frame(rows: TerminalRow[], opts: Partial<TerminalFrame> = {}): Terminal
 }
 
 describe('terminal buffer model', () => {
+  it('keeps live input state when a history band arrives', () => {
+    const live = applyViewportFrameToBuffer(
+      createTerminalBuffer(surface),
+      frame([row(0, 'live')], {
+        scrollback: { totalRows: 10, viewportOffset: 7, viewportRows: 3, atBottom: true },
+        modes: { mouseTracking: true },
+        colors: { background: '#000', foreground: '#fff' },
+      }),
+      surface,
+    );
+    const merged = mergeHistoryWindowIntoBuffer(live, { rows: [row(0, 'old')] }, surface, 1, 10);
+    expect(merged).toMatchObject({
+      cursor: live.cursor,
+      modes: live.modes,
+      colors: live.colors,
+      atBottom: true,
+    });
+    expect(terminalBufferRowText(merged, 1, true)).toBe('old');
+  });
+
   it('stores viewport rows using backend scrollback offsets as stable row ids', () => {
     const initial = createTerminalBuffer(surface);
     const state = applyViewportFrameToBuffer(

@@ -130,12 +130,19 @@ class FakeShell {
     viewport[0] = plain(' FULLSCREEN APP '.padEnd(this.cols), FG, true);
     viewport[2] = plain(`  Wheel up:   ${this.wheel.up}`);
     viewport[3] = plain(`  Wheel down: ${this.wheel.down}`);
-    viewport[5] = plain('  Drag a finger here to send wheel reports. Press q to leave.', DIM);
+    viewport[5] = plain('  Drag to scroll. Press q to leave.', DIM);
+    if (this.rows >= 12) {
+      viewport[7] = plain('  https://example.com/help');
+      viewport[this.rows - 4] = plain('─'.repeat(this.cols));
+      viewport[this.rows - 3] = plain('Draft message');
+      viewport[this.rows - 2] = plain('─'.repeat(this.cols));
+      viewport[this.rows - 1] = plain('  Status');
+    }
     // Mouse tracking + alternate screen.
     return encodeFrame(this, viewport, {
       total: this.rows,
       offset: 0,
-      cursor: null,
+      cursor: this.rows >= 12 ? [Math.min(13, this.cols - 1), this.rows - 3] : null,
       modes: (1 << 4) | (1 << 5),
     });
   }

@@ -1,5 +1,6 @@
 import { usePeerViewed } from '../../hooks/usePeerState';
 import { useLayoutEffect, useRef, useState } from 'react';
+import type { TouchSelection } from '../../terminal/interaction/touchInteraction';
 import type { PeerInput } from '../../terminal/interaction/peerInput';
 import { openPeerTerminal, type TerminalFailure } from '../../services/peerTerminal';
 import { useDevice } from '../../services/device';
@@ -22,6 +23,7 @@ import { TERMINAL_THEME } from '../../themes/terminalTheme';
 import { bindPeerInput } from '../../terminal/interaction/peerInput';
 import { Typography } from '../primitives/Typography';
 import { SessionLaunchCard } from './SessionLaunchOverlay';
+import { SelectionHandles } from './SelectionHandles';
 import { TerminalKeyBar } from './TerminalKeyBar';
 import { TerminalPanel } from './TerminalSurface';
 
@@ -95,12 +97,13 @@ function RemoteCanvas({
   const [notice, setNotice] = useState('');
   const { platform, touch } = useDevice();
   const inputApi = useRef<PeerInput | null>(null);
+  const [selection, setSelection] = useState<TouchSelection | null>(null);
   const [ctrl, setCtrl] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   // Snapshot the request once. Workspace refreshes must not create another lease.
-  const request = useRef({ target, agent, platform, docked, takeControl });
+  const request = useRef({ target, agent, platform, docked, takeControl, touch });
   useLayoutEffect(() => {
-    const { target, agent, platform, docked, takeControl } = request.current;
+    const { target, agent, platform, docked, takeControl, touch } = request.current;
     const inset = docked ? DOCKED_INSET_PX : undefined;
     const viewport = viewportRef.current,
       canvas = canvasRef.current,
@@ -221,6 +224,7 @@ function RemoteCanvas({
       failRef.current(message || 'The remote terminal is unavailable.', reason);
     }
     function waitForSeed() {
+      peerInput.touch?.clear();
       armed = false;
       generation = -1;
       setReady(false);
@@ -244,6 +248,11 @@ function RemoteCanvas({
         // require history that the owner only sends after this first paint.
         if (requirePaint && !firstScreen) controller.resetRenderer('remote_resize');
         waitingForPaint = requirePaint;
+        if (
+          Boolean(pending.at(-1)?.modes?.alternateScreen) !==
+          Boolean(controller.getLastFrameModes()?.alternateScreen)
+        )
+          peerInput.touch?.clear();
         controller.ingestFrames('peer', pending.splice(0), true);
         if (!requirePaint) finishFrame();
       } catch {
@@ -265,7 +274,7 @@ function RemoteCanvas({
           if (firstScreen) {
             firstScreen = false;
             if (document.activeElement === initialFocus || document.activeElement === document.body)
-              controller.focusCanvas();
+              peerInput.focus();
           }
         }
         // A CLI can briefly show its inline startup screen before switching
@@ -330,6 +339,7 @@ function RemoteCanvas({
       fail,
       notice: setNotice,
       onCtrl: setCtrl,
+      onTouchSelection: touch ? setSelection : undefined,
     });
     inputApi.current = peerInput;
     // Whether the soft keyboard is up follows the input's focus.
@@ -411,7 +421,7 @@ function RemoteCanvas({
     if (!controller || !ready) return;
     controller.setLiveFollow(true);
     controller.scrollToTail();
-    controller.focusCanvas();
+    inputApi.current?.focus();
   }
 
   function scrollToFraction(fraction: number) {
@@ -444,6 +454,12 @@ function RemoteCanvas({
       terminalLiveFollow={following}
       contentReady={ready}
     >
+      {selection && (
+        <SelectionHandles
+          selection={selection}
+          move={(side, point) => inputApi.current?.touch?.moveHandle(side, point)}
+        />
+      )}
       {(!ready || notice) && (
         <Typography className={overlay} variant="caption" tone="muted" role="status">
           {ready ? notice : 'Waiting for the remote screen…'}
@@ -456,12 +472,14 @@ function RemoteCanvas({
     <div className={touchColumn}>
       {panel}
       <TerminalKeyBar
+        selection={selection}
+        onSelectionAction={action => void inputApi.current?.touch?.action(action)}
         ctrl={ctrl}
         keyboardOpen={keyboardOpen}
         onKey={key => inputApi.current?.pressKey(key)}
         onCtrl={() => inputApi.current?.holdCtrl(!ctrl)}
         onKeyboard={() => {
-          if (keyboardOpen) inputRef.current?.blur();
+          if (keyboardOpen) canvasRef.current?.focus({ preventScroll: true });
           else controllerRef.current?.focusCanvas();
         }}
       />

@@ -6,6 +6,20 @@ mod links;
 mod vault;
 
 use tauri::{Manager, WindowEvent};
+use tauri_plugin_opener::OpenerExt;
+
+// Terminal content comes from another machine. Only open web destinations
+// on this viewer. Never interpret a remote file path or a custom URL scheme.
+#[tauri::command]
+async fn open_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    let url = tauri::Url::parse(&url).map_err(|_| "Invalid web address")?;
+    if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+        return Err("Expected a web address".into());
+    }
+    app.opener()
+        .open_url(url.as_str(), None::<&str>)
+        .map_err(|error| error.to_string())
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -14,6 +28,7 @@ pub fn run() {
     #[cfg(mobile)]
     let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
     builder
+        .plugin(tauri_plugin_opener::init())
         .manage(links::Viewers::default())
         .setup(|app| {
             links::observe_network(app.handle());
@@ -28,6 +43,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             device::device_capabilities,
+            open_url,
             links::device_link_action,
             links::peer_state,
             links::peer_command,

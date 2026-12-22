@@ -7,6 +7,12 @@ import {
 } from '../cellGeometry';
 import type { BufferLinkSpan } from './types';
 
+// Mouse-reporting TUIs can own a label with a different OSC 8 destination.
+// The viewer always handles a visible URL itself.
+export function viewerOwnsLink(link: BufferLinkSpan, tracking: boolean) {
+  return !tracking || !link.explicit || link.href === link.text;
+}
+
 export interface DetectedLink {
   start: number; // inclusive text offset
   end: number; // exclusive text offset

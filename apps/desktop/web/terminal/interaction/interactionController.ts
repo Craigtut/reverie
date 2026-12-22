@@ -2,7 +2,8 @@ import type { TerminalFrame, TerminalModes } from '../../terminalTypes';
 import type { TerminalSurface } from '../../terminalScrollback';
 import { sameDocument, type DocumentGestures } from './documentGestures';
 import type { DocumentHit } from './documentTarget';
-import { applyCrtWarp, pointToCell } from './geometry';
+import { bufferCellAt } from './geometry';
+import { viewerOwnsLink } from './linkProvider';
 import {
   encodeSgrMouseEvent,
   terminalMouseButtonFromDom,
@@ -59,6 +60,7 @@ export interface TerminalInteractionOptions {
   onActivateLink?: (href: string) => void;
   // Forward terminal mouse tracking sequences to the PTY when an app requests them.
   sendMouseInput?: (input: string) => void;
+  focusPointer?: () => void;
 }
 
 // Two clicks within this window on (about) the same cell escalate the selection
@@ -87,6 +89,7 @@ function unionRange(a: SelectionRange, b: SelectionRange): SelectionRange {
 export function createTerminalInteraction(options: TerminalInteractionOptions) {
   const { port, documents, onContextMenu, onActivateLink, sendMouseInput } = options;
 
+  const focusPointer = options.focusPointer ?? (() => port.focusCanvas());
   let attachedCanvas: HTMLCanvasElement | null = null;
   let dragging = false;
   let moved = false;
@@ -106,20 +109,7 @@ export function createTerminalInteraction(options: TerminalInteractionOptions) {
   let trackingPointerId: number | null = null;
   let lastTrackingCell: TerminalMouseCell | null = null;
 
-  function cellAtEvent(event: { clientX: number; clientY: number }): BufferCell | null {
-    const canvas = port.getCanvas();
-    if (!canvas) return null;
-    const rect = canvas.getBoundingClientRect();
-    const rowCount = port.getRowCount();
-    const { x, y } = applyCrtWarp(
-      event.clientX - rect.left,
-      event.clientY - rect.top,
-      rect.width,
-      rect.height,
-      port.getCrtCurvature(),
-    );
-    return pointToCell(x, y, port.getSurface(), port.getStartRow(), rowCount);
-  }
+  const cellAtEvent = (event: Pick<MouseEvent, 'clientX' | 'clientY'>) => bufferCellAt(port, event);
 
   // Local selection is suppressed while an app has mouse tracking on (vim, htop)
   // unless Shift is held, mirroring the wheel-scroll gate and iTerm/Ghostty.
@@ -169,7 +159,7 @@ export function createTerminalInteraction(options: TerminalInteractionOptions) {
     if (button === null) return false;
     const cell = mouseCellAtEvent(event);
     if (!cell || !sendMouseInput) return false;
-    port.focusCanvas();
+    focusPointer();
     sendMouseInput(
       encodeSgrMouseEvent({
         cell,
@@ -281,19 +271,18 @@ export function createTerminalInteraction(options: TerminalInteractionOptions) {
   }
 
   function onPointerDown(event: PointerEvent) {
-    // A finger scrolls, and a tap focuses the input (the viewport's mousedown).
-    // Neither starts a selection nor reports a press to the app.
+    // Touch resolves taps only after ruling out a pan or a hold.
     if (event.pointerType === 'touch') return;
     // A visible link is a viewer action, even when the CLI reports mouse events.
     const cell = event.button === 0 ? cellAtEvent(event) : null;
     const web = cell && onActivateLink ? port.linkAt(cell) : null;
     // Keep normal mouse reports for TUI-owned labels. A bare URL keeps
     // Reverie's existing one-click behavior.
-    const link = web?.explicit && web.text !== web.href && mouseTrackingEnabled(event) ? null : web;
+    const link = web && viewerOwnsLink(web, mouseTrackingEnabled(event)) ? web : null;
     downDocument = cell && !web && event.shiftKey ? (documents?.hit(cell) ?? null) : null;
     if (!link && beginMouseTracking(event)) return;
     if (event.button !== 0) return; // primary button only; right-click -> contextmenu
-    port.focusCanvas();
+    focusPointer();
     if (!cell || (!link && !localSelectionAllowed(event))) return;
 
     // Use a monotonic clock, not event.timeStamp: synthetic/replayed pointer
@@ -370,6 +359,7 @@ export function createTerminalInteraction(options: TerminalInteractionOptions) {
   }
 
   function onPointerMove(event: PointerEvent) {
+    if (event.pointerType === 'touch') return;
     lastPointer = event;
     if (moveMouseTracking(event)) return;
     if (dragging) {

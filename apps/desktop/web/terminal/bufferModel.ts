@@ -289,15 +289,17 @@ export function mergeHistoryWindowIntoBuffer(
     viewportRows,
     viewportOffset,
     totalRows: nextTotalRows,
-    atBottom: frame.scrollback?.atBottom ?? false,
+    atBottom: preservePrevious ? previous.atBottom : (frame.scrollback?.atBottom ?? false),
     rowLimit: previous.rowLimit,
     generation: previous.generation + 1,
     oldestId: previous.oldestId,
     rowsById,
     cachedRanges,
-    cursor: cursorWithAbsoluteRow(frame.cursor, startRow),
-    modes: frame.modes,
-    colors: frame.colors,
+    // History bands supply cells only. Live input state belongs to the
+    // viewport, even if an older request finishes after a new frame.
+    cursor: preservePrevious ? previous.cursor : cursorWithAbsoluteRow(frame.cursor, startRow),
+    modes: preservePrevious ? previous.modes : frame.modes,
+    colors: preservePrevious ? previous.colors : frame.colors,
   };
 }
 

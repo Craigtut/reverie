@@ -2,9 +2,8 @@ import type { TerminalSurface } from '../../terminalScrollback';
 import { crtCurve } from '../../terminalCrt';
 import type { BufferCell } from './types';
 
-// Pure hit-test math for the terminal interaction layer. No DOM, no canvas, no
-// React, so the gnarly pixel<->cell mapping (the part most likely to be off by a
-// row under virtualization) is unit-testable in isolation.
+// Mouse and touch share bufferCellAt. The pixel-to-cell math below stays
+// independent of the DOM so virtualization can be tested in isolation.
 //
 // The canvas is virtualized: it paints only a window of rows and is positioned
 // with `top: startRow * cellHeight`. A pointer's coordinates relative to the
@@ -74,4 +73,26 @@ export function cellRectInWindow(
     width: surface.cellWidth,
     height: surface.cellHeight,
   };
+}
+
+export function bufferCellAt(
+  port: {
+    getCanvas(): HTMLCanvasElement | null;
+    getCrtCurvature(): number;
+    getStartRow(): number;
+    getRowCount(): number;
+    getSurface(): TerminalSurface;
+  },
+  point: { clientX: number; clientY: number },
+): BufferCell | null {
+  const rect = port.getCanvas()?.getBoundingClientRect();
+  if (!rect) return null;
+  const { x, y } = applyCrtWarp(
+    point.clientX - rect.left,
+    point.clientY - rect.top,
+    rect.width,
+    rect.height,
+    port.getCrtCurvature(),
+  );
+  return pointToCell(x, y, port.getSurface(), port.getStartRow(), port.getRowCount());
 }

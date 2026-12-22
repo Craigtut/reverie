@@ -10,6 +10,7 @@ import { SCROLL_FOLLOW_EPSILON_PX } from '../../terminalScrollback';
 import type { TerminalController } from '../terminalController';
 import { createTerminalInteraction } from './interactionController';
 import { encodeSgrWheelEvent, terminalMouseCellFromClientPoint } from './mouseEncoding';
+import { bindTouchInteraction, type TouchSelection } from './touchInteraction';
 import { WheelReportAccumulator } from './wheelReports';
 
 interface Options {
@@ -22,6 +23,7 @@ interface Options {
   active: () => ReturnType<typeof openPeerTerminal> | undefined;
   fail: (message: string) => void;
   notice: (message: string) => void;
+  onTouchSelection?: (selection: TouchSelection | null) => void;
   // A touchscreen's key bar holds Ctrl for the next key. Reported so the bar
   // can show it held, and cleared once a key uses it.
   onCtrl?: (held: boolean) => void;
@@ -31,6 +33,8 @@ export interface PeerInput {
   // A key the soft keyboard lacks (Escape, Tab, arrows), from the key bar.
   pressKey(key: string): void;
   holdCtrl(held: boolean): void;
+  touch: ReturnType<typeof bindTouchInteraction> | undefined;
+  focus(): void;
   dispose(): void;
 }
 
@@ -46,6 +50,7 @@ export function bindPeerInput({
   fail,
   notice,
   onCtrl,
+  onTouchSelection,
 }: Options): PeerInput {
   const listeners = new AbortController();
   const { signal } = listeners;
@@ -84,6 +89,7 @@ export function bindPeerInput({
     }
     if (kind !== 'mouse') {
       notice('');
+      touch?.clear();
       controller.clearSelection();
       if (!controller.isLiveFollow()) {
         controller.setLiveFollow(true);
@@ -94,11 +100,17 @@ export function bindPeerInput({
       fail('Input delivery is uncertain. Check the terminal before sending it again.'),
     );
   }
+  function open(href: string) {
+    void openExternalUrl(href).catch(() => notice('Couldn’t open the link in your browser.'));
+  }
+  function focus() {
+    if (!onTouchSelection) controller.focusCanvas();
+    else if (document.activeElement !== input) canvas.focus({ preventScroll: true });
+  }
   const pointer = createTerminalInteraction({
     port: controller,
-    onActivateLink: href => {
-      void openExternalUrl(href).catch(() => notice('Couldn’t open the link in your browser.'));
-    },
+    onActivateLink: open,
+    focusPointer: focus,
     sendMouseInput: text => send(text, 'mouse'),
   });
   pointer.attach();
@@ -106,11 +118,11 @@ export function bindPeerInput({
     'mousedown',
     event => {
       event.preventDefault();
-      controller.focusCanvas();
+      focus();
     },
     { signal },
   );
-  canvas.addEventListener('focus', () => controller.focusCanvas(), { signal });
+  if (!onTouchSelection) canvas.addEventListener('focus', focus, { signal });
   viewport.addEventListener('drop', event => event.preventDefault(), { signal });
   viewport.addEventListener(
     'scroll',
@@ -181,30 +193,21 @@ export function bindPeerInput({
     },
     { signal, passive: false },
   );
-  // A finger on a normal screen scrolls the viewport natively. A fullscreen app
-  // that reports the mouse can't scroll that way, so the drag becomes wheel
-  // reports, finger up meaning scroll down, as on any touchscreen.
-  let touchY: number | null = null;
-  viewport.addEventListener(
-    'touchstart',
-    event => {
-      touchY = event.touches.length === 1 ? event.touches[0].clientY : null;
-    },
-    { signal, passive: true },
-  );
-  viewport.addEventListener(
-    'touchmove',
-    event => {
-      if (touchY == null || event.touches.length !== 1) return;
-      if (!controller.getLastFrameModes()?.mouseTracking) return;
-      event.preventDefault();
-      const touch = event.touches[0];
-      const delta = touchY - touch.clientY;
-      touchY = touch.clientY;
-      wheelBy(delta, touch.clientX, touch.clientY, { alt: false, ctrl: false, shift: false });
-    },
-    { signal, passive: false },
-  );
+  const touch = onTouchSelection
+    ? bindTouchInteraction({
+        controller,
+        canvas,
+        viewport,
+        agent,
+        signal,
+        open,
+        notice,
+        ready: () => Boolean(active()),
+        onSelection: onTouchSelection,
+        sendMouse: text => send(text, 'mouse'),
+        wheel: (dy, x, y) => wheelBy(dy, x, y, { alt: false, ctrl: false, shift: false }),
+      })
+    : undefined;
 
   function key(event: KeyboardEvent) {
     if (composing || event.isComposing) return;
@@ -217,6 +220,7 @@ export function bindPeerInput({
     if (controller.hasSelection()) {
       if (event.key === 'Escape') {
         event.preventDefault();
+        touch?.clear();
         controller.clearSelection();
         return;
       }
@@ -241,8 +245,9 @@ export function bindPeerInput({
       send(text);
     }
   }
-  input.addEventListener('keydown', key, { signal });
-  input.addEventListener('keyup', key, { signal });
+  // The canvas accepts hardware keys even while the software keyboard is closed.
+  viewport.addEventListener('keydown', key, { signal });
+  viewport.addEventListener('keyup', key, { signal });
   input.addEventListener(
     'compositionstart',
     () => {
@@ -289,7 +294,7 @@ export function bindPeerInput({
     },
     { signal },
   );
-  input.addEventListener(
+  viewport.addEventListener(
     'paste',
     event => {
       event.preventDefault();
@@ -312,6 +317,8 @@ export function bindPeerInput({
   return {
     pressKey,
     holdCtrl,
+    touch,
+    focus,
     dispose() {
       listeners.abort();
       pointer.detach();

@@ -23,6 +23,7 @@ reverie-link = { path = "../../../packages/reverie-link" }
 reverie-peer = { path = "../../../packages/reverie-peer" }
 serde = { version = "1", features = ["derive"] }
 tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 uuid = { version = "1", features = ["serde"] }
 zeroize = "1"

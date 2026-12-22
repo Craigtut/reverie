@@ -96,6 +96,16 @@ Built from the existing components, restyled to fit. The canvas sets the structu
 - Touch scrolling of scrollback, and wheel events for fullscreen agent UIs.
 - Grid fitting when the keyboard opens and closes, under the existing resize rules.
 
+#### Terminal gestures
+
+On a phone or tablet the canvas receives hardware keys. Tapping the keyboard button or a recognized agent composer focuses the hidden text field for IME and software input. The button remains available if a layout changes. A mouse or trackpad still uses the desktop pointer path.
+
+The viewer resolves each finger gesture locally. A tap opens a visible HTTP(S) URL or sends a left click if the app requested mouse reports. As on desktop, a mouse-reporting app owns a hyperlink label that differs from its destination. Hold to select a word and drag either handle. The key bar offers Copy and Done, plus Open and Copy link for a link. Tapping elsewhere dismisses the selection without sending a click. A swipe scrolls history or sends wheel reports.
+
+The [composer recognizer](../../apps/desktop/web/terminal/interaction/agentComposer.ts) checks the live footer at tap time. Claude Code and Cortex Code put the draft between horizontal rules and can draw their own caret using inverse video. Claude also marks the prompt with ❯. Codex CLI uses a shaded block with › and a visible terminal cursor. Wrapped drafts keep the full width of the composer. These are layout hints, so an unfamiliar screen leaves keyboard activation to the button.
+
+To exercise the viewer in the browser harness, open Wire sync retry with `?device=phone` or `?device=tablet`. Use the keyboard button to enter `tui`. The fullscreen fixture has a URL, scroll counters, a Cortex-style draft and a separate status line. Native keyboard presentation and external browser handoff need a device check.
+
 ### Phase 7. Live link and pairing (last)
 
 Depends on the device-link work reaching Gate B. Coordinate with that work before starting; it is editing the same desktop peer files.
