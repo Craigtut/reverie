@@ -81,7 +81,7 @@ enforced by commitlint. The full rules live in [`CLAUDE.md`](CLAUDE.md). In shor
 - Imperative mood ("add resume flow", not "added resume flow").
 - Under 100 characters.
 - **Types:** `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`, `style`.
-- **Scopes:** `core`, `desktop`, `web`, `terminal`, `adapters`, `docs`, `ci`, `release`.
+- **Scopes:** `core`, `desktop`, `web`, `terminal`, `adapters`, `website`, `docs`, `ci`, `release`.
 
 Example: `feat(web): add focus rename inline editor to the left nav`
 

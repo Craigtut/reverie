@@ -16,7 +16,7 @@ export default {
     'scope-enum': [
       2,
       'always',
-      ['core', 'desktop', 'web', 'terminal', 'adapters', 'docs', 'ci', 'release'],
+      ['core', 'desktop', 'web', 'terminal', 'adapters', 'website', 'docs', 'ci', 'release'],
     ],
     // Imperative, lower-case subject, no trailing period, under 100 chars total.
     'subject-empty': [2, 'never'],
