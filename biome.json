@@ -12,7 +12,8 @@
       "!**/package-lock.json",
       "!apps/desktop/web/terminal-canvas-renderer.js",
       "!**/src-tauri/gen",
-      "!**/src-tauri/patches"
+      "!**/src-tauri/patches",
+      "!apps/website/src/routeTree.gen.ts"
     ]
   },
   "formatter": {

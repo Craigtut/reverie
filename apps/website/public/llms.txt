@@ -1,0 +1,38 @@
+# Reverie
+
+> Reverie is a free desktop app for Apple Silicon Macs and Windows x64 that
+> runs many terminal AI agent sessions at once and shows which ones need you.
+> It works with the agent CLIs you already use: Claude Code, Codex CLI, and
+> Cortex Code. Paired computers and the iPhone, iPad, and Android apps can see
+> and control every session.
+
+The marketing site at https://runreverie.com renders its visuals in a WebGL
+canvas. The prerendered HTML at that URL contains the full text of the page, so
+fetching it directly gives you everything without executing JavaScript. The
+documentation (https://runreverie.com/docs) and changelog
+(https://runreverie.com/changelog) are plain HTML.
+
+## What it does
+
+- **Run many at once.** Start a dozen agent sessions and let them run in parallel on your own computer.
+- **See what needs you.** Home groups sessions by state: needs your input, ready for you, your turn, working. Notifications tell you when an agent needs a decision.
+- **Approve from a card.** Approve or deny an agent's command from Home without opening its terminal.
+- **Projects.** Sessions are grouped by project, any folder. Git details appear when a project uses git; git and worktrees are never required.
+- **Bring your own harness.** Claude Code, Codex CLI, and Cortex Code run side by side, with more planned. The terminal core is built on Ghostty's VT engine.
+- **Agents message each other.** With Agent messaging on, agents find each other and exchange messages across projects and CLIs. A message can wake an idle Claude Code or Codex session.
+- **Several computers.** Pair computers (Mac and Windows, on the same network or Tailscale) and start, resume, answer, or take over sessions on any of them. No account needed.
+- **Mobile.** iPhone, iPad, and Android apps show and control sessions on paired computers. They are built from source today; TestFlight and app store releases are coming.
+- **Voice.** Speak instead of type on macOS; speech is transcribed on-device.
+- **Runs on your machine.** Agents execute on your computer against your real files, not in a rented cloud sandbox.
+
+## Availability
+
+- Platforms: macOS on Apple Silicon, Windows x64. Mobile viewers for iOS and Android (build from source).
+- Price: free, no account.
+
+## Links
+
+- [Download](https://github.com/Craigtut/reverie/releases/latest)
+- [Documentation](https://runreverie.com/docs)
+- [Changelog](https://runreverie.com/changelog)
+- [Source](https://github.com/Craigtut/reverie)

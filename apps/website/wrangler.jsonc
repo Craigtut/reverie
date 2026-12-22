@@ -1,0 +1,36 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "reverie-marketing",
+  "compatibility_date": "2026-07-22",
+
+  // Serve the site on the apex and www. custom_domain provisions the proxied
+  // DNS record and TLS cert for each automatically (runreverie.com is a zone in
+  // this same Cloudflare account). Both serve the same site; the prerendered
+  // <link rel="canonical"> points at the apex, so search engines consolidate
+  // there. To make www a strict 301 to the apex instead of dual-serving, drop
+  // the www route here and add a zone-level Single Redirect rule in the
+  // dashboard (wrangler cannot express redirect rules).
+  "routes": [
+    { "pattern": "runreverie.com", "custom_domain": true },
+    { "pattern": "www.runreverie.com", "custom_domain": true }
+  ],
+
+  // Assets-only Worker: there is no `main` script, because the site is fully
+  // prerendered. `vite build` writes one static index.html plus hashed assets
+  // into dist/client, and nothing in src/ uses createServerFn or API routes.
+  // Requests to static assets are free and unmetered; adding a `main` script
+  // later is what would start billing Worker invocations.
+  "assets": {
+    "directory": "./dist/client",
+
+    // Default ("none") is deliberate. TanStack Start prerenders a real HTML
+    // file per route, so an unknown path should be a genuine 404. The SPA
+    // setting would serve index.html for every URL, turning typos and dead
+    // links into soft 404s that Google indexes as duplicate homepages.
+    "not_found_handling": "none"
+  },
+
+  "observability": {
+    "enabled": true
+  }
+}

@@ -1,0 +1,9 @@
+# Generated and build output
+styled-system/
+dist/
+.output/
+.tanstack/
+
+# Cloudflare Wrangler local state and secrets
+.wrangler/
+.dev.vars

@@ -1,0 +1,29 @@
+# Cloudflare Workers static-asset headers.
+# Parsed by Workers at deploy time; this file is never served as an asset.
+#
+# IMPORTANT: matching rules are MERGED, not overridden by specificity. A
+# request matching two rules that both set Cache-Control gets the two values
+# joined with a comma ("max-age=31536000, immutable, max-age=0,
+# must-revalidate"), which is a self-contradictory header. So Cache-Control is
+# only ever set on non-overlapping paths below, and never on the catch-all.
+
+# Vite content-hashes every filename here, so the URL changes whenever the
+# bytes do. Safe to cache forever and skip revalidation entirely.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Font filenames are NOT hashed (inter-400.woff2 etc). immutable is still the
+# right call for a year-long cache, but it means a cached client will never
+# re-fetch: if you ever swap the actual font bytes, rename the file rather than
+# overwriting it in place.
+/fonts/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# No Cache-Control here on purpose. Cloudflare already defaults every asset to
+# "public, max-age=0, must-revalidate", which is exactly what the prerendered
+# HTML needs, and ETag revalidation makes it cheap (a 304 is headers only).
+# These security headers appear once, so merging is harmless.
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: DENY

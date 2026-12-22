@@ -1,0 +1,42 @@
+{
+  "reviewedFor": "0.9.3",
+  "pages": [
+    {
+      "path": "/docs",
+      "label": "Install Reverie",
+      "group": "Get started",
+      "source": "docs/install.md"
+    },
+    {
+      "path": "/docs/first-session",
+      "label": "Run your first agents",
+      "group": "Get started",
+      "source": "docs/first-session.md"
+    },
+    {
+      "path": "/docs/agent-messaging",
+      "label": "Agent messaging",
+      "group": "Features",
+      "source": "docs/agent-messaging.md"
+    },
+    {
+      "path": "/docs/devices",
+      "label": "Several computers",
+      "group": "Features",
+      "source": "docs/devices.md"
+    },
+    {
+      "path": "/docs/mobile",
+      "label": "Mobile apps",
+      "group": "Features",
+      "source": "docs/mobile.md"
+    },
+    {
+      "path": "/docs/voice",
+      "label": "Voice input",
+      "group": "Features",
+      "source": "docs/voice.md"
+    },
+    { "path": "/changelog", "label": "Changelog", "group": "Changelog", "source": "changelog.md" }
+  ]
+}
