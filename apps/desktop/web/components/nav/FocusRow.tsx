@@ -137,7 +137,7 @@ export function FocusRow({
               {rollup.finished}
             </Typography>
           ) : null}
-          <span className={rowTrailingCapClass}>
+          <span className={rowTrailingCapClass} data-add-slot="">
             {!expanded && rollup.total ? (
               <Typography
                 as="span"
@@ -155,6 +155,7 @@ export function FocusRow({
               type="button"
               onClick={onAddSession}
               title={`New session in ${focus.title}`}
+              aria-label={`New session in ${focus.title}`}
               data-testid="focus-add-session-button"
               data-row-action="true"
             >

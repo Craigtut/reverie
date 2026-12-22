@@ -19,6 +19,33 @@ import { css } from '../../styled-system/css';
 // inside it: that keeps the markup valid (no button-in-button) while every
 // sub-target keeps its own large hit box.
 
+// A tablet keeps touch targets even when a trackpad is attached. The plus
+// gets its own space beside the count. Session actions stay in swipe/hold
+// menus so a sticky hover can never reveal a destructive button.
+const touchRow = {
+  minHeight: '44px',
+  '&[data-row-kind="topic"]': { minHeight: '48px' },
+  '& [data-row-meta]': { opacity: '1 !important' },
+  '& [data-row-action]': { display: 'none' },
+  '& [data-add-slot]': {
+    display: 'flex',
+    width: 'auto',
+    height: '44px',
+    gap: '4px',
+  },
+  '& [data-add-slot] [data-row-action]': {
+    display: 'grid',
+    position: 'static',
+    width: '44px',
+    height: '44px',
+    opacity: 1,
+    pointerEvents: 'auto',
+    color: 'var(--text-2)',
+    '& svg': { width: '18px', height: '18px' },
+    _active: { background: 'var(--surface-hi)' },
+  },
+} as const;
+
 export const rowShellClass = css({
   position: 'relative',
   display: 'flex',
@@ -29,16 +56,8 @@ export const rowShellClass = css({
   // Topics are a taller row than sessions, so they read as their own kind of
   // item and carry their spacing whether open or closed (no jump on expand).
   '&[data-row-kind="topic"]': { minHeight: '34px' },
-  // Touch: rows grow to a 44px target, and hover-revealed actions stay hidden
-  // (a tap leaves :hover stuck, which would surface Close by accident). Touch
-  // layouts give those actions explicit buttons, swipes or a press-and-hold
-  // sheet instead.
-  '@media (pointer: coarse)': {
-    minHeight: '44px',
-    '&[data-row-kind="topic"]': { minHeight: '48px' },
-    '& [data-row-action]': { display: 'none' },
-    '& [data-row-meta]': { opacity: '1 !important' },
-  },
+  '[data-touch-ui] &': touchRow,
+  '@media (pointer: coarse)': touchRow,
   // Keep a row's layout and style invalidation inside the row, so one topic
   // flipping state does not make WebKit re-check every other row in the rail.
   // Deliberately not `paint`: paint containment would clip the live halo that
@@ -347,6 +366,8 @@ export const rowAddClass = css({
   gap: '9px',
   width: '100%',
   minHeight: '28px',
+  '[data-touch-ui] &': { minHeight: '44px' },
+  '@media (pointer: coarse)': { minHeight: '44px' },
   padding: '0 8px 0 10px',
   borderRadius: '8px',
   border: 0,

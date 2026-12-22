@@ -249,7 +249,7 @@ export function ProjectGroup({
               </span>
             </span>
           ) : null}
-          <span className={rowTrailingCapClass}>
+          <span className={rowTrailingCapClass} data-add-slot={onAdd ? '' : undefined}>
             {!expanded && count ? (
               <Typography
                 as="span"
@@ -268,6 +268,7 @@ export function ProjectGroup({
                 type="button"
                 onClick={onAdd}
                 title={addTitle ?? `Add to ${title}`}
+                aria-label={addTitle ?? `Add to ${title}`}
                 data-testid={addTestId}
                 data-row-action="true"
               >
