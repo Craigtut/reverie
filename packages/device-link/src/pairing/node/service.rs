@@ -399,6 +399,7 @@ impl Service {
     }
 
     async fn change_network(&mut self, reply: Option<super::Reply<()>>) -> Result<()> {
+        self.driver.refresh_network();
         self.routes.change_network();
         self.reports.network_changed();
         self.engine.attempts.network_changed();
@@ -543,7 +544,11 @@ impl Service {
                 _=stop.cancelled()=>break,
                 _=self.links.closed()=>break,
                 _=tick.tick()=>self.tick().await?,
-                _=resumed.notified()=>{self.reconnect.wake(); self.request_routes();},
+                _=resumed.notified()=>{
+                    self.driver.refresh_network();
+                    self.reconnect.wake();
+                    self.request_routes();
+                },
                 _=network.notified()=>self.change_network(None).await?,
                 status=attempts.changed()=>{status.map_err(|_|Error::Offline)?; self.configure().await?;}
                 status=trust.changed()=>{status.map_err(|_|Error::Store)?;self.configure().await?;}

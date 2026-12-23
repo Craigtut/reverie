@@ -167,15 +167,38 @@ export const peerDevices = createStore(() => ({
 let subscribers = 0;
 let revision = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
+// Only one command can run. Once it completes, any current snapshot can
+// finish its refresh, including a replacement read after suspension.
+let finishRefresh: (() => void) | undefined;
+
+function refreshed() {
+  finishRefresh?.();
+  finishRefresh = undefined;
+}
+
+// A suspended WebView can lose the reply that would schedule the next
+// poll. Start a new read on return and discard any late pre-sleep reply.
+// Commands keep their own completion path and are never reissued.
+function onVisibilityChange() {
+  if (document.visibilityState !== 'visible' || !subscribers) return;
+  revision++;
+  clearTimeout(timer);
+  void read();
+}
 
 export function watchPeerDevices() {
   if (!peerDevices.getState().native) return;
   // Defer the initial read through StrictMode's mount/cleanup cycle.
-  if (++subscribers === 1 && !peerDevices.getState().busy) timer = setTimeout(read, 0);
+  if (++subscribers === 1) {
+    globalThis.document?.addEventListener('visibilitychange', onVisibilityChange);
+    timer = setTimeout(read, 0);
+  }
   return () => {
     if (--subscribers) return;
+    globalThis.document?.removeEventListener('visibilitychange', onVisibilityChange);
     clearTimeout(timer);
-    if (!peerDevices.getState().busy) revision++;
+    revision++;
+    refreshed();
     peerDevices.setState({ ...initial, busy: peerDevices.getState().busy });
   };
 }
@@ -267,6 +290,7 @@ async function read() {
   if (subscribers && current === revision) {
     clearTimeout(timer);
     timer = setTimeout(read, delay);
+    refreshed();
   }
 }
 
@@ -283,7 +307,14 @@ async function run({ command, args }: PeerRequest): Promise<boolean> {
     if (subscribers) peerDevices.setState({ error: failures[command] });
     return false;
   } finally {
-    if (subscribers) await read();
+    if (subscribers) {
+      revision++;
+      clearTimeout(timer);
+      await new Promise<void>(resolve => {
+        finishRefresh = resolve;
+        void read();
+      });
+    }
     peerDevices.setState({ busy: false });
   }
 }

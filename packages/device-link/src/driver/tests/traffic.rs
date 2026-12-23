@@ -436,3 +436,24 @@ async fn i5_report_split_across_a_network_change_keeps_its_original_generation()
     assert!(!generation.unwrap().same(&after));
     tokio::join!(client.close(), host.shutdown());
 }
+
+#[tokio::test]
+async fn i5_i9_returning_viewer_can_connect_while_reverse_dials_drain() {
+    let (viewer, mut host) = nodes().await;
+    let source = viewer.address().await.ip();
+    // A sleeping viewer gives the desktop no handshake to close. Hold the
+    // same permits as the driver's conservative 60 second drain.
+    let mut draining = Vec::new();
+    for _ in 0..3 {
+        let mut permit = host.driver.budget.reserve(source, Some(viewer.id)).unwrap();
+        permit.identified(viewer.id);
+        permit.drain();
+        draining.push(permit);
+    }
+    let (_client, _server, _a, _b) = live(&viewer, &mut host).await;
+    assert_eq!(host.driver.counts().draining, 3);
+    assert!(host.driver.budget.reserve(source, Some(viewer.id)).is_err());
+    assert!(host.driver.budget.reserve(source, None).is_err());
+    drop(draining);
+    tokio::join!(host.shutdown(), viewer.shutdown());
+}

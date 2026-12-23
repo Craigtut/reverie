@@ -173,8 +173,11 @@ impl Reconnect {
     pub(super) fn wake(&mut self) {
         let now = Instant::now();
         for plan in self.peers.values_mut() {
-            if !plan.connected() && plan.pending.is_none() {
-                plan.due = Some(now + plan.grace);
+            // A pre-sleep dial may still be pending. Keep one prompt
+            // deadline behind it. Successful delivery clears that deadline.
+            if !plan.connected() {
+                let prompt = now + plan.grace;
+                plan.due = Some(plan.due.map_or(prompt, |due| due.min(prompt)));
             }
         }
     }
@@ -283,7 +286,11 @@ impl Reconnect {
             // The driver had no capacity to start a dial. Retry once at
             // the normal pace so a busy source cannot block other routes.
             plan.retry = (dial.deferred && plan.retry.is_none()).then_some(dial.route);
+            let wake = plan.due;
             plan.schedule();
+            if let Some(prompt) = wake {
+                plan.due = plan.due.map(|due| due.min(prompt));
+            }
         }
         true
     }

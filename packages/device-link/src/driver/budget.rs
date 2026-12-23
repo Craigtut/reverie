@@ -64,14 +64,38 @@ impl Bucket {
     }
 }
 
+// Pinned outgoing retries and other handshakes share the total, but
+// neither class can fill it alone. Keep the charge through native drain.
+#[derive(Default)]
+struct Slots {
+    pinned: usize,
+    other: usize,
+}
+
+impl Slots {
+    fn full(&self, pinned: bool, limit: usize, reserve: usize) -> bool {
+        let used = if pinned { self.pinned } else { self.other };
+        self.pinned + self.other >= limit || used >= limit - reserve
+    }
+
+    fn class(&mut self, pinned: bool) -> &mut usize {
+        if pinned {
+            &mut self.pinned
+        } else {
+            &mut self.other
+        }
+    }
+}
+
 struct Source {
     bucket: Bucket,
-    outstanding: usize,
+    slots: Slots,
 }
 
 struct Ledger {
     incoming: Bucket,
     sources: HashMap<IpAddr, Source>,
+    slots: Slots,
     // Keep the original pins separate. Later grants cannot free the
     // mappings of retired identities until the native endpoint is gone.
     pins: HashSet<PeerId>,
@@ -93,7 +117,8 @@ impl Ledger {
             return Ok(());
         }
         self.sources.retain(|_, row| {
-            row.outstanding != 0
+            row.slots.pinned != 0
+                || row.slots.other != 0
                 || now.saturating_duration_since(row.bucket.last) < Duration::from_secs(2)
         });
         (self.sources.len() < cap)
@@ -110,6 +135,7 @@ impl Default for Budget {
         Self(Arc::new(Mutex::new(Ledger {
             incoming: Bucket::new(8, 16),
             sources: HashMap::new(),
+            slots: Slots::default(),
             pins: HashSet::new(),
             others: HashSet::new(),
             rejected: HashSet::new(),
@@ -165,21 +191,17 @@ impl Budget {
             .take(now)
     }
 
-    /// Only local dials to an active pin can take the last four places.
     /// A remote key is unknown until TLS completes, even at a familiar IP.
+    /// Reserve four global places and one per IP for each class. Otherwise
+    /// retries to a sleeping device can block its own dial on return.
     pub(super) fn reserve(&self, ip: IpAddr, pinned_dial: Option<PeerId>) -> Result<Permit> {
         let mut book = self.0.lock().unwrap();
         let reserved = pinned_dial.is_some();
-        let count = book.counts;
-        let cap = if reserved {
-            HANDSHAKES
-        } else {
-            HANDSHAKES - RESERVED
-        };
-        if count.unadmitted + count.draining + count.active >= cap
-            || book.sources.get(&ip).is_some_and(|s| {
-                s.outstanding >= if reserved { PER_SOURCE } else { PER_SOURCE - 1 }
-            })
+        if book.slots.full(reserved, HANDSHAKES, RESERVED)
+            || book
+                .sources
+                .get(&ip)
+                .is_some_and(|s| s.slots.full(reserved, PER_SOURCE, 1))
         {
             return Err(Error::Deferred);
         }
@@ -198,15 +220,19 @@ impl Budget {
             }
             book.pending += 1;
         }
-        book.sources
+        *book.slots.class(reserved) += 1;
+        *book
+            .sources
             .entry(ip)
             .or_insert_with(Source::new)
-            .outstanding += 1;
+            .slots
+            .class(reserved) += 1;
         book.counts.unadmitted += 1;
         Ok(Permit {
             budget: self.clone(),
             ip,
             stage: Stage::Pending,
+            pinned: reserved,
             unknown,
             peer: None,
         })
@@ -237,7 +263,7 @@ impl Source {
     fn new() -> Self {
         Self {
             bucket: Bucket::new(2, 4),
-            outstanding: 0,
+            slots: Slots::default(),
         }
     }
 }
@@ -270,6 +296,7 @@ pub(super) struct Permit {
     budget: Budget,
     ip: IpAddr,
     stage: Stage,
+    pinned: bool,
     unknown: bool,
     peer: Option<PeerId>,
 }
@@ -330,7 +357,13 @@ impl Drop for Permit {
             Stage::Active => book.counts.active -= 1,
             Stage::Draining => book.counts.draining -= 1,
         }
-        book.sources.get_mut(&self.ip).unwrap().outstanding -= 1;
+        *book.slots.class(self.pinned) -= 1;
+        *book
+            .sources
+            .get_mut(&self.ip)
+            .unwrap()
+            .slots
+            .class(self.pinned) -= 1;
     }
 }
 
@@ -408,6 +441,31 @@ mod tests {
         drop(pending);
         let stats = budget.snapshot();
         assert_eq!(stats.unadmitted + stats.draining, 0);
+    }
+
+    #[test]
+    fn i9_pinned_dials_leave_space_for_returning_devices() {
+        let budget = Budget::default();
+        let peer = PeerId([1; 32]);
+        let mut held = Vec::new();
+        for i in 0..HANDSHAKES - RESERVED {
+            let mut permit = budget.reserve(ip((i / 3) as u8), Some(peer)).unwrap();
+            permit.identified(peer);
+            permit.drain();
+            held.push(permit);
+            if i == 2 {
+                assert!(budget.reserve(ip(0), Some(peer)).is_err());
+                assert!(budget.reserve(ip(0), None).is_ok());
+            }
+        }
+        assert!(budget.reserve(ip(100), Some(peer)).is_err());
+        for i in 0..RESERVED as u8 {
+            held.push(budget.reserve(ip(i), None).unwrap());
+            assert!(budget.reserve(ip(i), None).is_err());
+        }
+        assert!(budget.reserve(ip(100), None).is_err());
+        drop(held);
+        assert!(budget.reserve(ip(0), Some(peer)).is_ok());
     }
 
     #[tokio::test(start_paused = true)]

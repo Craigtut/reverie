@@ -1064,3 +1064,14 @@ A paired viewer can [take control](connections.md#live-terminal-control) of the 
 - The installation test checks that a changed roster prevents an old reset from clearing replacement data. A fresh confirmation clears it. The link suite and targeted reset, phone and cache tests passed.
 - All 692 frontend tests passed. The browser harness showed saved names and Retry on the Windows layout at 1280 px. The Home indicator matched the dashboard with one remote request and with four requests across local and remote work. Resizing a paired window from 1120 to 760 to 390 px and back preserved the saved list. Recent and a topic fit at 360 px.
 - An Android debug APK built. Locked Cargo checks passed for the iOS simulator app and the Windows x64 MSVC target of the shared `reverie-link` crate. The latter used Clang and Zig's Windows C headers on macOS. It did not build or run the Windows desktop app. No physical device or cross-machine restart trial ran.
+
+## Startup and wake
+
+2026-12-22. [Independent review and correction](device-links-wake-review.md).
+
+- Before the change, the Mac Dev app still reported the paired viewer offline about a minute after a cold launch following 55 seconds away. The old viewer console provided no failure reason. This observation alone cannot identify which limit was hit.
+- A loopback test held three outgoing permits in the same drain state as failed native handshakes. An incoming connection from that address failed with `Refused` before the fix. The same test now opens a real connection and exchanges control frames while all three permits remain charged. Pinned outgoing attempts and other handshakes each have a ceiling of 28 globally and three per IP, within the existing combined caps of 32 and four. The 60 second conservative drain remains in force.
+- Wake and path changes notify Iroh. A wake during a pending dial now leaves one prompt retry behind it. A paused-clock test checks coalescing, the following backoff and route invalidation. A foreground viewer read supersedes an interrupted poll without repeating a command.
+- On macOS the locked library tests passed for device-link with discovery (123), reverie-link (19) and reverie-peer (18). Six ignored tests did not run. All 718 frontend tests passed, including the interrupted read, post-command refresh and remount cases.
+- All 24 desktop link tests passed with `device-link-loopback`, including reconnection from the desktop to a viewer, receipt recovery and restart without discovery. The first filter without that feature selected zero tests. The Mac Dev app restarted and the signed iOS Dev archive passed signature verification.
+- On the physical iPad, the signed Dev update preserved the existing pairing. After at least 55 seconds away, the Mac first reported that pairing connected 3.46 seconds after the launch command began. It stayed connected for 20 seconds of polling. This was one cold launch. It did not exercise a lock and unlock cycle.

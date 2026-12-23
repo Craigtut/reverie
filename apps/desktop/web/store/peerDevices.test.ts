@@ -169,6 +169,76 @@ describe('shared peer snapshots', () => {
     stop?.();
   });
 
+  it('restarts a stalled poll on return and ignores a late pre-sleep snapshot', async () => {
+    const page = Object.assign(new EventTarget(), { visibilityState: 'hidden' });
+    vi.stubGlobal('document', page);
+    let finish!: (state: PeerState) => void;
+    ipc.mockReturnValueOnce(
+      new Promise<PeerState>(done => {
+        finish = done;
+      }),
+    );
+    const stop = watchPeerDevices();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      page.dispatchEvent(new Event('visibilitychange'));
+      expect(ipc).toHaveBeenCalledTimes(1);
+      page.visibilityState = 'visible';
+      page.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(peerDevices.getState().state).toEqual(empty);
+      finish({ ...empty, viewerEpoch: 99 });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(peerDevices.getState().state).toEqual(empty);
+      expect(ipc).toHaveBeenCalledTimes(3);
+    } finally {
+      stop?.();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('finishes a completed retry on the replacement read without replaying it', async () => {
+    const page = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+    vi.stubGlobal('document', page);
+    const stop = watchPeerDevices();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      ipc.mockResolvedValueOnce(undefined).mockReturnValueOnce(new Promise(() => {}));
+      const retry = { command: 'peer_retry', args: { id: 'a' } } as const;
+      const first = peerDevices.getState().run(retry);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(peerDevices.getState().busy).toBe(true);
+      page.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(peerDevices.getState().busy).toBe(false);
+      expect(await first).toBe(true);
+      expect(ipc.mock.calls.map(([name]) => name)).toEqual([
+        'peer_state',
+        'peer_retry',
+        'peer_state',
+        'peer_state',
+      ]);
+      expect(await peerDevices.getState().run(retry)).toBe(true);
+    } finally {
+      stop?.();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps polling after a synchronous remount during a command refresh', async () => {
+    const stop = watchPeerDevices();
+    await vi.advanceTimersByTimeAsync(0);
+    ipc.mockResolvedValueOnce(undefined).mockReturnValueOnce(new Promise(() => {}));
+    const retry = peerDevices.getState().run({ command: 'peer_retry', args: { id: 'a' } });
+    await vi.advanceTimersByTimeAsync(0);
+    stop?.();
+    const remounted = watchPeerDevices();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await retry).toBe(true);
+    expect(peerDevices.getState()).toMatchObject({ state: empty, busy: false });
+    remounted?.();
+  });
+
   it('shares one poll through a StrictMode remount and stops after the last subscriber', async () => {
     watchPeerDevices()?.();
     const sidebar = watchPeerDevices();

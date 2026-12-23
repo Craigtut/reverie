@@ -21,11 +21,9 @@ fn changed() {
     };
     #[cfg(debug_assertions)]
     eprintln!("[reverie] device link network changed");
-    tauri::async_runtime::spawn(async move {
-        if let Some(links) = app.try_state::<PhoneLinks>() {
-            let _ = links.node().network_changed().await;
-        }
-    });
+    if let Some(links) = app.try_state::<PhoneLinks>() {
+        links.node().network_notifier()();
+    }
 }
 
 /// `MainActivity.networkChanged`, called from the default-network callback.

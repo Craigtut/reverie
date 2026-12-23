@@ -8,7 +8,7 @@ use std::{
 };
 use tokio::{
     runtime::Handle,
-    sync::{mpsc, oneshot, watch},
+    sync::{Notify, mpsc, oneshot, watch},
     task::{JoinHandle, JoinSet},
     time::{Instant, interval},
 };
@@ -47,6 +47,7 @@ pub(crate) struct Driver {
     binding: watch::Receiver<Option<Binding>>,
     #[cfg(test)]
     pub(super) budget: Budget,
+    refresh: Arc<Notify>,
     stop: CancellationToken,
     worker: JoinHandle<Result<()>>,
     outcome: Option<Result<()>>,
@@ -74,6 +75,7 @@ impl Driver {
         let (publish, binding) = watch::channel(None);
         let (incoming, receiver) = mpsc::channel(HANDSHAKES);
         let stop = CancellationToken::new();
+        let refresh = Arc::new(Notify::new());
         let budget = Budget::default();
         #[cfg(test)]
         let bind_attempts = Arc::new(AtomicUsize::new(0));
@@ -86,6 +88,7 @@ impl Driver {
             publish,
             incoming,
             inbox,
+            refresh: refresh.clone(),
             stop: stop.clone(),
             budget: budget.clone(),
             generation: 0,
@@ -99,6 +102,7 @@ impl Driver {
                 bind_attempts,
                 commands,
                 binding,
+                refresh,
                 stop,
                 worker,
                 #[cfg(test)]
@@ -107,6 +111,13 @@ impl Driver {
             },
             receiver,
         )
+    }
+
+    // Coalesce wake and path notifications independently of the dial queue.
+    pub(crate) fn refresh_network(&self) {
+        if self.binding.borrow().is_some() {
+            self.refresh.notify_one();
+        }
     }
 
     pub(crate) fn stop(&self) {
@@ -219,6 +230,7 @@ struct Owner {
     publish: watch::Sender<Option<Binding>>,
     incoming: mpsc::Sender<Candidate>,
     inbox: mpsc::Receiver<Command>,
+    refresh: Arc<Notify>,
     stop: CancellationToken,
     budget: Budget,
     generation: u64,
@@ -346,6 +358,14 @@ impl Owner {
                             self.retire(&mut state).await?;
                             return Err(Error::Cleanup);
                         }
+                        continue;
+                    }
+                    _ = self.refresh.notified() => {
+                        // This only queues a network check in Iroh. Bound the
+                        // wait so a full native mailbox cannot stall shutdown.
+                        let _ = tokio::time::timeout(
+                            Duration::from_millis(250), run.endpoint.network_change()
+                        ).await;
                         continue;
                     }
                     _ = tick.tick() => {

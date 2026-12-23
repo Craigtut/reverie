@@ -230,10 +230,18 @@ async fn i5_i9_resume_prompts_once_preserves_backoff_and_cannot_restore_a_route(
     }
     let resumed = plans.due(Role::DialOnly, &trust, &routes).unwrap();
     assert_eq!(resumed.route, address);
-    plans.wake();
-    assert!(plans.due(Role::DialOnly, &trust, &routes).is_none());
     assert!(plans.finished(&resumed));
     assert!(plans.peers[&peer].due.unwrap() >= Instant::now() + Duration::from_secs(2));
+    tokio::time::sleep_until(plans.peers[&peer].due.unwrap()).await;
+    let interrupted = plans.due(Role::DialOnly, &trust, &routes).unwrap();
+    for _ in 0..4 {
+        plans.wake();
+        assert!(plans.due(Role::DialOnly, &trust, &routes).is_none());
+    }
+    assert!(plans.finished(&interrupted));
+    let fresh = plans.due(Role::DialOnly, &trust, &routes).unwrap();
+    assert!(plans.finished(&fresh));
+    assert!(plans.peers[&peer].due.unwrap() >= Instant::now() + Duration::from_secs(8));
     routes.change_network();
     plans.invalidate();
     plans.wake();

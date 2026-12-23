@@ -91,12 +91,26 @@ async fn trace(mut status: device_link::Status) {
         let line = {
             let s = status.snapshot();
             format!(
-                "phase={:?} listening={} discovering={} connected={} error={:?}",
-                s.attempt.phase, s.listening, s.discovering, s.connected, s.last_error
+                "phase={:?} listening={} discovering={} connected={} connecting={} waiting={} error={:?}",
+                s.attempt.phase,
+                s.listening,
+                s.discovering,
+                s.connected,
+                s.trust
+                    .grants
+                    .iter()
+                    .filter(|g| s.is_connecting(g.pairing))
+                    .count(),
+                s.trust
+                    .grants
+                    .iter()
+                    .filter(|g| s.retry_scheduled(g.pairing))
+                    .count(),
+                s.last_error
             )
         };
         if line != last {
-            eprintln!("[reverie] device link {line}");
+            println!("[reverie] device link {line}");
             last = line;
         }
         if status.changed().await.is_err() {
@@ -141,12 +155,9 @@ pub(crate) fn suspend(app: &AppHandle) {
 /// Back in the foreground: the network may have changed while frozen, and
 /// hints from the saved routes lapse after ten minutes.
 pub(crate) fn wake(app: &AppHandle) {
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        if let Some(links) = app.try_state::<PhoneLinks>() {
-            links.node().wake();
-        }
-    });
+    if let Some(links) = app.try_state::<PhoneLinks>() {
+        links.node().wake();
+    }
 }
 
 const STOPPED: &str = "Device links stopped. Close and reopen Reverie to reconnect.";
