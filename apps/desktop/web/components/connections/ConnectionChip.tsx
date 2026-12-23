@@ -81,13 +81,13 @@ const chipClass = css({
   gap: '6px',
   padding: '2px 8px',
   borderRadius: '999px',
-  background: 'var(--surface-hover, rgba(0,0,0,0.05))',
+  background: 'var(--surface-2)',
   border: '1px solid var(--line-faint)',
   color: 'var(--text-2)',
   cursor: 'pointer',
   transition: 'background 120ms ease, color 120ms ease',
   '&:hover': {
-    background: 'var(--surface-hover-strong, rgba(0,0,0,0.08))',
+    background: 'var(--surface-3)',
     color: 'var(--text)',
   },
 });

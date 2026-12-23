@@ -215,7 +215,7 @@ const cardClass = css({
   gap: '12px',
   padding: '14px 16px',
   borderRadius: '14px',
-  background: 'var(--surface-1, rgba(255,255,255,0.85))',
+  background: 'var(--surface-1)',
   border: '1px solid var(--line)',
   boxShadow: '0 6px 22px rgba(20, 18, 14, 0.12)',
   backdropFilter: 'blur(14px)',
@@ -246,7 +246,7 @@ const routeClass = css({
 const sessionTagClass = css({
   padding: '2px 8px',
   borderRadius: '999px',
-  background: 'var(--surface-hover, rgba(0,0,0,0.05))',
+  background: 'var(--surface-2)',
 });
 const reasonClass = css({
   overflowWrap: 'anywhere',
@@ -265,13 +265,13 @@ const denyButtonClass = css({
   padding: '6px 14px',
   borderRadius: '999px',
   cursor: 'pointer',
-  '&:hover': { background: 'var(--surface-hover, rgba(0,0,0,0.04))' },
+  '&:hover': { background: 'var(--surface-2)' },
 });
 const allowButtonClass = css({
   appearance: 'none',
   border: '1px solid var(--text)',
   background: 'var(--text)',
-  color: 'var(--surface-0, white)',
+  color: 'var(--surface-1)',
   padding: '6px 14px',
   borderRadius: '999px',
   cursor: 'pointer',
@@ -280,7 +280,7 @@ const blockButtonClass = css({
   appearance: 'none',
   border: '1px solid currentColor',
   background: 'transparent',
-  color: 'var(--status-warning, #b03f1f)',
+  color: 'var(--bad)',
   padding: '6px 14px',
   borderRadius: '999px',
   cursor: 'pointer',

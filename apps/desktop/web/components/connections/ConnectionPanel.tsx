@@ -144,7 +144,7 @@ export function ConnectionPanel({
             <Typography
               as="span"
               variant="tiny"
-              tone="faint"
+              tone="muted"
               uppercase
               style={{ letterSpacing: '0.12em' }}
             >
@@ -167,17 +167,16 @@ export function ConnectionPanel({
           <Typography
             as="p"
             variant="smallBody"
-            tone="inherit"
+            tone="bad"
             selectable
             className={errorClass}
             role="alert"
-            style={{ color: 'var(--status-warning, #b03f1f)' }}
           >
             {error}
           </Typography>
         ) : null}
         {ordered.length === 0 ? (
-          <Typography as="p" variant="smallBody" tone="faint" className={emptyClass}>
+          <Typography as="p" variant="smallBody" tone="muted" className={emptyClass}>
             No connections yet for this session.
           </Typography>
         ) : (
@@ -240,7 +239,7 @@ function ConnectionHeader({ connection }: { connection: Connection }) {
         <Typography
           as="span"
           variant="tiny"
-          tone="inherit"
+          tone={connection.status === 'denied' ? 'bad' : 'muted'}
           uppercase
           className={statusPillClass}
           data-status={connection.status}
@@ -282,7 +281,7 @@ function Transcript({
       <Typography
         as="p"
         variant="caption"
-        tone="faint"
+        tone="muted"
         className={transcriptEmptyClass}
         style={{ fontStyle: 'italic' }}
       >
@@ -310,7 +309,7 @@ function Transcript({
                 >
                   {shortId(message.fromSession)}
                 </Typography>
-                <Typography as="span" variant="caption" tone="faint" aria-hidden>
+                <Typography as="span" variant="caption" tone="muted" aria-hidden>
                   {' → '}
                 </Typography>
                 <Typography
@@ -327,7 +326,7 @@ function Transcript({
             <Typography
               as="time"
               variant="caption"
-              tone="faint"
+              tone="muted"
               style={{ fontFamily: 'var(--font-mono)' }}
             >
               {message.sentAt}
@@ -361,7 +360,7 @@ function shortId(id: string): string {
 const backdropClass = css({
   position: 'fixed',
   inset: 0,
-  background: 'rgba(20, 18, 14, 0.45)',
+  background: 'color-mix(in srgb, var(--bg-deep) 55%, transparent)',
   display: 'grid',
   placeItems: 'center',
   zIndex: 10,
@@ -371,10 +370,10 @@ const panelClass = css({
   maxHeight: '80vh',
   display: 'grid',
   gridTemplateRows: 'auto 1fr',
-  background: 'var(--surface-0, white)',
+  background: 'var(--surface-1)',
   border: '1px solid var(--line)',
   borderRadius: '16px',
-  boxShadow: '0 24px 80px rgba(20, 18, 14, 0.35)',
+  boxShadow: 'var(--shadow)',
   overflow: 'hidden',
 });
 const panelHeaderClass = css({
@@ -427,13 +426,7 @@ const statusPillClass = css({
   padding: '2px 8px',
   borderRadius: '999px',
   border: '1px solid var(--line)',
-  color: 'var(--text-2)',
-  '&[data-status="open"]': {
-    color: 'var(--status-ok, #2f7a3f)',
-    borderColor: 'currentColor',
-  },
-  '&[data-status="closed"]': { opacity: 0.75 },
-  '&[data-status="denied"]': { color: 'var(--status-warning, #b03f1f)' },
+  '&[data-status="open"]': { borderColor: 'var(--good)' },
 });
 const topicLineClass = css({
   overflow: 'hidden',
@@ -456,7 +449,7 @@ const messageClass = css({
   padding: '10px 12px',
   border: '1px solid var(--line-faint)',
   borderRadius: '10px',
-  background: 'var(--surface-hover, rgba(0,0,0,0.03))',
+  background: 'var(--surface-2)',
 });
 const messageHeaderClass = css({
   display: 'flex',
@@ -472,7 +465,7 @@ const disconnectButtonClass = css({
   appearance: 'none',
   border: '1px solid currentColor',
   background: 'transparent',
-  color: 'var(--status-warning, #b03f1f)',
+  color: 'var(--bad)',
   padding: '6px 14px',
   borderRadius: '999px',
   cursor: 'pointer',
