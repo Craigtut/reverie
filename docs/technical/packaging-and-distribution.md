@@ -321,7 +321,7 @@ Run `npm run check` for the default build and `npm run test:device-link` for add
 - On Mac, copy `apps/desktop/src-tauri/target/release/bundle/macos/Reverie Dev.app` to `/Applications/Reverie Dev.app`. The build signs the local bundle ad hoc and verifies its helpers.
 - On Windows, run `Reverie Dev_<version>_x64-setup.exe` from `apps/desktop/src-tauri/target/release/bundle/nsis`. Keep the default install location under `%LOCALAPPDATA%\Reverie Dev`. The [manual Windows workflow](runtime/windows-release.md) can build the same package.
 
-Launch Mac Dev from Finder. On macOS, `open` passes the calling shell's environment to the app. A coding agent can set `NO_COLOR=1`, which then suppresses colors in every new terminal it launches through Reverie. For an automated launch from an agent shell, use `env -i HOME="$HOME" USER="$USER" PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/open -g "/Applications/Reverie Dev.app"`. Reattached agents keep their original environment. Check colors in a fresh session.
+Launch Mac Dev from Finder. On macOS, `open` passes the calling shell's environment to the app. For an automated launch from an agent shell, use `env -i HOME="$HOME" USER="$USER" PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/open -g "/Applications/Reverie Dev.app"`. New terminals drop the launcher's `NO_COLOR` setting unless the session explicitly sets it. Reattached agents keep their original environment. Check colors in a fresh session on the host and its viewers.
 
 Open Reverie Dev on both computers. Use **Settings → Devices → Add a device**.
 

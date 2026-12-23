@@ -402,6 +402,9 @@ pub fn command_builder(spec: &CommandSpec) -> CommandBuilder {
 }
 
 fn apply_terminal_env_defaults(command: &mut CommandBuilder, spec: &CommandSpec) {
+    // Agent shells can launch Reverie with NO_COLOR set for their own output.
+    // Each PTY is a new terminal. Explicit session settings are applied next.
+    command.env_remove("NO_COLOR");
     if !spec.env.contains_key("TERM") {
         command.env("TERM", "xterm-256color");
     }
@@ -466,8 +469,20 @@ mod tests {
     }
 
     #[test]
+    fn terminal_defaults_drop_inherited_no_color() {
+        let spec = CommandSpec::new("cortex", "/tmp/reverie");
+        let mut builder = CommandBuilder::new(&spec.program);
+        builder.env("NO_COLOR", "1");
+
+        apply_terminal_env_defaults(&mut builder, &spec);
+
+        assert_eq!(builder.get_env("NO_COLOR"), None);
+    }
+
+    #[test]
     fn command_builder_preserves_explicit_terminal_env_overrides() {
         let mut command = CommandSpec::new("cortex", "/tmp/reverie");
+        command.env.insert("NO_COLOR".to_owned(), "1".to_owned());
         command.env.insert("TERM".to_owned(), "vt100".to_owned());
         command
             .env
@@ -477,6 +492,7 @@ mod tests {
             .insert("TERM_PROGRAM".to_owned(), "CustomTerm".to_owned());
         let builder = command_builder(&command);
 
+        assert_eq!(builder.get_env("NO_COLOR"), Some("1".as_ref()));
         assert_eq!(builder.get_env("TERM"), Some("vt100".as_ref()));
         assert_eq!(builder.get_env("COLORTERM"), Some("false".as_ref()));
         assert_eq!(builder.get_env("TERM_PROGRAM"), Some("CustomTerm".as_ref()));
