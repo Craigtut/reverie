@@ -1,6 +1,7 @@
 import { BookmarkSimple } from '@phosphor-icons/react';
 import type { MouseEvent } from 'react';
 import type { CellSessionState } from '../../domain';
+import { useDevice } from '../../services/device';
 import { css } from '../../styled-system/css';
 import { AgentGlyph, StateCell } from '../glyphs';
 import { Typography } from '../primitives/Typography';
@@ -118,14 +119,26 @@ export function PreviewRow({
   detail: string;
   indicator: React.ReactNode;
 }) {
+  const { touch } = useDevice();
   return (
-    <div className={row} data-preview="">
+    <div className={touch ? row : desktopPreview} data-preview="">
       <AgentGlyph kind={kind} state="unknown" />
-      <span className={text}>
-        <Typography variant="bodyAlt" className={label}>
+      <span className={touch ? text : desktopText}>
+        <Typography
+          variant={touch ? 'bodyAlt' : 'smallBody'}
+          className={touch ? label : undefined}
+          truncate={!touch}
+          title={title}
+        >
           {title}
         </Typography>
-        <Typography variant="caption" tone="muted" className={label}>
+        <Typography
+          variant="caption"
+          tone="muted"
+          className={touch ? label : undefined}
+          truncate={!touch}
+          title={detail}
+        >
           {detail}
         </Typography>
       </span>
@@ -133,3 +146,12 @@ export function PreviewRow({
     </div>
   );
 }
+
+const desktopPreview = css({
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+  padding: '4px 10px',
+  '& > svg, & > span:first-child': { flexShrink: 0, color: 'var(--text-3)' },
+});
+const desktopText = css({ flex: 1, minWidth: 0 });

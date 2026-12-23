@@ -25,10 +25,6 @@ export function viewerFixtureEnabled() {
   return device === 'phone' || device === 'tablet' || params.has('paired');
 }
 
-function startsUnpaired() {
-  return new URLSearchParams(window.location.search).get('paired') === 'none';
-}
-
 const VIEWER_COMMANDS = new Set([
   'peer_state',
   'peer_command',
@@ -229,6 +225,31 @@ function savedDesktop(phase: 'connecting' | 'offline'): PeerDevice {
   return { id, name, phase };
 }
 
+function pairedDevices(paired: string | null): PeerDevice[] {
+  switch (paired) {
+    case 'none':
+      return [];
+    case 'saved':
+    case 'refreshing':
+      return [savedDesktop(paired === 'refreshing' ? 'connecting' : 'offline')];
+    case 'incompatible':
+      return [
+        {
+          ...workstation(),
+          phase: 'incompatible',
+          error: 'Update both devices to the same version.',
+        },
+      ];
+    case 'connecting':
+      return [{ ...workstation(), phase: 'connecting' }];
+    case 'offline':
+    case 'retrying':
+      return [{ ...workstation(), retryScheduled: paired === 'retrying' }];
+    default:
+      return [demoDesktop(), demoLaptop(), workstation()];
+  }
+}
+
 function current(): PeerState {
   const paired = new URLSearchParams(window.location.search).get('paired');
   state ??= {
@@ -238,19 +259,7 @@ function current(): PeerState {
         ? 'Demo PC'
         : 'This device',
     discovering: paired === 'offline',
-    devices: startsUnpaired()
-      ? []
-      : paired === 'saved' || paired === 'refreshing'
-        ? [savedDesktop(paired === 'refreshing' ? 'connecting' : 'offline')]
-        : paired === 'connecting' || paired === 'offline' || paired === 'retrying'
-          ? [
-              {
-                ...workstation(),
-                phase: paired === 'connecting' ? 'connecting' : 'offline',
-                retryScheduled: paired === 'retrying',
-              },
-            ]
-          : [demoDesktop(), demoLaptop(), workstation()],
+    devices: pairedDevices(paired),
   };
   return state;
 }

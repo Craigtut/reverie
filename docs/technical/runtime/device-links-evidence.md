@@ -1065,6 +1065,14 @@ A paired viewer can [take control](connections.md#live-terminal-control) of the 
 - All 692 frontend tests passed. The browser harness showed saved names and Retry on the Windows layout at 1280 px. The Home indicator matched the dashboard with one remote request and with four requests across local and remote work. Resizing a paired window from 1120 to 760 to 390 px and back preserved the saved list. Recent and a topic fit at 360 px.
 - An Android debug APK built. Locked Cargo checks passed for the iOS simulator app and the Windows x64 MSVC target of the shared `reverie-link` crate. The latter used Clang and Zig's Windows C headers on macOS. It did not build or run the Windows desktop app. No physical device or cross-machine restart trial ran.
 
+## Desktop connection notices
+
+2026-12-21. The [independent review](device-links-desktop-status-review.md) found one wrapping issue, now fixed. The frontend build and all 697 unit tests passed.
+
+- In Chrome, `?fixture=workingset&paired=incompatible` showed the full update message in a 48 px notice at a 302 px sidebar width. A long device name left Retry accessible at 220, 288 and 560 px. Keyboard retry returned to live work.
+- With `paired=saved`, desktop preview rows measured 44 px. Phone and tablet previews kept their 74 px minimum and 44 px Retry target. Expanding a saved topic exposed no session controls. Retry restored the fixture workspace.
+- These checks used the browser harness in light and dark themes. They do not establish native connectivity.
+
 ## Startup and wake
 
 2026-12-22. [Independent review and correction](device-links-wake-review.md).
