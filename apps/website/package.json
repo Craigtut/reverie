@@ -26,7 +26,7 @@
     "zustand": "^5.0.14"
   },
   "devDependencies": {
-    "@pandacss/dev": "^1.11.3",
+    "@pandacss/dev": "^2.8.0",
     "@types/node": "^24.19.5",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
