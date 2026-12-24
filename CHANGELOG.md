@@ -7,9 +7,29 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-24
+
+If you pair devices, update each of them to 0.9.4.
+
+### Added
+
+- On a phone or tablet, hold a word in the terminal to select it, drag the handles to adjust the selection, then choose Copy. Tap a web address to open it on the device, or hold it for Open and Copy link.
+- On a phone or tablet, tapping the prompt box in Claude Code, Codex or Cortex Code opens the keyboard.
+
+### Changed
+
+- When an update can't keep running agents alive, Reverie offers to stop them and update. Cancel leaves the agents running and the download ready. Previously the update had to wait until you quit.
+- Paired device notices and saved workspace rows are more compact in the desktop sidebar.
+- Releases also carry the installers under fixed names, `Reverie_aarch64.dmg` and `Reverie_x64-setup.exe`, for direct download links.
+- The source for runreverie.com lives in this repository, with user guides and a changelog. Publishing a release deploys the site.
+
 ### Fixed
 
 - On macOS, Claude Code sessions settle when Claude finishes. The listener for local messages kept them marked as working.
+- Paired devices can reconnect after sleep or a restart. Retries to a sleeping device no longer block its own connection when it returns, and the viewer refreshes as soon as you come back to it.
+- The add buttons for projects and topics stay visible on touch devices, including a tablet with a trackpad.
+- The Connections panel, session chip and connection request banner follow the light and dark themes.
+- Agent terminals keep their colors when Reverie is launched from a shell that sets `NO_COLOR`. A value set for the session still applies.
 
 ## [0.9.3] - 2026-12-20
 

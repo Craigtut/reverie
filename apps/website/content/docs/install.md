@@ -67,6 +67,8 @@ Reverie updates itself on both Mac and Windows. Open **Settings > General** and 
 
 The Reverie icon in the menu bar (Mac) or system tray (Windows) also shows **Relaunch to update** when an update is staged. An update that is ready also installs when you quit Reverie.
 
+Reverie keeps your running agents going through an update when it can. If it has to stop them, it asks first. Select **Stop agents and update** to go ahead, or **Cancel** to keep working and update later. You can resume saved conversations when Reverie reopens.
+
 Some releases ask you to finish active work and quit Reverie before you install them. The [release notes](https://github.com/Craigtut/reverie/releases/latest) say so when that applies.
 
 If you pair computers or use a mobile app, every device must run the same Reverie version. Update them together. See [Use Reverie on several computers](devices.md).

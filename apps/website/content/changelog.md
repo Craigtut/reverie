@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.9.4
+
+Claude Code sessions on a Mac no longer look busy after Claude has finished, and the terminal is easier to use from a phone or tablet.
+
+If you pair devices, update each of them to 0.9.4.
+
+### What's new
+
+- On a phone or tablet, hold a word in the terminal to select it, drag the handles to adjust, then choose Copy. Tap a web address to open it on your device, or hold it to copy the link.
+- On a phone or tablet, tap the prompt box in Claude Code, Codex or Cortex Code to open the keyboard.
+- When an update can't keep your running agents alive, Reverie offers to stop them and update right away. Choose Cancel to keep working and update later.
+- In the desktop sidebar, notices about paired devices and their saved sessions take up less space.
+
+### Fixes
+
+- On a Mac with Agent messaging on, Claude Code sessions stayed marked as working after Claude finished. They now settle as they should. A session that is already stuck clears after its next turn.
+- Paired devices reconnect more reliably after one of them sleeps or restarts.
+- The plus buttons for adding topics and sessions stay visible on touch devices, including a tablet with a trackpad.
+- The Connections panel and connection requests are readable in both light and dark themes.
+- Agent terminals keep their colors when you launch Reverie from a shell that turns color off with `NO_COLOR`.
+
 ## 0.9.3
 
 Messages between agents reach Claude Code and Codex more reliably, and you can see why a message is still waiting.
