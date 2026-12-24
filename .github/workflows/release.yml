@@ -238,11 +238,11 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --ignore-scripts
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: Reverie-Windows-x64-unsigned
           path: windows
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: macos-arm64
           path: mac
@@ -253,7 +253,7 @@ jobs:
         run: |
           node scripts/changelog-extract.mjs "$RELEASE_TAG" > notes.md
           GITHUB_REF_NAME="$RELEASE_TAG" node scripts/release-feed.mjs
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: needs.android.result == 'success'
         with:
           name: android-arm64-unsigned
