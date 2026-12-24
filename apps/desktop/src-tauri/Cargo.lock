@@ -6094,7 +6094,7 @@ dependencies = [
 
 [[package]]
 name = "reverie-core"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "device-link",
@@ -6118,7 +6118,7 @@ dependencies = [
 
 [[package]]
 name = "reverie-desktop"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6176,7 +6176,7 @@ dependencies = [
 
 [[package]]
 name = "reverie-link"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "device-link",
@@ -6194,7 +6194,7 @@ dependencies = [
 
 [[package]]
 name = "reverie-peer"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "device-link",
  "semver",
@@ -6206,7 +6206,7 @@ dependencies = [
 
 [[package]]
 name = "reverie-persistence"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "reverie-core",
  "rusqlite",
@@ -6217,7 +6217,7 @@ dependencies = [
 
 [[package]]
 name = "reverie-speech"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "cpal",
  "fluidaudio-rs",

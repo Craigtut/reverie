@@ -3912,7 +3912,7 @@ dependencies = [
 
 [[package]]
 name = "reverie-link"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "device-link",
@@ -3930,7 +3930,7 @@ dependencies = [
 
 [[package]]
 name = "reverie-mobile"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "block2",
@@ -3954,7 +3954,7 @@ dependencies = [
 
 [[package]]
 name = "reverie-peer"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "device-link",
  "semver",
