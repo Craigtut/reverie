@@ -1,6 +1,9 @@
 //! Read-only status recovery for Claude's supported `agents --json` surface.
 //! Hooks retain completion and permission details. A snapshot only repairs a
 //! changed status; an absent session or unknown value carries no evidence.
+//! Claude also reports `busy` while any background task runs, including the
+//! inbox listener Reverie attaches for the life of a session. So `busy` only
+//! counts when the hooks say the agent has work of its own.
 
 use crate::activity::{ActivityState, ActivityStatus};
 use anyhow::{Context, Result, bail};
@@ -30,7 +33,12 @@ impl ClaudeSessionStatus {
         if self.kind != "interactive" || self.session_id != previous.session_id {
             return None;
         }
-        let status = match self.status.as_str() {
+        let in_flight = previous.has_work_in_flight();
+        let reported = match self.status.as_str() {
+            "busy" if !in_flight => "idle",
+            other => other,
+        };
+        let status = match reported {
             "busy" => ActivityStatus::Working,
             // Claude does not distinguish interruption from completion here.
             // Only Stop certifies a new result ready for review.
@@ -77,6 +85,8 @@ impl ClaudeSessionStatus {
             awaiting_permission: None,
             last_error: None,
             final_exit: None,
+            // A poll sees only the status, so what the hooks knew carries over.
+            work_in_flight: (status != ActivityStatus::Idle).then_some(in_flight),
         })
     }
 }
@@ -100,9 +110,15 @@ pub fn normalize_rest(
                 state = old.clone();
                 if exit.is_some() {
                     state.final_exit = exit;
+                    state.work_in_flight = None;
                 }
             } else {
                 state.status = ActivityStatus::Idle;
+                // Coming to rest does not stop background work from an earlier
+                // turn. Process exit does.
+                if state.final_exit.is_none() {
+                    state.work_in_flight = old.work_in_flight;
+                }
             }
         } else {
             state.status = ActivityStatus::Idle;
@@ -182,6 +198,7 @@ mod tests {
             awaiting_permission: None,
             last_error: None,
             final_exit: None,
+            work_in_flight: None,
         }
     }
     fn snapshot(status: &str, waiting_for: Option<&str>) -> ClaudeSessionStatus {
@@ -202,6 +219,77 @@ mod tests {
             .unwrap();
         assert_eq!(update.status, ActivityStatus::Idle);
         assert!(snapshot("idle", None).reconcile(&update, "later").is_none());
+    }
+    #[test]
+    fn busy_without_known_work_never_reopens_a_resting_session() {
+        for status in [
+            ActivityStatus::Idle,
+            ActivityStatus::AwaitingInput,
+            ActivityStatus::Done,
+            ActivityStatus::Error,
+        ] {
+            assert!(
+                snapshot("busy", None)
+                    .reconcile(&previous(status), "later")
+                    .is_none()
+            );
+        }
+    }
+    #[test]
+    fn busy_resumes_a_session_waiting_on_its_own_background_work() {
+        let mut stopped = previous(ActivityStatus::AwaitingInput);
+        stopped.work_in_flight = Some(true);
+        let working = snapshot("busy", None).reconcile(&stopped, "later").unwrap();
+        assert_eq!(working.status, ActivityStatus::Working);
+
+        // Claude's idle reminder leaves a background command running.
+        let rested = normalize_rest(Some(&working), previous(ActivityStatus::Idle), false);
+        assert_eq!(rested.status, ActivityStatus::Idle);
+        assert!(rested.has_work_in_flight());
+
+        // The next turn's Stop is the current word on what is still running.
+        let settled = normalize_rest(
+            Some(&working),
+            previous(ActivityStatus::AwaitingInput),
+            false,
+        );
+        assert!(
+            snapshot("busy", None)
+                .reconcile(&settled, "later")
+                .is_none()
+        );
+    }
+    #[test]
+    fn process_exit_ends_background_work() {
+        for status in [ActivityStatus::Working, ActivityStatus::AwaitingInput] {
+            let mut old = previous(status);
+            old.work_in_flight = Some(true);
+            let mut exited = previous(ActivityStatus::Done);
+            exited.final_exit = Some(crate::activity::FinalExit {
+                code: Some(0),
+                signal: None,
+                reason: crate::activity::ExitReason::Eof,
+            });
+            let state = normalize_rest(Some(&old), exited, false);
+            assert!(state.final_exit.is_some());
+            assert!(!state.has_work_in_flight());
+        }
+    }
+    #[test]
+    fn a_dialog_opened_at_rest_returns_to_rest_when_closed() {
+        let open = snapshot("waiting", Some("dialog open"))
+            .reconcile(&previous(ActivityStatus::AwaitingInput), "later")
+            .unwrap();
+        assert_eq!(open.status, ActivityStatus::AwaitingResponse);
+        let closed = snapshot("busy", None).reconcile(&open, "later").unwrap();
+        assert_eq!(closed.status, ActivityStatus::Idle);
+    }
+    #[test]
+    fn an_answered_permission_returns_to_work() {
+        let resumed = snapshot("busy", None)
+            .reconcile(&previous(ActivityStatus::AwaitingPermission), "later")
+            .unwrap();
+        assert_eq!(resumed.status, ActivityStatus::Working);
     }
     #[test]
     fn idle_poll_preserves_a_completed_result() {
@@ -282,7 +370,7 @@ mod tests {
         );
         assert_eq!(
             parsed[1]
-                .reconcile(&previous(ActivityStatus::Idle), "later")
+                .reconcile(&previous(ActivityStatus::AwaitingPermission), "later")
                 .unwrap()
                 .status,
             ActivityStatus::Working

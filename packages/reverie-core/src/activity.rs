@@ -41,6 +41,22 @@ pub struct ActivityState {
     pub last_error: Option<ActivityError>,
     #[serde(default)]
     pub final_exit: Option<FinalExit>,
+    /// Whether the CLI has work of its own when `status` alone would mislead:
+    /// a turn can end with subagents still running, and a dialog can open with
+    /// no turn at all. `None` means the status speaks for itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_in_flight: Option<bool>,
+}
+
+impl ActivityState {
+    pub fn has_work_in_flight(&self) -> bool {
+        self.work_in_flight.unwrap_or(matches!(
+            self.status,
+            ActivityStatus::Working
+                | ActivityStatus::AwaitingPermission
+                | ActivityStatus::AwaitingResponse
+        ))
+    }
 }
 
 /// Top-level activity status. Maps directly to the visual states Reverie shows

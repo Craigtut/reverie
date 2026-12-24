@@ -7,6 +7,7 @@ use crate::activity::{
     ExitReason, FinalExit, PermissionRequest, TurnStatus,
 };
 use crate::activity_source::{ActivityUpdate, Fidelity, SessionKey};
+use crate::bridge_protocol::INBOX_MONITOR_DESCRIPTION;
 use crate::domain::SessionId;
 use crate::time::now_iso8601;
 use serde::Deserialize;
@@ -159,6 +160,17 @@ pub(super) fn claude_notification_status(
     }
 }
 
+/// Whether Claude left tasks running at `Stop`, not counting the inbox listener
+/// Reverie attaches. Each task wakes Claude when it ends, which produces another
+/// `Stop` with a current list. Read leniently so a new shape cannot lose `Stop`.
+fn has_background_work(payload: &Value) -> bool {
+    payload["background_tasks"].as_array().is_some_and(|tasks| {
+        tasks.iter().any(|task| {
+            task["type"] != "monitor" || task["description"] != INBOX_MONITOR_DESCRIPTION
+        })
+    })
+}
+
 fn translate_claude(
     reverie_session_id: SessionId,
     payload: &Value,
@@ -255,20 +267,12 @@ fn translate_claude(
                 )
             }
         }
-        // The tool finished; clear the active tool but stay Working until the
-        // turn's Stop arrives. (For an asking tool this is the answer landing,
-        // which correctly moves us off AwaitingResponse back to Working.)
-        "SessionStart" => build_simple_state(
-            &session_id,
-            timestamp,
-            sequence,
-            cwd,
-            if envelope.source.as_deref() == Some("compact") {
-                ActivityStatus::Working
-            } else {
-                ActivityStatus::Idle
-            },
-        ),
+        // Compaction restarts the context, not the turn. Mid-turn the session is
+        // already Working, and `/compact` at the prompt sends no Stop afterwards.
+        "SessionStart" if envelope.source.as_deref() == Some("compact") => return None,
+        "SessionStart" => {
+            build_simple_state(&session_id, timestamp, sequence, cwd, ActivityStatus::Idle)
+        }
         "Elicitation" => build_simple_state(
             &session_id,
             timestamp,
@@ -282,6 +286,9 @@ fn translate_claude(
         "PostToolUseFailure" if envelope.is_interrupt => {
             build_simple_state(&session_id, timestamp, sequence, cwd, ActivityStatus::Idle)
         }
+        // The tool finished; clear the active tool but stay Working until the
+        // turn's Stop arrives. (For an asking tool this is the answer landing,
+        // which correctly moves us off AwaitingResponse back to Working.)
         "PostToolUse" | "PostToolUseFailure" | "ElicitationResult" | "UserPromptSubmit" => {
             build_simple_state(
                 &session_id,
@@ -291,13 +298,16 @@ fn translate_claude(
                 ActivityStatus::Working,
             )
         }
-        "Stop" => build_simple_state(
-            &session_id,
-            timestamp,
-            sequence,
-            cwd,
-            ActivityStatus::AwaitingInput,
-        ),
+        "Stop" => ActivityState {
+            work_in_flight: has_background_work(payload).then_some(true),
+            ..build_simple_state(
+                &session_id,
+                timestamp,
+                sequence,
+                cwd,
+                ActivityStatus::AwaitingInput,
+            )
+        },
         "StopFailure" => build_state_error(
             &session_id,
             timestamp,
@@ -320,8 +330,7 @@ fn translate_claude(
 
     // SessionStart is the boundary at which a resumed/cleared conversation can
     // arrive under a new native id; the correlator uses it to re-point identity.
-    let session_boundary =
-        envelope.hook_event_name == "SessionStart" && envelope.source.as_deref() != Some("compact");
+    let session_boundary = envelope.hook_event_name == "SessionStart";
 
     // A finished session's counter can be reclaimed, bounding the sequences map.
     if envelope.hook_event_name == "SessionEnd" {
@@ -465,6 +474,7 @@ fn build_simple_state(
         awaiting_permission: None,
         last_error: None,
         final_exit: None,
+        work_in_flight: None,
     }
 }
 
@@ -515,6 +525,7 @@ fn build_codex_turn_state(
         awaiting_permission: None,
         last_error: None,
         final_exit: None,
+        work_in_flight: None,
     }
 }
 
@@ -569,6 +580,7 @@ fn build_state_working_tool(
         awaiting_permission: None,
         last_error: None,
         final_exit: None,
+        work_in_flight: None,
     }
 }
 
@@ -602,6 +614,7 @@ fn build_state_awaiting_permission(
         }),
         last_error: None,
         final_exit: None,
+        work_in_flight: None,
     }
 }
 
@@ -630,6 +643,7 @@ fn build_state_error(
             occurred_at: timestamp,
         }),
         final_exit: None,
+        work_in_flight: None,
     }
 }
 
@@ -656,6 +670,7 @@ fn build_state_done(
             signal: None,
             reason,
         }),
+        work_in_flight: None,
     }
 }
 
@@ -698,22 +713,45 @@ mod tests {
                 ActivityStatus::Idle
             );
         }
-        let update = translate_claude(
-            SessionId::from_bytes([1; 16]),
-            &json!({"session_id":"s", "hook_event_name":"SessionStart", "source":"compact"}),
-            &Mutex::new(HashMap::new()),
-        )
-        .unwrap();
-        let ActivityUpdate::State {
-            state,
-            session_boundary,
-            ..
-        } = update
-        else {
-            panic!("state")
+        // Neither ends a live turn nor reopens a session resting at the prompt.
+        assert!(
+            translate_claude(
+                SessionId::from_bytes([1; 16]),
+                &json!({"session_id":"s", "hook_event_name":"SessionStart", "source":"compact"}),
+                &Mutex::new(HashMap::new()),
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn stop_reports_background_work_except_the_inbox_listener() {
+        let listener = json!({
+            "id":"m", "type":"monitor", "status":"running",
+            "description":INBOX_MONITOR_DESCRIPTION, "command":"exec 'reverie-bridge' --monitor"
+        });
+        let stopped = |tasks: Value| {
+            let state = state(
+                json!({"session_id":"s", "hook_event_name":"Stop", "background_tasks":tasks}),
+            );
+            assert_eq!(state.status, ActivityStatus::AwaitingInput);
+            state.has_work_in_flight()
         };
-        assert_eq!(state.status, ActivityStatus::Working);
-        assert!(!session_boundary);
+        assert!(!stopped(json!([])));
+        assert!(!stopped(json!([listener])));
+        assert!(!stopped(json!(null)));
+        assert!(stopped(
+            json!([listener, {"type":"subagent", "description":"Review"}])
+        ));
+        assert!(stopped(
+            json!([{"type":"shell", "description":"npm run dev"}])
+        ));
+        // A monitor the agent started is its own work.
+        assert!(stopped(
+            json!([listener, {"type":"monitor", "description":"Watch CI"}])
+        ));
+        // Older CLIs send no list.
+        assert!(!state(json!({"session_id":"s", "hook_event_name":"Stop"})).has_work_in_flight());
     }
 
     #[test]

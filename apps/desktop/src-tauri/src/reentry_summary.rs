@@ -506,6 +506,7 @@ mod tests {
                 occurred_at: "t".to_owned(),
             }),
             final_exit: None,
+            work_in_flight: None,
         }
     }
 

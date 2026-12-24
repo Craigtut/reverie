@@ -166,8 +166,8 @@ single consumer of `ActivityUpdate`. It:
 The launch path publishes an `idle` baseline before spawning a resumed CLI and
 resets Codex reduction at that boundary. Records older than the launch cannot
 replay as live work. The existing timeline is preserved. Claude and Codex
-`SessionStart` also mean idle, except a compaction event, which keeps the current
-turn alive and does not rebind identity.
+`SessionStart` also mean idle, except a compaction event, which leaves the turn
+as it was and does not rebind identity.
 
 The frontend store applies activity and its timeline atomically. Rejecting a
 stale event also rejects its timeline, so status and dashboard ordering agree.
@@ -190,6 +190,15 @@ Claude:
   hook detail when status agrees, and cannot overwrite a hook received during
   the query. Missing sessions, unknown values, and command failures change no
   state. Queries have time/output bounds and retry backoff.
+- Claude reports `busy` while any background task runs, even at the prompt. That
+  includes the [inbox listener](inter-agent-connections.md#how-automatic-delivery-works)
+  Reverie attaches for the life of a session, so `busy` alone proves nothing. It
+  counts only when hooks show a live turn, or when the last `Stop` listed a
+  background task other than the listener. Otherwise the poll reads it as `idle`.
+  Each task wakes Claude when it ends, so another `Stop` follows with a current
+  list. Verified against Claude Code 2.1.357.
+- `/compact` at the prompt sends no `Stop`. Its `SessionStart` changes no state,
+  so a resting session stays at rest and a live turn stays live.
 - Interactive `idle` does not distinguish an interrupted turn from a completed
   one. Recovery therefore reports neutral idle; only `Stop` creates a new review
   result. Repeated idle notifications preserve an existing completion timestamp.

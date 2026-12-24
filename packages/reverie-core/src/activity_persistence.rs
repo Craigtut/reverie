@@ -166,6 +166,7 @@ impl ActivityPersistence {
             awaiting_permission: None,
             last_error: None,
             final_exit: None,
+            work_in_flight: None,
         };
         session.latest_activity = Some(state.clone());
         self.repo.upsert_session(&session)?;

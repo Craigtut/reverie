@@ -277,6 +277,7 @@ mod tests {
             awaiting_permission: None,
             last_error: None,
             final_exit: None,
+            work_in_flight: None,
         }
     }
 

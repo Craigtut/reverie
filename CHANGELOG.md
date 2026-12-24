@@ -7,6 +7,10 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+### Fixed
+
+- On macOS, Claude Code sessions settle when Claude finishes. The listener for local messages kept them marked as working.
+
 ## [0.9.3] - 2026-12-20
 
 Finish active work and quit Reverie to install this update. Resume your sessions afterward to pick up the new messaging behavior.

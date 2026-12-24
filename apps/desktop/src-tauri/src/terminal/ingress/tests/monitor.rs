@@ -1,10 +1,13 @@
 //! Installed CLI test. A synthetic sender reaches a blank Claude terminal via
 //! the host proxy. Both the model and the agent homes are isolated fixtures.
+//! The listener makes Claude report `busy` forever, so this also checks that a
+//! finished turn settles and stays settled.
 use super::*;
 use anyhow::ensure;
 use reverie_core::{
-    TerminalSpawnSpec,
+    ActivityState, ActivityStatus, TerminalSpawnSpec,
     agents::CommandSpec,
+    claude_activity::ClaudeSessionStatus,
     connection_service::{RequestOutcome, WakeStatus},
     hook_config::{hook_url, write_claude_settings},
     hook_server::start_hook_server_with,
@@ -13,6 +16,69 @@ use reverie_core::{
 use serde_json::json;
 use std::fs;
 use std::time::Instant;
+
+/// One finished assistant turn, streamed the way Claude Code expects it.
+fn finished_turn() -> tiny_http::Response<std::io::Cursor<Vec<u8>>> {
+    let body: String = [
+        json!({"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant",
+            "model":"test","content":[],"stop_reason":null,"stop_sequence":null,
+            "usage":{"input_tokens":1,"output_tokens":1}}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},
+            "usage":{"output_tokens":1}}),
+        json!({"type":"message_stop"}),
+    ]
+    .iter()
+    .map(|event| {
+        let name = event["type"].as_str().unwrap_or_default();
+        format!("event: {name}\ndata: {event}\n\n")
+    })
+    .collect();
+    let header = tiny_http::Header::from_bytes("Content-Type", "text/event-stream").unwrap();
+    tiny_http::Response::from_string(body).with_header(header)
+}
+
+/// Wait for the turn to end, then ask Claude itself what the poll would see.
+fn assert_settles(hooks: &HookServerHandle, home: &Path, cwd: &Path) -> Result<()> {
+    let until = Instant::now() + Duration::from_secs(10);
+    let stopped = loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if let ActivityUpdate::State { state, .. } = hooks.events.recv_timeout(left)?
+            && state.status == ActivityStatus::AwaitingInput
+        {
+            break state;
+        }
+    };
+    ensure!(
+        !stopped.has_work_in_flight(),
+        "The listener counted as work"
+    );
+    let output = std::process::Command::new("claude")
+        .args(["agents", "--json"])
+        .env("CLAUDE_CONFIG_DIR", home)
+        .current_dir(cwd)
+        .output()?;
+    let sessions: Vec<ClaudeSessionStatus> = serde_json::from_slice(&output.stdout)?;
+    let session = sessions
+        .iter()
+        .find(|s| s.session_id == stopped.session_id)
+        .ok_or_else(|| anyhow::anyhow!("Claude did not list the session"))?;
+    ensure!(session.reconcile(&stopped, "later").is_none(), "Reopened");
+    // Claude does say `busy` here. The same answer resumes real background work.
+    let waiting = ActivityState {
+        work_in_flight: Some(true),
+        ..stopped
+    };
+    ensure!(
+        session
+            .reconcile(&waiting, "later")
+            .is_some_and(|s| s.status == ActivityStatus::Working),
+        "Claude no longer reports busy for the listener"
+    );
+    Ok(())
+}
 
 #[test]
 #[ignore = "requires installed Claude Code and the debug bridge"]
@@ -150,7 +216,7 @@ fn managed_terminal_accepts_monitor_mail() -> Result<()> {
         {
             let mut body = String::new();
             request.as_reader().read_to_string(&mut body)?;
-            let _ = request.respond(tiny_http::Response::empty(400));
+            let _ = request.respond(finished_turn());
             if body.contains(needle) {
                 ensure!(body.contains("task-notification") && body.contains("reveriePeerMessages"));
                 ensure!(!body.contains("Call the Reverie inbox tool"));
@@ -166,6 +232,7 @@ fn managed_terminal_accepts_monitor_mail() -> Result<()> {
             svc.wake_status(&first[0])?,
             WakeStatus::HandedOff { .. }
         ));
+        assert_settles(&hooks, &home, &dir)?;
         host.detach();
         svc.send_message(a, connection_id, "fixture mail 456", "later")?;
         // Stay offline through the cooldown so the monitor must reconnect.

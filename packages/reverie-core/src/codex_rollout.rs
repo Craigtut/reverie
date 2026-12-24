@@ -505,6 +505,7 @@ impl CodexRolloutFold {
             awaiting_permission: self.pending_escalation.clone(),
             last_error: self.last_error.clone(),
             final_exit: None,
+            work_in_flight: None,
         })
     }
 }

@@ -36,6 +36,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Names the inbox listener Reverie attaches to Claude Code. Claude repeats it
+/// in its list of running tasks, which is how activity tracking tells the
+/// listener apart from work the agent started.
+pub const INBOX_MONITOR_DESCRIPTION: &str = "Incoming Reverie peer messages";
+
 use crate::connection::{Connection, ConnectionId, ConnectionMessage, MessageId, RequestId};
 use crate::connection_service::{PeerScope, PeerView, RequestOutcome, SessionAddress, WaitOutcome};
 use crate::domain::SessionId;

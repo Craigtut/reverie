@@ -2,7 +2,7 @@
 //! out of command lines and preserve user-configured approval rules.
 use crate::bridge_installer::*;
 use anyhow::{Result, ensure};
-use reverie_core::{AgentKind, agents::CommandSpec};
+use reverie_core::{AgentKind, agents::CommandSpec, bridge_protocol::INBOX_MONITOR_DESCRIPTION};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -160,7 +160,7 @@ pub(super) fn attach_monitor(command: &mut CommandSpec, dir: &Path, helper: &Pat
     let plugin = json!({
         "name":"reverie-mail","version":env!("CARGO_PKG_VERSION"),
         "experimental":{"monitors":[{
-            "name":"inbox","description":"Incoming Reverie peer messages",
+            "name":"inbox","description":INBOX_MONITOR_DESCRIPTION,
             "command":format!("exec '{quoted}' --monitor"),"when":"always"
         }]}
     });
