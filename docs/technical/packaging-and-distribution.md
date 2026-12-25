@@ -218,28 +218,18 @@ static-link option, then revisit.
 
 The [Windows installer](runtime/windows-release.md) is an x64 NSIS package without Authenticode. Build it on Windows with `npm run bundle` or select the installer option in the manual workflow. The release workflow signs that same installer with the Tauri update key and adds it to the shared feed. An installed copy with the updater enabled can check, download and apply a release just like the Mac app. Older Windows builds with the updater disabled require one manual upgrade.
 
-## On-device speech (Swift build, runtime model, microphone)
+## On-device speech
 
-The `reverie-speech` crate's `asr` feature pulls `fluidaudio-rs`, whose build
-script runs `swift build -c release` to compile a Swift `FluidAudioBridge` over
-CoreML. Unlike Ghostty this **static-links** into the executable, so there is no
-dylib to stage or bundle. Three consequences for packaging:
+The `reverie-speech` crate builds a static Swift bridge to FluidAudio on
+Apple devices. Use Swift 6.2 or newer with SwiftPM trait support. The desktop
+build scripts include `-rpath /usr/lib/swift` for the system Swift runtime.
+Windows and Android build transcribe.cpp with CMake and a C++ compiler.
+Standard Windows builds use the CPU and need no Vulkan loader.
 
-- **Swift toolchain at build time.** Xcode Command Line Tools must be present
-  (`swift` resolves from there; the desktop `build.rs` preflights it). CI macOS
-  runners already have it.
-- **Swift runtime rpath.** The static bridge references the OS Swift runtime
-  (`@rpath/libswift_Concurrency.dylib`, etc.), which lives in `/usr/lib/swift`
-  (in the dyld shared cache). Both `reverie-speech`'s and the desktop's build
-  scripts bake `-rpath /usr/lib/swift` so the app loads. No Swift runtime ships
-  in the bundle (it is part of the OS on macOS 14+).
-- **Model downloaded at runtime, not bundled.** The ~500MB Parakeet model is
-  fetched by FluidAudio from Hugging Face into its home cache
-  (`~/.cache/fluidaudio/...`), provisioned eagerly on first launch. It lives
-  **outside the signed `.app` bundle**, so it cannot break the code signature or
-  notarization seal, and it is shared across the dev and prod channels (model
-  weights, not user data; `npm run dev:reset` does not wipe it). The download is
-  native Rust/Swift HTTP, unaffected by the WebView CSP.
+Reverie downloads Cohere Transcribe 2 Nano from Hugging Face into the
+channel-specific app cache. It verifies each file against a pinned manifest.
+The weights stay outside the signed bundle. See [voice input](../product/core-experience/voice-input.md)
+for download sizes, automatic setup and supported devices.
 
 Microphone access needs two files next to `tauri.conf.json`, both new:
 `Info.plist` (Tauri v2 merges it) carries `NSMicrophoneUsageDescription` (the TCC

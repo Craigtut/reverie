@@ -117,7 +117,7 @@ Dependency rules:
 
 - `device-link` depends on Iroh, an optional mDNS lookup crate and small utility crates. It never depends on a `reverie-*` crate, Tauri, a UI or a storage engine.
 - `reverie-peer` keeps the protocol types, stream codecs and viewer state. The SSH client, Noise channel and `snow` dependency were removed at cutover.
-- The mobile app depends on `reverie-peer` and `device-link`. It must not compile `reverie-core`, `reverie-persistence`, `portable-pty`, Ghostty, speech or any agent code. Iroh itself brings in an HTTP server feature and process support, so the rule is: no owner, database, PTY or agent dependency, no registered Tauri command outside the viewer set, no application listener, and a review of the OS probes Iroh's network watcher runs on Android.
+- The mobile app uses `reverie-peer` and `device-link` for connections. It can use `reverie-speech` for local dictation. Only the resulting text crosses the link as a terminal paste. It must not compile `reverie-core`, `reverie-persistence`, `portable-pty`, Ghostty or any agent code. Iroh itself brings in an HTTP server feature and process support, so the rule is: no owner, database, PTY or agent dependency, no registered Tauri command outside the viewer set, no application listener, and a review of the OS probes Iroh's network watcher runs on Android.
 - Iroh uses Tokio. The crate takes a caller-provided runtime handle. The desktop owns the runtime. Blocking vault, file and SQLite work runs off the async workers behind bounded queues.
 
 ### The reusable crate
@@ -364,7 +364,7 @@ The [mobile apps plan](../mobile-apps.md) covers the apps, platform setup and re
 - **One frontend.** Every device runs the [same workspace shell](../frontend-architecture.md#workspace-shell). The ability to host local work determines available services. The viewport determines how paired navigation fits on screen.
 - **First release.** Paired desktops, their sessions by state, and the terminal canvas with direct control. Taking control resizes the terminal to the phone's grid under the existing control rules. Flows are drawn in `Mobile Design.pen`.
 - **Conversation view (D18).** Not part of the transport work. It needs an allowlisted paged view, per-adapter reply capability, run binding and uncertain-delivery rules. See the [structured session views](../structured-session-views.md) research.
-- **What a phone cannot do.** Run agents, hold a workspace database, use speech input, exchange agent messages, host a pairing, or serve owner requests.
+- **What a phone cannot do.** Run agents, hold a workspace database, exchange agent messages, host a pairing, or serve owner requests.
 - **Lifecycle.** The OS suspends a backgrounded app within seconds and the connection dies. On return the app redials, takes a fresh projection and reattaches. No missed-frame replay.
 - **Android.** Apps targeting API 37 and later need the local network permission, including for raw UDP. Multicast receive depends on the platform version and on whether discovery runs in Rust or through the system service.
 - **iOS, later.** Local network access needs a usage description. Raw multicast needs Apple's multicast entitlement.

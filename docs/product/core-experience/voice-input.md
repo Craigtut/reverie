@@ -1,59 +1,45 @@
-# Voice input and the STT primitive
+# Voice input
 
-> Part of the [core experience](README.md). Defines the on-device speech-to-text primitive (shared with [dispatch](dispatch.md)) and the floating voice button.
+Use the microphone to dictate into a running session. On desktop, click to start and click again to finish, or hold and release. On a phone or tablet, tap the floating microphone in the bottom-right corner and tap Stop to finish. Dictation works with the keyboard closed. Escape or the cancel button discards the recording. A recording stops and is discarded after two minutes.
 
-This doc has two parts: the shared STT engine, and the one in-session voice surface we are keeping.
+Turn off **Show microphone in sessions** in Settings > Voice input to hide the floating button on this device. On desktop the switch is under General > Voice input. The shortcut still works. Press Command+Shift+M on Mac or iPad, or Ctrl+Shift+M on Windows or Android, to start dictation in a running session. Press it again to stop and insert the text. On touch devices this shortcut requires a hardware keyboard. The transcript bar and cancel control stay visible while recording.
 
-## What we are not building
+Reverie installs the model in the background on an unmetered connection when voice is enabled. On any device, Settings > Voice input shows download progress, retry, the automatic download switch and a local dictation test. On phones and tablets, Settings is available before pairing. A manual download uses the current connection. Cancelling disables automatic downloads on this device until you turn them back on.
 
-We explored a "redirect / talk-over" surface: an input field, overlaid on a running session, that lets you queue or interrupt with new direction. **Dropped.** The CLIs already own an input field in their TUI, and floating a second input box over the top of it is awkward and confusing. We do not own an input layer, and we should not pretend to.
+If you select the microphone before installation finishes, a dialog shows progress. Dismiss it to keep working or select Start dictation once the model is ready. Finishing setup never starts a recording by itself.
 
-The surviving idea is much smaller and clearly good: a way to **speak into the TUI's own input field**.
+The app asks for microphone access when you start a recording. The model runs locally on the device with the microphone. A paired computer receives the final text through the same terminal paste path used for typed clipboard text. Audio stays in memory on the recording device.
 
-## The floating voice button
+## Live preview
 
-A floating button in the terminal view starts voice capture. On release, the transcript is written into the **CLI's own input field** via the PTY (`packages/reverie-core/src/pty.rs`, `write_input`, with bracketed paste). The user then edits and sends inside the TUI as normal.
+The terminal makes room for a two-line transcript bar while recording. The preview follows the most recent speech and can change as the model hears more context. Stop transcribes the whole recording and pastes once. Cancel discards it. Preview text never goes to the terminal or a paired computer.
 
-This is the right shape for two reasons:
+The capture worker requests a preview after 1.2 seconds of audio, then at most twice a second as speech continues. Each pass uses at most the last eight seconds. Only one preview can be outstanding for a recording. Slow decodes reduce the update rate. A locally requested resize keeps dictation on the same attachment and defers paste until the new screen is painted.
 
-- It honors the I/O asymmetry: speaking is the fast way to get intent out (~150 wpm vs ~40-75 typing), so let the user talk; reading and editing the result is fast and visual.
-- It respects the "confirm before acting" rule: the text lands in the input field, not into a committed prompt, so the user reviews and corrects by eye before sending. We fill their field; we never send for them.
+## Where the text goes
 
-No new input box, no ownership of the prompt, no fighting the TUI. Just dictation into the field that is already there.
+- In a session, Reverie removes control characters and line breaks, then pastes the text into the original terminal. Review it in the CLI and press Enter yourself. A terminal can be running any interactive program, so check what has focus before dictating.
+- Switching sessions, losing control, or cancelling during transcription invalidates the result. A remote terminal must have a live input binding for the same screen. Failed pastes are never retried automatically.
+- [Dispatch](dispatch.md) uses the same microphone and decoder. Its transcript goes into the editable task field. Another surface cannot take over an active recording.
 
-## The STT primitive: Parakeet V3 (shared)
+## Engine and platform adapters
 
-Both this button and [dispatch](dispatch.md) use one on-device speech-to-text engine. The choice is **NVIDIA Parakeet V3** (`parakeet-tdt-0.6b-v3`): fast, accurate, multilingual, and licensed (CC-BY-4.0) for commercial bundling with attribution.
+`packages/reverie-speech` owns the model cache, microphone, resampling, and decoding. The crate has no workspace, terminal or Tauri dependency. The capture worker owns the microphone. A separate decoder worker verifies and loads the model and transcribes recordings. Recording can start before a cold decoder finishes loading. Mobile permission requests finish before the capture command enters the worker queue. The shared adapter in `apps/shared/speech.rs` sends readiness events to the windows and uses a per-recording channel for levels and interruptions. The same setup policy and network monitor in `apps/shared` serve desktop and mobile. The desktop app also offers a microphone picker. Dev builds log elapsed milliseconds and success for permission, microphone startup, model preparation and transcription in `speech-timings.log` in the app cache.
 
-### Interaction model
+Every backend receives 16 kHz mono audio and runs Cohere Transcribe 2 Nano in verbatim mode without timestamps.
 
-Parakeet is an offline/batch model, which fits push-to-talk perfectly: **record while held, transcribe on release.** No streaming needed; the real-time factor is high enough that a normal utterance returns effectively instantly.
+| Device | Runtime | Download |
+| --- | --- | --- |
+| Apple silicon Mac on macOS 14+, iPhone or iPad on iOS or iPadOS 17+ | FluidAudio 0.18.8 via a Swift bridge, Core ML q8 and v5 INT8 decoder | 455 MB |
+| Windows x64 | transcribe.cpp 0.6 via Rust, GGUF Q8_0, CPU by default | 528 MB |
+| Android arm64 | Same GGUF model and Rust adapter, portable CPU build | 528 MB |
 
-### Implementation (built foundation)
+Windows builds with the Vulkan SDK can enable the desktop Cargo feature `windows-vulkan`. This tries discrete Vulkan devices before the CPU. The standard build needs no Vulkan loader. The CPU adapter uses at most four threads.
 
-Because Reverie is Apple-Silicon-only, we went straight to **Parakeet on the Apple Neural Engine via `fluidaudio-rs`** (the CoreML path), skipping the planned pure-Rust ONNX de-risk stage. On Apple Silicon, ANE is exactly the speed/footprint win we want, and the cross-platform advantage of a pure-Rust ONNX runtime is worthless to a Mac-only app. The Swift build step is in our wheelhouse (we already build libghostty through a non-Rust toolchain).
+Downloads use pinned model revisions and SHA-256 manifests under `src/asr`. Verified assets go into `speech/cohere-2-nano-q8-v1` under the app cache. On an interrupted transfer, the next attempt resumes from the last byte when the server supports ranges. A full response replaces the partial file. Reverie checks the size and SHA-256 of the entire file before installing it. An automatic download interrupted by a network failure can retry on reconnect or when a mobile app returns to the foreground. Other failures need a manual retry. Clearing the cache requires a new download. The old Parakeet cache is left alone. The mobile app releases the decoder on suspension and loads cached weights on demand.
 
-The engine is a foundation, separate from the features above:
+## Checks
 
-- **`packages/reverie-speech`** (macOS, feature-gated `capture` + `asr`): a worker-thread engine that owns native microphone capture (`cpal`), resampling to 16 kHz mono (`rubato`), and transcription (`fluidaudio-rs` → Parakeet on the ANE). `cpal`/`fluidaudio` handles are `!Send`, so they live on the one worker thread; a `Send`-safe handle sits in Tauri managed state. The crate is a path dep of the desktop app only, so the root `cargo test` never triggers the Swift build.
-- **The seam features consume**: Tauri commands (`speech_start_capture`, `speech_stop_capture`, `speech_cancel_capture`, `speech_provision`, `speech_engine_status`, `speech_mic_permission_status`), a `speech_engine_state` event, and a per-capture `Channel<CaptureSignal>` (RMS level now, partial transcripts reserved). The foundation returns the transcript and routes it nowhere; the floating button sends it through `write_input`, dispatch sends it to the completion surface. Frontend client: `services/speechApi.ts`, `store/speechEngineStore.ts`, `hooks/useSpeechEngine` + `useSpeechCapture`.
-- **Model is downloaded at runtime, not bundled**, and provisioned **eagerly on first launch** (a one-time ~500MB background download + ANE compile; cached ~1s after). It is not gated on the voice-enabled setting; the download happens once for everyone. The UI dwell-gates the provisioning screen so warm starts never flash it.
+Run `cargo test -p reverie-speech --features asr` on a supported desktop. The ignored `interrupt_resume_verify_and_reopen` test interrupts an automatic download, resumes it and reopens a temporary cache. For `transcribe_speech`, set `NANO_WAV` to a 16 kHz mono signed 16-bit spoken WAV and optionally set `NANO_DIR` to the verified model directory. The test decodes twice without printing text.
 
-`fluidaudio-rs` is young; it is pinned and wrapped behind the `reverie-speech` facade so a future swap (or a vendored copy) does not ripple. Streaming (`streaming_asr_*`) and VAD endpointing are wired as seams in the worker but not exposed as commands; a future voice mode turns them on without re-architecting.
-
-### Local-first
-
-STT runs entirely on-device. No audio leaves the machine. This matches the local-first guardrail and is a real differentiator over cloud dictation, and it is why voice is safe even for confidential prompts.
-
-## Builds on
-
-- `packages/reverie-core/src/pty.rs` (`write_input`, bracketed paste) for injecting the transcript into the TUI field.
-- The same STT engine instance serves the dispatch capture window.
-
-## Open questions
-
-- Bundle the ~670 MB INT8 model in the app vs download on first run (CC-BY-4.0 allows either).
-- The push-to-talk trigger for the in-session button (click-and-hold, a hotkey, or both) and whether it shares the dispatch global shortcut.
-- When to invest in the CoreML/ANE upgrade (only if CPU latency tests poorly on target hardware).
-- Multi-language handling and whether to expose a language setting or auto-detect.
-- Where the model files live on disk and how they are versioned/updated.
+For a device check, deny microphone access, then grant it and record a short sentence. Confirm that the level responds and the session receives one editable line. Cancel a second recording, switch sessions during transcription, and repeat on a paired terminal while the owner reclaims control. Check that no transcript appears after cancellation or handoff.

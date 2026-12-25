@@ -365,13 +365,11 @@ as the backstop.
 npm run check
 ```
 
-Note the desktop `cargo` legs now also build the on-device speech engine
-(`reverie-speech` with `capture` + `asr`), which compiles a Swift package via
-`fluidaudio-rs` and so needs the Xcode Command Line Tools (in addition to Zig).
-The root `cargo test` stays Swift-free because `reverie-speech`'s native deps are
-feature-gated and the root build enables no features.
+Desktop builds enable the native speech engine. Apple builds need Swift 6.2+
+and Windows builds need CMake and a C++ compiler. The root `cargo test`
+leaves native speech features off.
 
-Useful subsets while iterating (all are covered by `npm run check`):
+Useful subsets while iterating
 
 ```bash
 npm run test:unit                                                              # Vitest (frontend unit/smoke)
@@ -380,30 +378,18 @@ cargo test                                                                     #
 cargo test -p reverie-speech --features capture                                # speech resampling unit tests (no mic)
 ```
 
-The on-device speech engine end-to-end smoke test is **`#[ignore]` by default**
-(it downloads ~500MB and ANE-compiles the model on first run), so it is not part
-of `npm run check`. Run it deliberately on an Apple Silicon Mac:
+## On-device speech checks
+
+On a supported desktop, run the speech tests with the native engine enabled.
+The second command intentionally downloads the model into a temporary cache.
 
 ```bash
-cargo test -p reverie-speech --features asr -- --ignored
+cargo test -p reverie-speech --features asr
+cargo test -p reverie-speech --features asr --test transcribe_smoke -- --ignored
 ```
 
-## On-device speech-to-text foundation (landed)
-
-The STT **foundation** is built: `reverie-core::speech` contracts + `voice_*`
-workspace settings, the `reverie-speech` engine (cpal capture → rubato → Parakeet
-on the ANE via `fluidaudio-rs`), the Tauri command/event/`Channel` seam, and the
-frontend client (`speechApi`, `speechEngineStore`, `useSpeechEngine`,
-`useSpeechCapture`) plus a Settings `VoiceSection`. The model is downloaded at
-runtime (eager on first launch) and the engine returns a transcript and routes it
-nowhere. See [voice input](../product/core-experience/voice-input.md).
-
-**Follow-on features (not built):** the in-terminal floating voice button (routes
-the transcript through `write_input` bracketed-paste) and the dispatch global
-shortcut (routes it to the completion/classification surface). Dispatch's intent
-classification depends on the completion surface, tracked separately. Streaming
-partials and VAD endpointing are wired as seams (the reserved `CaptureSignal::Partial`
-and fluidaudio's `streaming_asr_*`/`init_vad`) for a future voice mode.
+[Voice input](../product/core-experience/voice-input.md) covers the real-audio
+fixture, microphone permissions, session paste and handoff checks.
 
 Manual terminal stress route (a hidden multi-terminal route, not part of `npm run check`):
 

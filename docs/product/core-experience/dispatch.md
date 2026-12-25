@@ -11,7 +11,7 @@ This serves the **dispatch** job directly: fire off work with zero ceremony and 
 ## The flow
 
 1. **Invoke** — a system-wide shortcut (Tauri global shortcut) opens the capture window over whatever you are doing.
-2. **Speak** — press-and-hold to record, release to transcribe (the [Parakeet V3 STT primitive](voice-input.md), fully on-device).
+2. **Speak** — press-and-hold to record, release to transcribe (the [shared voice engine](voice-input.md), fully on-device).
 3. **Classify** — the transcript runs through the [completion surface](completions-and-reentry.md) with a structured output schema:
 
    ```
