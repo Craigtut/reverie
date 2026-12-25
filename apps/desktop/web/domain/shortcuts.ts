@@ -5,6 +5,7 @@
 //   ⌘K / Esc ............ useCommandPalette
 //   ⌘1–9, ⌃Tab .......... useSessionTabShortcuts
 //   ⌘C / ⌃⇧C ............ useTerminalSession
+//   ⌘⇧M / Ctrl+Shift+M .. useDictationShortcut
 //   ↑ ↓ ⏎ Esc ........... CommandPalette
 // Keep this in sync when a shortcut is added or changed.
 
@@ -20,6 +21,13 @@ export interface ShortcutGroup {
   id: string;
   title: string;
   shortcuts: ShortcutDef[];
+}
+
+export const DICTATION_KEY = 'M';
+export const DICTATION_KEYS = ['⌘', '⇧', DICTATION_KEY];
+
+export function usesCommandKey(platform: string): boolean {
+  return platform === 'macos' || platform === 'ios';
 }
 
 export const SHORTCUT_GROUPS: ShortcutGroup[] = [
@@ -53,6 +61,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
           ['⌃', '⇧', 'C'],
         ],
       },
+      { id: 'dictate', label: 'Start or stop dictation', chords: [DICTATION_KEYS] },
       { id: 'clear-selection', label: 'Clear the selection', chords: [['Esc']] },
     ],
   },

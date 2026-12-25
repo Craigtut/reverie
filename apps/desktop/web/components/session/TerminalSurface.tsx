@@ -23,6 +23,7 @@ import {
   SessionResumeOverlay,
 } from './SessionLaunchOverlay';
 import { TerminalContextMenu } from './TerminalContextMenu';
+import { SessionMicrophone } from './SessionMicrophone';
 import { TerminalScrollbar } from './TerminalScrollbar';
 
 // Minimum time the resume/start overlay stays up once shown, so a session that
@@ -45,6 +46,7 @@ type TerminalSurfaceHandle = Pick<
   | 'handleTerminalCompositionStart'
   | 'handleTerminalCompositionEnd'
   | 'handleTerminalTextInput'
+  | 'pasteDictation'
   | 'handleTerminalPaste'
   | 'followLiveTerminalOutput'
   | 'contextMenu'
@@ -195,6 +197,20 @@ export function TerminalSurface({
       terminalLiveFollow={terminalLiveFollow}
       paused={paused}
       contentReady={Boolean(!paused && terminalBinding && terminalContentReady && !resumeOccupying)}
+      microphone={
+        terminalBinding?.inputArmed &&
+        !paused &&
+        !permissionRequest &&
+        !attention &&
+        !resumeOccupying &&
+        terminalContentReady ? (
+          <SessionMicrophone
+            key={session.id}
+            binding={terminalBinding}
+            paste={(text, signal) => terminal.pasteDictation(terminalBinding, text, signal)}
+          />
+        ) : null
+      }
       viewportOverlay={
         <>
           {/* AnimatePresence owns the resume overlay's fade-out + unmount, so the
@@ -350,6 +366,7 @@ export function TerminalPanel({
   paused,
   remote,
   docked,
+  microphone,
   viewportOverlay,
   children,
 }: {
@@ -364,6 +381,7 @@ export function TerminalPanel({
   // The chrome sits above the terminal rather than floating over it (a phone's
   // header), so there is nothing to fade under at either edge.
   docked?: boolean;
+  microphone?: ReactNode;
   viewportOverlay?: ReactNode;
   children: ReactNode;
 }) {
@@ -455,6 +473,11 @@ export function TerminalPanel({
       <TerminalScrollbar
         model={paused ? { ...terminal.scrollbar, metrics: null } : terminal.scrollbar}
       />
+      {microphone && (
+        <div className={micPosition} data-follow={terminalLiveFollow}>
+          {microphone}
+        </div>
+      )}
     </div>
   );
 }
@@ -465,10 +488,10 @@ export function TerminalPanel({
 const terminalRowClass = css({
   flex: 1,
   minHeight: 0,
-  display: 'flex',
-  flexDirection: 'row',
-  alignItems: 'stretch',
-  gap: '4px',
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr) auto',
+  gridTemplateRows: 'minmax(0, 1fr) auto',
+  columnGap: '4px',
 });
 
 const terminalBodyClass = css({
@@ -616,6 +639,16 @@ const terminalTextInputClass = css({
   background: 'transparent',
   caretColor: 'transparent',
   pointerEvents: 'none',
+});
+
+// The idle mic floats above this zero-height row. Recording gives the row
+// a fixed height so preview edits never trigger further terminal resizes.
+const micPosition = css({
+  gridColumn: '1 / -1',
+  position: 'relative',
+  minWidth: 0,
+  zIndex: 4,
+  '&[data-follow="false"]': { '--mic-bottom': '64px' },
 });
 
 // The floating jump-to-latest affordance. Anchored to the terminal body (which is

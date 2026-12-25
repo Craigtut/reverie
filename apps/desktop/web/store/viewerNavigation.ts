@@ -9,6 +9,8 @@ import { preserveStoreAcrossHmr } from './hmr';
 // Projects drill-down beneath it.
 export type ViewerTab = 'home' | 'recent' | 'projects' | 'settings';
 
+export type ViewerSettingsPage = 'Devices' | 'Voice input';
+
 export type BrowseRoute =
   | { kind: 'device'; deviceId: string }
   | { kind: 'project'; deviceId: string; projectId: string }
@@ -17,6 +19,8 @@ export type BrowseRoute =
 interface ViewerNavigationState {
   tab: ViewerTab;
   history: ViewerTab[];
+  settingsPage?: ViewerSettingsPage;
+  openSettingsPage: (page?: ViewerSettingsPage) => void;
   previousTab: () => void;
   // The Projects drill-down, root first. Empty shows every paired computer.
   browse: BrowseRoute[];
@@ -28,14 +32,18 @@ interface ViewerNavigationState {
 export const useViewerNavigation = create<ViewerNavigationState>(set => ({
   tab: 'home',
   history: [],
+  openSettingsPage: settingsPage => set({ settingsPage }),
   browse: [],
   // Tapping the current tab again returns to its root, as native tab bars do.
   setTab: tab =>
     set(s => {
-      if (s.tab === tab) return tab === 'projects' ? { browse: [] } : s;
+      if (s.tab === tab) {
+        if (tab === 'settings') return { settingsPage: undefined };
+        return tab === 'projects' ? { browse: [] } : s;
+      }
       // Home is the root. Visit each other tab at most once on the way back.
       const history = tab === 'home' ? [] : [...s.history.filter(t => t !== tab), s.tab];
-      return { tab, history };
+      return { tab, history, settingsPage: undefined };
     }),
   previousTab: () =>
     set(s => ({

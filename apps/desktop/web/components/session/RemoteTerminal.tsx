@@ -25,6 +25,8 @@ import { Typography } from '../primitives/Typography';
 import { SessionLaunchCard } from './SessionLaunchOverlay';
 import { SelectionHandles } from './SelectionHandles';
 import { TerminalKeyBar } from './TerminalKeyBar';
+import { PeerDictation } from '../../terminal/peerDictation';
+import { SessionMicrophone } from './SessionMicrophone';
 import { TerminalPanel } from './TerminalSurface';
 
 type Target = Parameters<typeof openPeerTerminal>[0];
@@ -92,7 +94,8 @@ function RemoteCanvas({
   const spacerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const [ready, setReady] = useState(false);
+  const [inputBinding, setInputBinding] = useState<PeerDictation | null>(null);
+  const ready = Boolean(inputBinding);
   usePeerViewed(target, ready);
   const [notice, setNotice] = useState('');
   const { platform, touch } = useDevice();
@@ -119,6 +122,7 @@ function RemoteCanvas({
     let resize = 0;
     let paint = 0,
       timeout = 0;
+    let dictation: PeerDictation | undefined;
     let peer: ReturnType<typeof openPeerTerminal> | undefined;
     const pending: TerminalFrame[] = [];
     let fetching = false;
@@ -211,6 +215,7 @@ function RemoteCanvas({
     function close() {
       if (closed) return;
       closed = true;
+      dictation?.close();
       armed = false;
       cancelAnimationFrame(paint);
       clearTimeout(resize);
@@ -223,11 +228,17 @@ function RemoteCanvas({
       close();
       failRef.current(message || 'The remote terminal is unavailable.', reason);
     }
-    function waitForSeed() {
+    function waitForSeed(localResize = false) {
       peerInput.touch?.clear();
       armed = false;
       generation = -1;
-      setReady(false);
+      if (localResize) {
+        dictation?.resizing();
+      } else {
+        dictation?.close();
+        dictation = undefined;
+        setInputBinding(null);
+      }
       if (pending.length) peer?.received(null);
       pending.length = 0;
       waitingForPaint = false;
@@ -265,7 +276,21 @@ function RemoteCanvas({
         if (!armed) {
           armed = true;
           clearTimeout(timeout);
-          setReady(true);
+          if (dictation) {
+            dictation.painted();
+          } else {
+            const source = peer;
+            dictation = new PeerDictation(async text => {
+              if (closed || !armed || !source || source !== peer)
+                throw new Error('Terminal control changed.');
+              controller.clearSelection();
+              controller.setLiveFollow(true);
+              controller.scrollToTail();
+              if (!touch) controller.focusCanvas();
+              await source.paste(text);
+            });
+            setInputBinding(dictation);
+          }
           fitViewport();
           if (refreshHistory && !fetching) {
             refreshHistory = false;
@@ -382,7 +407,7 @@ function RemoteCanvas({
       }
       resize = window.setTimeout(() => {
         if (closed || !peer) return;
-        waitForSeed();
+        waitForSeed(true);
         controller.setSurface(next);
         void peer
           .resize(next.cols, next.rows)
@@ -436,9 +461,13 @@ function RemoteCanvas({
     }
   }
 
+  const microphone = inputBinding && (
+    <SessionMicrophone binding={inputBinding} paste={inputBinding.paste} />
+  );
   const panel = (
     <TerminalPanel
       remote
+      microphone={microphone}
       docked={docked}
       sessionId={target.sessionId}
       terminalId={target.terminalId}

@@ -13,6 +13,19 @@ describe('viewer back navigation', () => {
     overlay.setState(overlay.getInitialState());
   });
 
+  it('returns to the settings list on tab reselection or a new visit', () => {
+    const { setTab, openSettingsPage } = viewer.getState();
+    setTab('settings');
+    openSettingsPage('Voice input');
+    expect(viewer.getState().settingsPage).toBe('Voice input');
+    setTab('settings');
+    expect(viewer.getState().settingsPage).toBeUndefined();
+    openSettingsPage('Devices');
+    setTab('home');
+    setTab('settings');
+    expect(viewer.getState().settingsPage).toBeUndefined();
+  });
+
   it('dismisses a confirmation, composer, session, topic and project before returning through tabs', () => {
     const { setTab, push } = viewer.getState();
     setTab('recent');

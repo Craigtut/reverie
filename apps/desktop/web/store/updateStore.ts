@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 
+import { readBool, writeBool } from './localPreferences';
 import type { UpdaterStatus } from '../services/updateApi';
 
 // Rust owns the staged update. Preferences stay local to this installation.
@@ -15,23 +16,6 @@ export type UpdatePhase =
 
 const AUTO_CHECK_KEY = 'reverie.update.autoCheck';
 const AUTO_DOWNLOAD_KEY = 'reverie.update.autoDownload';
-
-function readBool(key: string, fallback: boolean): boolean {
-  try {
-    const raw = window.localStorage.getItem(key);
-    return raw === null ? fallback : raw === 'true';
-  } catch {
-    return fallback;
-  }
-}
-
-function writeBool(key: string, value: boolean) {
-  try {
-    window.localStorage.setItem(key, value ? 'true' : 'false');
-  } catch {
-    // Private mode or a denied store: the preference just won't persist.
-  }
-}
 
 interface UpdateState {
   // Whether this build can update at all (production desktop channel only).

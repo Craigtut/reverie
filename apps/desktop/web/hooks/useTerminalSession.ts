@@ -12,6 +12,7 @@ import {
   type WheelEvent,
 } from 'react';
 
+import { TerminalInputQueue } from '../terminal/terminalInputQueue';
 import { useDevice } from '../services/device';
 import { useTerminalRecovery } from './useTerminalRecovery';
 import { listen, type UnlistenFn } from '../services/runtime';
@@ -397,7 +398,7 @@ export function useTerminalSession(params: {
     terminalId: null as string | null,
     accumulator: new WheelReportAccumulator(),
   });
-  const terminalInputQueuesRef = useRef<Map<string, Promise<void>>>(new Map());
+  const [inputQueue] = useState(() => new TerminalInputQueue(selectedInputBinding));
   // In-flight history-range prefetches, keyed by `terminalId:generation:start:count`,
   // so a band that is still round-tripping is never re-requested every paint (the
   // paint loop asks again until the rows land in the mirror). Cleared per key when
@@ -1738,31 +1739,19 @@ export function useTerminalSession(params: {
     const { activeTerminalId, sessionTerminalBindings } = useTerminalStore.getState();
     const sessionId = useNavigationStore.getState().selectedSessionId;
     const binding = sessionId ? sessionTerminalBindings[sessionId] : undefined;
-    if (binding?.inputArmed && binding.terminalId === activeTerminalId) return binding;
+    if (binding?.inputArmed && binding.terminalId === activeTerminalId && inputReady())
+      return binding;
   }
 
   async function sendTerminalInput(input: string, kind: 'input' | 'paste' = 'input') {
     const binding = selectedInputBinding();
-    if (!binding || !inputReady() || !input) return;
-    const { terminalId } = binding;
-    const queues = terminalInputQueuesRef.current;
-    const previous = queues.get(terminalId) ?? Promise.resolve();
-    const send = async () => {
-      // Handoff replaces the binding even when control comes back to the
-      // same terminal. Keys queued behind an old write must not follow it.
-      if (selectedInputBinding() !== binding) return;
-      try {
-        if (kind === 'paste') await pasteTerminalText(terminalId, input);
-        else await writeTerminalInput(terminalId, input);
-      } catch (error) {
-        writeLog(`Terminal ${kind} failed: ${errorMessage(error)}`);
-      }
-    };
-    const next = previous.then(send, send).finally(() => {
-      if (queues.get(terminalId) === next) queues.delete(terminalId);
-    });
-    queues.set(terminalId, next);
-    await next;
+    if (!binding || !input) return;
+    try {
+      const write = kind === 'paste' ? pasteTerminalText : writeTerminalInput;
+      await inputQueue.send(binding, id => write(id, input));
+    } catch (error) {
+      writeLog(`Terminal ${kind} failed: ${errorMessage(error)}`);
+    }
   }
 
   // Prefetch a band of older rows the mirror is missing, straight from
@@ -1920,6 +1909,19 @@ export function useTerminalSession(params: {
     if (!inputReady() || !text) return;
     resumeLiveForUserInput();
     await sendTerminalInput(text, 'paste');
+  }
+
+  async function pasteDictation(
+    binding: SessionTerminalBinding,
+    text: string,
+    signal: AbortSignal,
+  ) {
+    const sent = await inputQueue.send(binding, id => pasteTerminalText(id, text), signal);
+    if (!sent) throw new Error('Terminal control changed.');
+    if (!signal.aborted && selectedInputBinding() === binding) {
+      resumeLiveForUserInput();
+      controller.focusCanvas();
+    }
   }
 
   // Insert text (a dropped file's quoted path) into a specific session's
@@ -2318,6 +2320,7 @@ export function useTerminalSession(params: {
     handleTerminalCompositionEnd,
     handleTerminalTextInput,
     handleTerminalPaste,
+    pasteDictation,
     focusTerminalCanvas,
     handleTerminalScroll,
     handleTerminalWheel,

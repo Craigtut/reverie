@@ -17,11 +17,11 @@ import {
   setDispatchWindowHeight,
 } from '../../services/dispatchApi';
 import { fetchWorkspaceShell, listAgentClis } from '../../services/shellApi';
-import { onSpeechError } from '../../services/speechApi';
+import { VoiceSetupDialog } from '../voice/VoiceSetupDialog';
 import { useSpeechCapture } from '../../hooks/useSpeechCapture';
 import { useSpeechEngine } from '../../hooks/useSpeechEngine';
 import { useSpeechEngineStore } from '../../store';
-import { provisioningLabel, voiceAvailability } from '../../domain';
+import { voiceAvailability, voiceModelStatus } from '../../domain';
 import type {
   AgentCliDetection,
   AgentKind,
@@ -64,10 +64,10 @@ export function DispatchOverlay() {
   // which wipes every canvas in the main window.
   const { voice } = useDevice();
   const [open, setOpen] = useState(false);
+  const [setup, setSetup] = useState(false);
   useSpeechEngine(open);
   const engine = useSpeechEngineStore(state => state.engine);
   const micPermission = useSpeechEngineStore(state => state.micPermission);
-  const capture = useSpeechCapture();
 
   const [snapshot, setSnapshot] = useState<WorkspaceShellSnapshot | null>(null);
   const [agents, setAgents] = useState<AgentCliDetection[]>([]);
@@ -85,10 +85,11 @@ export function DispatchOverlay() {
   // result), so a failed recording is never silent. Cleared on the next attempt.
   const [captureError, setCaptureError] = useState<string | null>(null);
 
+  const capture = useSpeechCapture(setCaptureError);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const menuOpenRef = useRef(false);
-  menuOpenRef.current = agentMenuOpen || destMenuOpen;
+  menuOpenRef.current = agentMenuOpen || destMenuOpen || setup;
   const classifyTimer = useRef<number | null>(null);
   const classifyToken = useRef(0);
   const lastClassified = useRef('');
@@ -98,6 +99,7 @@ export function DispatchOverlay() {
   // Guards stopListening so a second trigger (or button click) can't run a
   // second stop while the first is mid-transcribe.
   const stoppingRef = useRef(false);
+  const captureEpoch = useRef(0);
   // When the popup last opened. Blur within this grace window is ignored so the
   // first-capture mic-permission dialog (which steals focus right after open)
   // can't immediately dismiss the popup. Real click-aways come later.
@@ -224,7 +226,7 @@ export function DispatchOverlay() {
   useEffect(() => {
     applyHeight();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentMenuOpen, destMenuOpen, text, transcribing, capture.capturing, captureError]);
+  }, [agentMenuOpen, destMenuOpen, setup, text, transcribing, capture.capturing, captureError]);
   useEffect(() => {
     const panel = panelRef.current;
     if (!panel || typeof ResizeObserver === 'undefined') return;
@@ -248,6 +250,10 @@ export function DispatchOverlay() {
   // Reset to a clean slate, cancelling any capture that is live or starting so a
   // stale recording can never be reused by the next open.
   function resetCapture() {
+    setSetup(false);
+    captureEpoch.current++;
+    stoppingRef.current = false;
+    setTranscribing(false);
     if (capture.isActive() || capture.isStarting()) void capture.cancel();
     pendingVoiceRef.current = false;
     setText('');
@@ -277,6 +283,8 @@ export function DispatchOverlay() {
   // ready. Called on open and re-tried by the catch-up effect when the engine
   // becomes ready or the refreshed setting arrives.
   function maybeAutoStart() {
+    if (engine.kind === 'needsSetup' || engine.kind === 'provisioning' || engine.kind === 'error')
+      pendingVoiceRef.current = false;
     if (!pendingVoiceRef.current) return;
     if (!dispatchDefaultVoice || !voiceReady) return;
     if (capture.isActive() || capture.isStarting() || transcribing) return;
@@ -284,32 +292,6 @@ export function DispatchOverlay() {
     pendingVoiceRef.current = false;
     void startListening();
   }
-
-  // Surface a capture failure (mic denied / no device / device error) for the
-  // CURRENT capture only. The worker emits these out of band; matching the id
-  // keeps a stale/foreign error from tearing down a healthy recording or
-  // stamping an error onto a transcript that actually succeeded.
-  useEffect(() => {
-    if (!open || !voice) return;
-    let unlisten: (() => void) | undefined;
-    let active = true;
-    void onSpeechError(payload => {
-      const current = capture.currentId();
-      if (payload.captureId && current && payload.captureId !== current) return;
-      if (!capture.isActive() && !capture.isStarting()) return;
-      setCaptureError(payload.message || 'Microphone capture failed.');
-      setTranscribing(false);
-      void capture.cancel();
-    }).then(fn => {
-      if (active) unlisten = fn;
-      else fn();
-    });
-    return () => {
-      active = false;
-      unlisten?.();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, voice]);
 
   // Begin listening. `start` is a synchronous no-op if a capture is live or
   // already starting (the hook's in-flight guard).
@@ -327,7 +309,9 @@ export function DispatchOverlay() {
     if (stoppingRef.current || !capture.isActive()) return;
     stoppingRef.current = true;
     setTranscribing(true);
+    const epoch = captureEpoch.current;
     const result = await capture.stop();
+    if (captureEpoch.current !== epoch) return;
     setTranscribing(false);
     stoppingRef.current = false;
     const transcript = result?.text.trim() ?? '';
@@ -336,7 +320,6 @@ export function DispatchOverlay() {
       immediateClassifyRef.current = true;
       setText(result?.text ?? '');
     } else {
-      console.warn('[reverie] dispatch: empty/failed transcript', result);
       setCaptureError(
         result === null
           ? "Couldn't record. Check microphone access and try again."
@@ -355,7 +338,7 @@ export function DispatchOverlay() {
   triggerRef.current = () => {
     setOpen(true);
     inputRef.current?.focus();
-    if (transcribing || capture.isStarting()) return;
+    if (setup || transcribing || capture.isStarting()) return;
     if (capture.isActive()) {
       void stopListening();
       return;
@@ -370,7 +353,7 @@ export function DispatchOverlay() {
     // engine (or the refreshed setting) isn't ready this instant, the catch-up
     // effect below starts it as soon as it is.
     refreshSnapshot();
-    pendingVoiceRef.current = voice;
+    pendingVoiceRef.current = voice && (engine.kind === 'ready' || engine.kind === 'unavailable');
     maybeAutoStart();
   };
   useEffect(() => {
@@ -388,14 +371,14 @@ export function DispatchOverlay() {
   useEffect(() => {
     maybeAutoStart();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [voiceReady, dispatchDefaultVoice]);
+  }, [voiceReady, dispatchDefaultVoice, engine.kind]);
 
   // Spotlight-style dismiss: clicking away (window loses focus) cancels any
   // capture and hides. Ignored for a short grace after opening so the
   // first-capture mic-permission dialog can't dismiss the popup as it appears.
   const blurRef = useRef<() => void>(() => {});
   blurRef.current = () => {
-    if (performance.now() - openedAtRef.current < 800) return;
+    if (capture.isStarting() || performance.now() - openedAtRef.current < 800) return;
     void dismiss();
   };
   useEffect(() => {
@@ -504,7 +487,7 @@ export function DispatchOverlay() {
       ? 'processing'
       : canSend
         ? 'send'
-        : voiceReady
+        : availability !== 'unavailable'
           ? 'speak'
           : 'disabled';
 
@@ -514,14 +497,10 @@ export function DispatchOverlay() {
       : action === 'processing'
         ? 'Transcribing'
         : action === 'speak'
-          ? 'Start voice input'
-          : action === 'send' || !voiceEnabled
-            ? 'Send to agent'
-            : availability === 'provisioning'
-              ? 'Voice is still setting up'
-              : availability === 'error'
-                ? 'Voice setup failed'
-                : "Voice input isn't available";
+          ? voiceReady
+            ? 'Start voice input'
+            : 'Set up dictation'
+          : 'Send to agent';
 
   return (
     <div
@@ -533,6 +512,13 @@ export function DispatchOverlay() {
         if (event.target === event.currentTarget) void dismiss();
       }}
     >
+      {setup && (
+        <VoiceSetupDialog
+          engine={engine}
+          close={() => setSetup(false)}
+          start={() => void startListening()}
+        />
+      )}
       <div ref={panelRef} className={dispatchPanelClass}>
         <div className={dragStripClass} data-tauri-drag-region aria-hidden="true" />
 
@@ -585,7 +571,13 @@ export function DispatchOverlay() {
             onClick={() => {
               if (action === 'stop') void stopListening();
               else if (action === 'send') void send();
-              else if (action === 'speak') void startListening();
+              else if (action === 'speak') {
+                if (voiceReady) void startListening();
+                else {
+                  pendingVoiceRef.current = false;
+                  setSetup(true);
+                }
+              }
             }}
           >
             {action === 'stop' ? (
@@ -624,21 +616,16 @@ export function DispatchOverlay() {
                 : captureError}
             </Typography>
           </div>
-        ) : !capture.capturing &&
-          !transcribing &&
-          voiceEnabled &&
-          engine.kind === 'provisioning' ? (
-          // First-launch: voice is one-time downloading. Say so, and make clear
-          // typing still works, instead of leaving a silently dimmed mic.
+        ) : voiceEnabled && engine.kind === 'provisioning' ? (
           <div className={errorRowClass}>
-            <Typography variant="caption" tone="muted" style={{ lineHeight: 1.4 }}>
-              {provisioningLabel(engine.phase)}… you can still type a task.
+            <Typography variant="caption" tone="muted">
+              {voiceModelStatus(engine)}. You can keep typing.
             </Typography>
           </div>
         ) : availability === 'error' ? (
           <div className={errorRowClass}>
-            <Typography variant="caption" tone="warn" style={{ lineHeight: 1.4 }}>
-              Voice setup failed. You can still type a task; open Settings to retry.
+            <Typography variant="caption" tone="warn">
+              Select the microphone to retry dictation setup.
             </Typography>
           </div>
         ) : null}

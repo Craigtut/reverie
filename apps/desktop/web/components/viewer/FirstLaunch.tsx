@@ -1,6 +1,10 @@
-import { DeviceMobile, Laptop } from '@phosphor-icons/react';
+import { DeviceMobile, GearSix, Laptop } from '@phosphor-icons/react';
 import { useState } from 'react';
 
+import { useViewerNavigation, type ViewerSettingsPage } from '../../store/viewerNavigation';
+import { useSpeechEngineStore } from '../../store';
+import { voiceModelStatus } from '../../domain/speech';
+import { ViewerSettings } from './ViewerSettings';
 import { usePeerState } from '../../hooks/usePeerState';
 import { useDevice } from '../../services/device';
 import { css } from '../../styled-system/css';
@@ -10,8 +14,7 @@ import { DeviceRecovery } from '../settings/DevicesPanel';
 import { JoinDevice, type PairEntry } from './pairing/PairFlow';
 import { bigButton, bigLineButton } from './pairing/PairScreen';
 
-// A phone or tablet with nothing paired has nothing else to show, so this is
-// the whole app until the first pairing. Pairing joins a computer that shows
+// Settings is available before pairing. Pairing joins a computer that shows
 // an invitation; once it is saved, the computer appears and Home replaces this.
 // If the saved pairings can't be opened, this offers recovery instead, since
 // pairing again would fail the same way.
@@ -20,13 +23,25 @@ export function FirstLaunch() {
   const { state, busy, error, run } = usePeerState();
   const canScan = role === 'viewer';
   const [pairing, setPairing] = useState<PairEntry>();
+  const [settings, setSettings] = useState(false);
+  const openSettings = (page?: ViewerSettingsPage) => {
+    useViewerNavigation.getState().openSettingsPage(page);
+    setSettings(true);
+  };
+  if (settings) return <ViewerSettings onClose={() => setSettings(false)} />;
+  const header = (
+    <header className={brand}>
+      <ReverieMark size={20} />
+      <Typography variant="bodyAlt">Reverie</Typography>
+      <button type="button" aria-label="Settings" className={gear} onClick={() => openSettings()}>
+        <GearSix size={22} />
+      </button>
+    </header>
+  );
   if (state?.loadFailed || (!state && error)) {
     return (
       <div className={screen}>
-        <header className={brand}>
-          <ReverieMark size={20} />
-          <Typography variant="bodyAlt">Reverie</Typography>
-        </header>
+        {header}
         <div className={recovery}>
           <DeviceRecovery
             key={state?.resetToken}
@@ -42,10 +57,7 @@ export function FirstLaunch() {
   }
   return (
     <div className={screen}>
-      <header className={brand}>
-        <ReverieMark size={20} />
-        <Typography variant="bodyAlt">Reverie</Typography>
-      </header>
+      {header}
       <section className={empty} aria-labelledby="first-launch-title">
         <div aria-hidden="true" className={illustration}>
           <DeviceMobile size={30} weight="light" />
@@ -59,6 +71,7 @@ export function FirstLaunch() {
           Pair with a computer running Reverie. On the computer, open Settings, then Devices, then
           Add a device.
         </Typography>
+        <SetupNotice open={() => openSettings('Voice input')} />
       </section>
       <div className={actions}>
         {canScan ? (
@@ -83,6 +96,28 @@ export function FirstLaunch() {
   );
 }
 
+function SetupNotice({ open }: { open: () => void }) {
+  const status = useSpeechEngineStore(s =>
+    (s.engine.kind === 'provisioning' && s.engine.progress) || s.engine.kind === 'error'
+      ? voiceModelStatus(s.engine)
+      : null,
+  );
+  if (!status) return null;
+  return (
+    <button type="button" className={notice} onClick={open}>
+      <Typography variant="smallBodyAlt">Voice input · {status}</Typography>
+    </button>
+  );
+}
+
+const notice = css({
+  minHeight: '44px',
+  background: 'var(--surface-2)',
+  borderRadius: '24px',
+  padding: '0 16px',
+  border: '1px solid var(--line)',
+  cursor: 'pointer',
+});
 const screen = css({
   display: 'grid',
   gridTemplateRows: 'auto minmax(0, 1fr) auto',
@@ -130,4 +165,16 @@ const actions = css({
   flexDirection: 'column',
   gap: '10px',
   paddingBottom: '28px',
+});
+
+const gear = css({
+  marginLeft: 'auto',
+  width: '44px',
+  height: '44px',
+  display: 'grid',
+  placeItems: 'center',
+  background: 'transparent',
+  border: 0,
+  color: 'var(--text-2)',
+  cursor: 'pointer',
 });

@@ -32,6 +32,7 @@ import { maybeRunHarnessSmokeTest } from './harnessSmoke';
 // Every window uses the same frame, device store and workspace surfaces.
 export function WorkspaceShell() {
   const { role } = useDevice();
+  useSpeechEngine();
   return role === 'owner' ? <LocalWorkspace /> : <WorkspaceFrame />;
 }
 
@@ -76,7 +77,6 @@ function LocalWorkspace() {
   useAutoUpdate();
   useSessionActivity(writeLog, model.loadWorkspaceShell);
   useGitStatus();
-  useSpeechEngine();
   useSessionViewed();
   useSessionTitle(writeLog);
   useAgentClis(

@@ -1,125 +1,95 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useDevice } from '../services/device';
+import {
+  speechAuthorizeMicrophone,
+  speechCancelCapture,
+  speechMicPermissionStatus,
+  speechStartCapture,
+  speechStopCapture,
+} from '../services/speechApi';
+import { useSpeechEngineStore } from '../store';
 
-import type { TranscriptResult } from '../domain';
-import { speechCancelCapture, speechStartCapture, speechStopCapture } from '../services/speechApi';
+export type SpeechCapture = ReturnType<typeof useSpeechCapture>;
 
-export interface SpeechCapture {
-  // True while a capture is live (between start and stop/cancel).
-  capturing: boolean;
-  // Latest microphone RMS level in 0..1, for a listening meter. 0 when idle.
-  level: number;
-  // Begin a capture (e.g. on press). No-op if already capturing.
-  start: () => Promise<void>;
-  // Finish + transcribe (e.g. on release). Returns the transcript to the caller,
-  // which decides what to do with it (the foundation routes it nowhere). Returns
-  // null if there was no active capture.
-  stop: () => Promise<TranscriptResult | null>;
-  // Abort: drop the audio, no transcript.
-  cancel: () => Promise<void>;
-  // Whether a capture id is currently held (the synchronous source of truth,
-  // ahead of the `capturing` render state). Use this to decide stop-vs-start so
-  // a lagging render can't misroute the toggle.
-  isActive: () => boolean;
-  // True between calling `start` and the capture id resolving. During this
-  // window `isActive()` is still false, so callers must check this to avoid
-  // launching a second overlapping capture.
-  isStarting: () => boolean;
-  // The capture id currently held, or null. Used to match an out-of-band
-  // `speech_error` to the live capture (ignore errors for a different one).
-  currentId: () => string | null;
-}
-
-// Imperative microphone-capture handle that future voice surfaces (a dispatch
-// shortcut, an in-terminal voice button) drive. It owns the capture id and the
-// live level; it deliberately does not route the transcript, leaving that to the
-// caller of `stop`. Audio never touches JS: capture and transcription happen in
-// the Rust backend; only the level and the final text cross the boundary.
-export function useSpeechCapture(): SpeechCapture {
-  const captureIdRef = useRef<string | null>(null);
-  // Set synchronously across the `start` IPC round-trip so a second `start`
-  // can't slip through the `captureIdRef`-null window and open a duplicate
-  // capture (the worker silently supersedes, leaving the frontend holding the
-  // wrong id). This is the in-flight guard.
-  const startingRef = useRef(false);
-  // Set when `cancel` runs during the `start` round-trip (before a capture id
-  // exists to cancel). `start` honors it on resolve by cancelling the freshly
-  // opened capture instead of committing it, so a dismiss/Escape that lands in
-  // the starting window can't leave the mic live.
-  const pendingCancelRef = useRef(false);
+// Levels, previews and interruptions arrive through a channel unique to one attempt.
+// An old permission reply or event cannot affect the next recording.
+export function useSpeechCapture(onError: (message: string) => void) {
+  const { role } = useDevice();
+  const [authorizing, setAuthorizing] = useState(false);
+  const error = useRef(onError);
+  error.current = onError;
+  const active = useRef<{ id?: string } | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [level, setLevel] = useState(0);
+  const [preview, setPreview] = useState('');
 
-  const start = useCallback(async () => {
-    if (startingRef.current || captureIdRef.current) return;
-    startingRef.current = true;
-    pendingCancelRef.current = false;
-    try {
-      const id = await speechStartCapture(signal => {
-        if (signal.kind === 'level') setLevel(signal.rms);
-      });
-      if (pendingCancelRef.current) {
-        // A cancel arrived while we were opening the mic; drop this capture.
-        pendingCancelRef.current = false;
-        setLevel(0);
-        await speechCancelCapture(id);
-        return;
-      }
-      captureIdRef.current = id;
-      setCapturing(true);
-    } catch {
-      captureIdRef.current = null;
-      setCapturing(false);
-      setLevel(0);
-    } finally {
-      startingRef.current = false;
-    }
-  }, []);
-
-  const stop = useCallback(async (): Promise<TranscriptResult | null> => {
-    const id = captureIdRef.current;
-    captureIdRef.current = null;
+  const release = useCallback(() => {
+    const current = active.current;
+    active.current = null;
+    setAuthorizing(false);
     setCapturing(false);
     setLevel(0);
-    if (!id) return null;
-    // `null` is the single "nothing usable" signal: no active capture, or the
-    // engine failed to transcribe. Swallowing the rejection here (rather than
-    // letting it propagate) keeps callers from needing a try/catch around a
-    // primitive; the error is logged for debugging.
-    try {
-      return await speechStopCapture(id);
-    } catch (error) {
-      console.error('[reverie] speech transcription failed', error);
-      return null;
-    }
+    setPreview('');
+    return current?.id;
   }, []);
-
   const cancel = useCallback(async () => {
-    const id = captureIdRef.current;
-    captureIdRef.current = null;
-    setCapturing(false);
-    setLevel(0);
-    if (id) {
-      await speechCancelCapture(id);
-    } else if (startingRef.current) {
-      // No id yet: mark the in-flight start so it cancels on resolve.
-      pendingCancelRef.current = true;
-    }
-  }, []);
+    const id = release();
+    if (id) await speechCancelCapture(id).catch(() => {});
+  }, [release]);
 
-  const isActive = useCallback(() => captureIdRef.current !== null, []);
-  const isStarting = useCallback(() => startingRef.current, []);
-  const currentId = useCallback(() => captureIdRef.current, []);
+  const start = useCallback(
+    async ({ livePreview = false } = {}) => {
+      if (active.current) return;
+      const attempt: { id?: string } = {};
+      active.current = attempt;
+      try {
+        if (role === 'viewer') {
+          setAuthorizing(true);
+          await speechAuthorizeMicrophone();
+          if (active.current !== attempt) return;
+          setAuthorizing(false);
+          if (document.hidden) throw new Error('Return to Reverie to start recording.');
+        }
+        const id = await speechStartCapture(signal => {
+          if (active.current !== attempt) return;
+          if (signal.kind === 'level') setLevel(signal.rms);
+          else if (signal.kind === 'preview') setPreview(signal.text);
+          else {
+            release();
+            error.current(signal.message);
+          }
+        }, livePreview);
+        if (active.current !== attempt) {
+          await speechCancelCapture(id);
+          return;
+        }
+        attempt.id = id;
+        setCapturing(true);
+      } catch (cause) {
+        if (active.current !== attempt) return;
+        release();
+        error.current(String(cause));
+      } finally {
+        void speechMicPermissionStatus()
+          .then(p => useSpeechEngineStore.getState().setMicPermission(p))
+          .catch(() => {});
+      }
+    },
+    [release, role],
+  );
 
-  // Drop a live capture if the consumer unmounts mid-recording. If a start is
-  // still in flight, flag it so the resolving `start` cancels the capture it
-  // opens rather than leaking the mic past unmount.
-  useEffect(() => {
-    return () => {
-      const id = captureIdRef.current;
-      if (id) void speechCancelCapture(id);
-      else if (startingRef.current) pendingCancelRef.current = true;
-    };
-  }, []);
-
-  return { capturing, level, start, stop, cancel, isActive, isStarting, currentId };
+  const stop = useCallback(async () => {
+    const id = release();
+    if (!id) return null;
+    return speechStopCapture(id).catch(() => null);
+  }, [release]);
+  const isActive = useCallback(() => Boolean(active.current?.id), []);
+  const isStarting = useCallback(() => Boolean(active.current && !active.current.id), []);
+  useEffect(
+    () => () => {
+      void cancel();
+    },
+    [cancel],
+  );
+  return { capturing, authorizing, level, preview, start, stop, cancel, isActive, isStarting };
 }

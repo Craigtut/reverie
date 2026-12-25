@@ -1,6 +1,5 @@
 // Typed client for the on-device speech foundation: thin wrappers over the
-// Tauri commands/events in `speech_commands.rs`, consistent with terminalApi.ts.
-// This is the seam future voice features (dispatch, a voice button) consume.
+// Tauri commands/events in `apps/shared/speech.rs`, consistent with terminalApi.ts.
 
 import type {
   CaptureSignal,
@@ -38,15 +37,19 @@ export function speechMicPermissionStatus(): Promise<MicPermission> {
   return invoke<MicPermission>('speech_mic_permission_status');
 }
 
-// Begin a capture. `onSignal` receives the live RMS level (and, later, partial
-// transcripts) for a UI listening meter. Returns the capture id used to stop or
-// cancel. The transcript is NOT routed anywhere here; the caller decides what to
-// do with the result of speechStopCapture.
+// A mobile permission sheet can suspend the app. Wait for its dismissal before
+// sending a capture request, and let the initiating view cancel in between.
+export function speechAuthorizeMicrophone(): Promise<void> {
+  return invoke<void>('speech_authorize_microphone');
+}
+
+// Preview text is disposable. Only speechStopCapture returns a transcript for insertion.
 export async function speechStartCapture(
   onSignal: (signal: CaptureSignal) => void,
+  preview = false,
 ): Promise<string> {
   // The live signal flows over a Tauri Channel (kept off the JSON event bus, the
-  // same split the terminal uses for frames). Only the real desktop runtime has
+  // same split the terminal uses for frames). Only the native runtime has
   // Channels; in the browser harness the engine is Unavailable anyway.
   let channel: unknown;
   if (appRuntimeMode() === 'tauri') {
@@ -55,7 +58,7 @@ export async function speechStartCapture(
     live.onmessage = onSignal;
     channel = live;
   }
-  return invoke<string>('speech_start_capture', { onSignal: channel });
+  return invoke<string>('speech_start_capture', { onSignal: channel, preview });
 }
 
 // Finish a capture and transcribe. Returns the final transcript.
@@ -73,14 +76,15 @@ export function onSpeechEngineState(handler: (state: EngineState) => void): Prom
   return listen<EngineState>('speech_engine_state', event => handler(event.payload));
 }
 
-// Subscribe to non-fatal capture errors (e.g. the mic failed to open: denied
-// permission, missing/locked device). These fire mid-capture and are otherwise
-// invisible, since `speech_start_capture` returns before the worker opens the
-// mic. `captureId` ties the error to a capture when known.
-export function onSpeechError(
-  handler: (payload: { message: string; captureId: string | null }) => void,
-): Promise<UnlistenFn> {
-  return listen<{ message: string; captureId: string | null }>('speech_error', event =>
-    handler(event.payload),
-  );
+// This preference belongs to the local device across pairings and app launches.
+export interface SpeechDownloadSettings {
+  automatic: boolean;
+  bytes: number;
+}
+export function speechDownloadSettings(): Promise<SpeechDownloadSettings> {
+  return invoke<SpeechDownloadSettings>('speech_download_settings');
+}
+
+export function speechSetAutoDownload(enabled: boolean, cancel = false): Promise<void> {
+  return invoke<void>('speech_set_auto_download', { enabled, cancel });
 }

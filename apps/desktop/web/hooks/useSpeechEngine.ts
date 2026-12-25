@@ -25,9 +25,20 @@ export function useSpeechEngine(enabled = true): void {
     let unlisten: (() => void) | undefined;
 
     void (async () => {
+      let seenEvent = false;
+      try {
+        const off = await onSpeechEngineState(state => {
+          seenEvent = true;
+          if (active) setEngine(state);
+        });
+        if (!active) return off();
+        unlisten = off;
+      } catch {
+        // The browser harness has no event bus.
+      }
       try {
         const state = await speechEngineStatus();
-        if (active) setEngine(state);
+        if (active && !seenEvent) setEngine(state);
       } catch {
         // Browser harness / non-desktop: leave the default Unavailable state.
       }
@@ -36,13 +47,6 @@ export function useSpeechEngine(enabled = true): void {
         if (active) setMicPermission(permission);
       } catch {
         // Ignore; permission stays undetermined.
-      }
-      try {
-        const off = await onSpeechEngineState(state => setEngine(state));
-        if (active) unlisten = off;
-        else off();
-      } catch {
-        // No event bus in the harness.
       }
     })();
 

@@ -1,5 +1,6 @@
 import { Fragment } from 'react';
 
+import { usesCommandKey } from '../../domain/shortcuts';
 import { useDevice } from '../../services/device';
 import { css, cx } from '../../styled-system/css';
 import { Typography } from './Typography';
@@ -27,7 +28,7 @@ export function Kbd({
   className?: string;
 }) {
   const { platform } = useDevice();
-  const labels = platform === 'macos' ? keys : keys.map(key => KEY_NAMES[key] ?? key);
+  const labels = usesCommandKey(platform) ? keys : keys.map(key => KEY_NAMES[key] ?? key);
   return (
     <span className={cx(rowClass, className)} aria-label={spokenLabel(labels)} role="img">
       {labels.map(key => (

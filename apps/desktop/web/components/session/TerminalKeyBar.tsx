@@ -1,5 +1,6 @@
 import {
   ArrowDown,
+  ArrowElbowDownLeft,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
@@ -12,7 +13,7 @@ import type { SelectionAction, TouchSelection } from '../../terminal/interaction
 import { css } from '../../styled-system/css';
 import { Typography } from '../primitives/Typography';
 
-// The keys a soft keyboard lacks, under the terminal on a touchscreen. Ctrl
+// Terminal shortcuts stay available even with the keyboard closed. Ctrl
 // is held for the next key, the way a phone's shift key works. The last key
 // shows or hides the keyboard. Taps never move focus off the terminal's input,
 // so the keyboard stays up while you use the bar.
@@ -85,6 +86,9 @@ export function TerminalKeyBar({
               <ArrowRight size={16} />
             </Key>
           </div>
+          <Key label="Enter" onPress={() => onKey('Enter')}>
+            <ArrowElbowDownLeft size={19} weight="bold" />
+          </Key>
           <Key label={keyboardOpen ? 'Hide keyboard' : 'Show keyboard'} onPress={onKeyboard}>
             {keyboardOpen ? <CaretDoubleDown size={18} /> : <Keyboard size={18} />}
           </Key>
@@ -141,7 +145,10 @@ const keyStrip = css({
   minWidth: 0,
   display: 'flex',
   gap: '5px',
-  '@media (max-width: 410px)': { gap: 0, justifyContent: 'space-between' },
+  '@media (max-width: 454px)': {
+    gap: '2px',
+    '& > button': { flex: '1 1 44px', minWidth: '34px', paddingInline: '2px' },
+  },
   overflowX: 'auto',
   scrollbarWidth: 'none',
   '&::-webkit-scrollbar': { display: 'none' },
