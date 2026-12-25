@@ -46,6 +46,8 @@ fn apple(scratch: PathBuf) {
         _ => ("macosx", "x86_64-apple-macosx14.0"),
     };
     let sdk_path = xcrun(&["--sdk", sdk, "--show-sdk-path"]);
+    println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
+    println!("cargo:rerun-if-env-changed=SWIFT_EXEC");
     let mut swift = Command::new("swift");
     // Xcode exports an iOS SDKROOT to Rust. Package.swift must execute on
     // the Mac before --sdk can select the target SDK for the library.
@@ -62,17 +64,19 @@ fn apple(scratch: PathBuf) {
         .unwrap()
         .join("../lib/swift")
         .join(sdk);
-    let suffix = if sdk == "macosx" {
-        String::new()
-    } else {
-        format!("-{sdk}")
-    };
-    let products = scratch.join(format!("out/Products/Release{suffix}"));
-    let libs = if products.join("libReverieNano.a").exists() {
-        products
-    } else {
-        scratch.join("release")
-    };
+    // Different SwiftPM build systems can leave two release directories in
+    // the same scratch tree. Only the active toolchain knows which it built.
+    let output = swift.arg("--show-bin-path").output().unwrap();
+    assert!(
+        output.status.success(),
+        "could not locate the Swift build products"
+    );
+    let libs = PathBuf::from(String::from_utf8(output.stdout).unwrap().trim());
+    assert!(
+        libs.join("libReverieNano.a").is_file(),
+        "missing Swift bridge in {}",
+        libs.display()
+    );
     for path in [libs, swift_lib, sdk_path.join("usr/lib/swift")] {
         println!("cargo:rustc-link-search=native={}", path.display());
     }
