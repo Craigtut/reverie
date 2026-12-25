@@ -79,6 +79,17 @@ if (!env.ANDROID_HOME) missing.push('ANDROID_HOME (install the Android SDK)');
 if (env.ANDROID_HOME) env.NDK_HOME ||= resolveNdkHome(env.ANDROID_HOME) ?? '';
 if (!env.NDK_HOME) missing.push('NDK_HOME (sdkmanager "ndk;28.2.13676358")');
 
+// transcribe.cpp uses CMake. Tauri sets the Rust linker, but CMake also
+// needs the NDK toolchain and an explicit, portable CPU baseline.
+if (env.NDK_HOME) {
+  env.CMAKE_TOOLCHAIN_FILE_aarch64_linux_android ||= join(
+    env.NDK_HOME,
+    'build/cmake/android.toolchain.cmake',
+  );
+  env.TRANSCRIBE_CMAKE_ARGS ||=
+    '-DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DGGML_NATIVE=OFF -DANDROID_STL=c++_static';
+}
+
 const command = process.argv.slice(2);
 const androidCommand = command.some(arg => arg === 'android');
 

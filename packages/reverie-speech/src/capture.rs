@@ -4,15 +4,19 @@
 //! The cpal input callback runs on a real-time OS audio thread, so it does the
 //! cheapest possible work: downmix interleaved frames to mono and push them into
 //! a lock-free SPSC ring. The speech worker drains the ring on its own thread
-//! (computing the live RMS level) and resamples the whole utterance to 16 kHz
-//! once, at stop. The cpal `Stream` is `!Send` on CoreAudio, which is why it is
-//! owned here and never leaves the worker thread.
+//! (computing the live RMS level). Preview windows are resampled separately
+//! on the decoder thread. The full recording is resampled once at stop.
+//! The cpal `Stream` is `!Send` on CoreAudio and stays on the worker thread.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use ringbuf::HeapRb;
 use ringbuf::traits::{Consumer, Producer, Split};
 use rubato::{
     Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
 };
 
 /// The engine's required input sample rate.
@@ -23,6 +27,9 @@ const TARGET_RATE: u32 = 16_000;
 pub(crate) struct Capture {
     // Kept alive for the capture's duration; dropping stops the stream.
     _stream: cpal::Stream,
+    #[cfg(all(speech_native, target_vendor = "apple"))]
+    _session: crate::asr::AudioSession,
+    failed: Arc<AtomicBool>,
     consumer: ringbuf::HeapCons<f32>,
     accum: Vec<f32>,
     device_rate: u32,
@@ -33,6 +40,8 @@ impl Capture {
     /// device is available or the OS denies microphone access (the TCC prompt
     /// fires on first attempt); the worker surfaces that to the UI.
     pub(crate) fn start(device_name: Option<&str>) -> Result<Self, String> {
+        #[cfg(all(speech_native, target_vendor = "apple"))]
+        let session = crate::asr::AudioSession::begin()?;
         let host = cpal::default_host();
         // Use the user-chosen input device when named (and still present), else
         // the system default. Falling back keeps capture working if a previously
@@ -54,7 +63,9 @@ impl Capture {
         let capacity = (device_rate as usize * 4).max(64_000);
         let (mut producer, consumer) = HeapRb::<f32>::new(capacity).split();
 
-        let err_fn = |err| eprintln!("[reverie-speech] input stream error: {err}");
+        let failed = Arc::new(AtomicBool::new(false));
+        let error = failed.clone();
+        let err_fn = move |_| error.store(true, Ordering::Relaxed);
         let stream = match sample_format {
             cpal::SampleFormat::F32 => device.build_input_stream(
                 &config,
@@ -92,6 +103,9 @@ impl Capture {
 
         Ok(Self {
             _stream: stream,
+            #[cfg(all(speech_native, target_vendor = "apple"))]
+            _session: session,
+            failed,
             consumer,
             accum: Vec::new(),
             device_rate,
@@ -122,15 +136,48 @@ impl Capture {
         }
     }
 
+    pub(crate) fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
+    }
+
     /// Seconds of audio captured so far.
     pub(crate) fn audio_seconds(&self) -> f32 {
         self.accum.len() as f32 / self.device_rate.max(1) as f32
     }
 
+    #[cfg(speech_native)]
+    pub(crate) fn recent(&self, seconds: usize) -> PreviewAudio {
+        PreviewAudio::recent(&self.accum, self.device_rate, seconds)
+    }
+
     /// Stop, drain the tail, and resample the whole utterance to 16 kHz mono.
     pub(crate) fn finish(mut self) -> Result<Vec<f32>, String> {
+        if self.failed() {
+            return Err("Microphone disconnected.".into());
+        }
         self.drain_rms();
         resample_to_target(&self.accum, self.device_rate)
+    }
+}
+
+#[cfg(speech_native)]
+pub(crate) struct PreviewAudio {
+    mono: Vec<f32>,
+    rate: u32,
+}
+
+#[cfg(speech_native)]
+impl PreviewAudio {
+    pub(crate) fn recent(audio: &[f32], rate: u32, seconds: usize) -> Self {
+        let start = audio.len().saturating_sub(rate as usize * seconds);
+        Self {
+            mono: audio[start..].to_vec(),
+            rate,
+        }
+    }
+
+    pub(crate) fn resample(self) -> Result<Vec<f32>, String> {
+        resample_to_target(&self.mono, self.rate)
     }
 }
 
@@ -246,6 +293,11 @@ mod tests {
         let expected = 16_000i64;
         let drift = (out.len() as i64 - expected).abs();
         // Allow a small edge effect from the sinc filter / final padded chunk.
-        assert!(drift < 1_024, "got {} samples, expected ~{}", out.len(), expected);
+        assert!(
+            drift < 1_024,
+            "got {} samples, expected ~{}",
+            out.len(),
+            expected
+        );
     }
 }

@@ -78,11 +78,8 @@ pub struct Workspace {
     /// frontend renderer owns the shader.
     #[serde(default)]
     pub crt_enabled: bool,
-    /// Whether on-device voice input affordances are shown. On by default
-    /// because voice is a first-class feature. This governs UI visibility only:
-    /// the speech model is provisioned eagerly on first launch regardless, so
-    /// flipping this off does not undo the one-time download. Has no effect off
-    /// macOS / off Apple Silicon, where the engine is unavailable.
+    /// Enables voice in the workspace. Each device stores its own session
+    /// microphone visibility and automatic model download preferences.
     #[serde(default = "default_voice_enabled")]
     pub voice_enabled: bool,
     /// Spoken language hint for transcription. `"auto"` lets the engine detect;

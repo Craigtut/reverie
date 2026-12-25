@@ -38,7 +38,6 @@ pub mod reentry_context;
 pub mod repository;
 pub mod session_log;
 pub mod session_supervision;
-pub mod speech;
 pub mod terminal;
 pub mod time;
 pub mod workspace_service;
@@ -94,9 +93,6 @@ pub use repository::{
 pub use session_log::{
     CompositeLogSource, LogReadMode, SessionLogControl, SessionLogFold, SessionLogSource,
     SessionLogWatcher, start_session_log_watcher,
-};
-pub use speech::{
-    CaptureId, CaptureSignal, EngineState, MicPermission, ProvisionPhase, TranscriptResult,
 };
 pub use terminal::{
     TerminalCell, TerminalCellStyle, TerminalColor, TerminalColors, TerminalCursor,

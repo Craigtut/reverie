@@ -6,7 +6,7 @@ license = "MIT"
 publish = false
 
 # The phone and tablet viewer. It must never depend on reverie-core,
-# reverie-persistence, Ghostty, speech or PTY code: see
+# reverie-persistence, Ghostty or PTY code: see
 # docs/technical/mobile-apps.md (M5) and the device-links mobile rule.
 
 [lib]
@@ -17,6 +17,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+reverie-speech = { path = "../../../packages/reverie-speech" }
 anyhow = "1"
 device-link = { path = "../../../packages/device-link", features = ["discovery"] }
 reverie-link = { path = "../../../packages/reverie-link" }
@@ -30,6 +31,7 @@ zeroize = "1"
 
 # Scans a computer's invitation QR code when pairing. Mobile only.
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+reverie-speech = { path = "../../../packages/reverie-speech", features = ["asr"] }
 tauri-plugin-barcode-scanner = "2"
 
 # This device's link key: the Keychain on iOS, a Keystore-wrapped file on Android.
@@ -54,6 +56,10 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Verify the speech model at startup without a long debug-mode delay.
+[profile.dev.package."sha2@0.10"]
+opt-level = 3
 
 # A local copy of tauri-plugin-barcode-scanner 2.5.3 with one fix: on iOS a
 # cancel during camera setup crashed the app (force-unwrapped session). See

@@ -8,6 +8,7 @@ default-run = "reverie-desktop"
 autobins = false
 
 [features]
+windows-vulkan = ["reverie-speech/vulkan"]
 device-link-loopback = ["tauri/test", "device-link/test-loopback", "dep:tracing-subscriber"]
 update-rehearsal = ["tauri/test"]
 default = []
@@ -54,7 +55,7 @@ portable-pty = "0.9"
 percent-encoding = "2"
 reverie-core = { path = "../../../packages/reverie-core" }
 reverie-persistence = { path = "../../../packages/reverie-persistence" }
-reverie-speech = { path = "../../../packages/reverie-speech" }
+reverie-speech = { path = "../../../packages/reverie-speech", features = ["asr"] }
 rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -72,7 +73,6 @@ uuid = { version = "1.23", features = ["v4"] }
 tungstenite = "0.30"
 security-framework = "3.7"
 security-framework-sys = "2.17"
-reverie-speech = { path = "../../../packages/reverie-speech", features = ["capture", "asr"] }
 objc = "0.2"
 libc = "0.2"
 # A passive keyboard event tap powers the lone/handed modifier "tap" dispatch
@@ -112,3 +112,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 tempfile = "3"
 
 [workspace]
+
+# Verify the speech model at startup without a long debug-mode delay.
+[profile.dev.package."sha2@0.10"]
+opt-level = 3

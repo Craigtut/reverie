@@ -34,13 +34,19 @@ mod reentry_summary;
 // Owner-only records and locks in the app's private directories. The device
 // link store shares these helpers, so they live with it.
 use reverie_link::private_files as session_files;
+#[path = "../../../shared/network.rs"]
+mod network;
 mod shutdown_marker;
+#[path = "../../../shared/speech.rs"]
+mod speech;
 mod speech_commands;
 mod state;
 mod terminal;
 mod terminal_documents;
 mod tray;
 mod updates;
+#[path = "../../../shared/voice_setup.rs"]
+mod voice_setup;
 mod webview_health;
 #[cfg(target_os = "macos")]
 mod window_chrome;
@@ -55,7 +61,7 @@ use reverie_core::WorkspaceService;
 use reverie_core::hook_server::{HookPushSource, start_hook_server, start_hook_server_with};
 use reverie_core::session_log::{SessionLogControl, start_session_log_watcher};
 use reverie_core::{CodexLogSource, CompositeLogSource, CortexStateSource};
-use tauri::{Emitter, Listener, Manager};
+use tauri::{Listener, Manager};
 
 use crate::activity_bridge::{drain_file_activity, drain_hook_activity};
 use crate::git_watch::GitWatch;
@@ -492,43 +498,22 @@ fn main() {
             // to the WebView. Read-only and calm; see `git_watch`.
             git_watch::start(app.handle());
 
-            // On-device speech engine. The worker emits lifecycle/error events
-            // here, which we relay to the WebView. Provisioning is kicked eagerly
-            // on first launch (a one-time background model download); it never
-            // blocks boot and is a no-op when the model is already cached.
             {
-                let speech_app = app.handle().clone();
-                let speech_events: reverie_speech::EventSink =
-                    std::sync::Arc::new(move |event| match event {
-                        reverie_speech::SpeechEvent::State(state) => {
-                            let _ = speech_app.emit("speech_engine_state", state);
-                        }
-                        reverie_speech::SpeechEvent::Error {
-                            message,
-                            capture_id,
-                        } => {
-                            let _ = speech_app.emit(
-                                "speech_error",
-                                speech_commands::SpeechErrorPayload {
-                                    message,
-                                    capture_id,
-                                },
-                            );
-                        }
-                    });
-                let speech_engine = reverie_speech::SpeechEngine::new(speech_events);
-                #[cfg(target_os = "macos")]
-                speech_engine.provision();
+                let speech_engine = speech::create(app.handle())?;
                 // Apply the persisted input-device choice so voice capture uses
                 // the user's selected microphone after a restart.
-                if let Some(device) = app
+                let workspace = app
                     .try_state::<WorkspaceService>()
                     .and_then(|service| service.snapshot().ok())
-                    .and_then(|snapshot| snapshot.workspace.voice_input_device)
-                {
+                    .map(|snapshot| snapshot.workspace);
+                let enabled = workspace
+                    .as_ref()
+                    .is_none_or(|workspace| workspace.voice_enabled);
+                if let Some(device) = workspace.and_then(|workspace| workspace.voice_input_device) {
                     speech_engine.set_input_device(Some(device));
                 }
                 app.manage(speech_engine);
+                voice_setup::init(app.handle(), enabled)?;
             }
 
             // Dispatch: create the capture window hidden (pre-warm the bundle so
@@ -623,12 +608,14 @@ fn main() {
             commands::set_agent_fullscreen_enabled,
             commands::set_dispatch_settings,
             commands::classify_dispatch,
-            speech_commands::speech_engine_status,
-            speech_commands::speech_provision,
-            speech_commands::speech_mic_permission_status,
-            speech_commands::speech_start_capture,
-            speech_commands::speech_stop_capture,
-            speech_commands::speech_cancel_capture,
+            voice_setup::speech_download_settings,
+            voice_setup::speech_set_auto_download,
+            speech::speech_engine_status,
+            speech::speech_provision,
+            speech::speech_mic_permission_status,
+            speech::speech_start_capture,
+            speech::speech_stop_capture,
+            speech::speech_cancel_capture,
             speech_commands::list_audio_input_devices,
             speech_commands::set_voice_input_device,
             commands::set_sidebar_width,

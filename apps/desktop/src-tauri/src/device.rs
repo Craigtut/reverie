@@ -14,7 +14,7 @@ pub(crate) struct DeviceCapabilities {
 pub(crate) fn device_capabilities() -> DeviceCapabilities {
     DeviceCapabilities {
         platform: std::env::consts::OS,
-        voice: cfg!(target_os = "macos"),
+        voice: cfg!(any(target_os = "macos", target_os = "windows")),
         keep_awake: cfg!(target_os = "macos"),
         power_status: cfg!(target_os = "macos"),
         modifier_tap: cfg!(target_os = "macos"),

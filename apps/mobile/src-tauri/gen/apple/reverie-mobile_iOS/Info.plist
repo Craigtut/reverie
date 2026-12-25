@@ -40,6 +40,8 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Dictate text into a session. Audio stays on this device.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Reverie uses the camera to scan the invitation code shown on your computer when you pair it.</string>
 	<key>NSBonjourServices</key>

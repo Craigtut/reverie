@@ -1,14 +1,3 @@
-//! Shared, platform-free contracts for the on-device speech-to-text foundation.
-//!
-//! These are the data types that cross between the native speech engine
-//! (`reverie-speech`, macOS-only), the Tauri command/event layer, and the
-//! frontend. They live in `reverie-core` so every layer shares one wire
-//! definition and so the pure crate stays free of any audio/native dependency.
-//!
-//! The foundation's contract: microphone audio in, [`TranscriptResult`] out,
-//! plus [`EngineState`]. It never routes the transcript anywhere; a consumer
-//! (a future dispatch surface, a voice button) decides what to do with the text.
-
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -32,41 +21,40 @@ impl Default for CaptureId {
     }
 }
 
-/// Which stage of one-time setup the engine is in, so the UI can show an honest
-/// two-stage indicator ("Downloading the speech model" -> "Optimizing for the
-/// Neural Engine") instead of a single opaque spinner. There is no smooth
-/// percentage: the model is one ~425MB file (92% of the download) that lands
-/// atomically, so byte progress isn't observable without the dependency's
-/// progress callback. The phases are the boundaries we *can* detect on disk.
-/// Serializes as a bare string (`"downloading"` / `"optimizing"`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ProvisionPhase {
-    /// Model files are still downloading (the one-time ~460MB pull).
     Downloading,
-    /// The files are on disk; CoreML is compiling them for the Neural Engine.
-    /// The dominant model file is present and `init_asr` is still working.
     Optimizing,
 }
 
-/// Lifecycle of the speech engine, surfaced to the UI to drive the one-time
-/// provisioning/loading state and to gate capture. Serializes as an internally
-/// tagged object (`{ "kind": "ready" }`) for the frontend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadProgress {
+    pub received: u64,
+    pub total: u64,
+    pub automatic: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum EngineState {
-    /// Not on Apple Silicon, or the speech feature was compiled out. Capture is
-    /// impossible; the UI hides voice affordances and explains why.
-    Unavailable { reason: String },
-    /// The model is being downloaded (~460MB) and compiled for the Neural Engine.
-    /// Only the first launch ever reaches this for more than ~1s. `phase` lets
-    /// the UI distinguish the download from the post-download ANE compile.
-    Provisioning { phase: ProvisionPhase },
-    /// `init_asr` succeeded; transcription is ready. Independent of microphone
-    /// permission (which is resolved lazily on the first capture).
+    Unavailable {
+        reason: String,
+    },
+    NeedsSetup {
+        bytes: u64,
+    },
+    Provisioning {
+        phase: ProvisionPhase,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        progress: Option<DownloadProgress>,
+    },
     Ready,
-    /// Provisioning failed (download/compile error). A later `provision` retries.
-    Error { message: String },
+    Error {
+        message: String,
+        #[serde(skip)]
+        retry_on_reconnect: bool,
+    },
 }
 
 /// The sole product of the foundation: a finished transcript plus light
@@ -75,8 +63,6 @@ pub enum EngineState {
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptResult {
     pub text: String,
-    /// Engine-reported confidence in `0.0..=1.0`.
-    pub confidence: f32,
     /// Seconds of audio that were captured.
     pub audio_seconds: f32,
     /// Wall-clock seconds the engine spent transcribing (for an in-app latency
@@ -105,10 +91,10 @@ pub enum MicPermission {
 pub enum CaptureSignal {
     /// RMS level of the most recent audio chunk, for a UI listening meter.
     Level { rms: f32 },
-    /// Incremental transcript. The push-to-talk foundation does not emit these;
-    /// the slot is reserved so a future streaming voice mode can add partials
-    /// without changing the command signature.
-    Partial { text: String },
+    /// Replace the display-only preview for this capture.
+    Preview { text: String },
+    /// Sent only to the webview that owns this capture.
+    Error { message: String },
 }
 
 #[cfg(test)]
@@ -123,13 +109,20 @@ mod tests {
     fn provisioning_serializes_with_phase() {
         let downloading = serde_json::to_value(EngineState::Provisioning {
             phase: ProvisionPhase::Downloading,
+            progress: Some(DownloadProgress {
+                received: 42,
+                total: 84,
+                automatic: true,
+            }),
         })
         .unwrap();
+        assert_eq!(downloading["progress"]["received"], 42);
         assert_eq!(downloading["kind"], "provisioning");
         assert_eq!(downloading["phase"], "downloading");
 
         let optimizing = serde_json::to_value(EngineState::Provisioning {
             phase: ProvisionPhase::Optimizing,
+            progress: None,
         })
         .unwrap();
         assert_eq!(optimizing["phase"], "optimizing");

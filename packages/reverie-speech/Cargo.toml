@@ -6,23 +6,25 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
-# On-device speech-to-text engine: native microphone capture + Parakeet on the
-# Apple Neural Engine. The heavy native dependencies are OPTIONAL and gated
-# behind features so the root workspace's `cargo test` (which builds this crate
-# with no features) never pulls cpal or triggers fluidaudio's Swift build. Only
-# the desktop app turns the features on.
 [features]
 default = []
-# Microphone capture + resampling (adds cpal/rubato/ringbuf). Phase: capture.
 capture = ["dep:cpal", "dep:rubato", "dep:ringbuf"]
-# Parakeet/ANE transcription via fluidaudio-rs (adds the Swift build). Phase: asr.
-asr = ["dep:fluidaudio-rs"]
+asr = ["capture", "dep:transcribe-cpp", "dep:sha2", "dep:ureq"]
+vulkan = ["asr", "transcribe-cpp/vulkan"]
 
 [dependencies]
-reverie-core.workspace = true
-
-[target.'cfg(target_os = "macos")'.dependencies]
+serde.workspace = true
+uuid.workspace = true
 cpal = { version = "0.15", optional = true }
 rubato = { version = "0.16", optional = true }
 ringbuf = { version = "0.5.2", optional = true }
-fluidaudio-rs = { git = "https://github.com/FluidInference/fluidaudio-rs", tag = "v0.14.1", optional = true }
+sha2 = { workspace = true, optional = true }
+ureq = { version = "3.5", optional = true, default-features = false, features = ["rustls"] }
+
+[target.'cfg(any(target_os = "windows", target_os = "android"))'.dependencies]
+transcribe-cpp = { version = "=0.6.0", default-features = false, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+hound = "3.5"

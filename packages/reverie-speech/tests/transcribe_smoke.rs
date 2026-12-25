@@ -1,39 +1,66 @@
-//! End-to-end smoke test for the Parakeet/ANE path.
-//!
-//! Ignored by default: the first run downloads ~500MB and ANE-compiles the model,
-//! which is too heavy for every CI run. Run it explicitly on an Apple Silicon
-//! Mac with:
-//!
-//! ```sh
-//! cargo test -p reverie-speech --features asr -- --ignored
-//! ```
-//!
-//! It proves the Swift bridge links, the model loads, and `transcribe_samples`
-//! runs without panicking. It does not assert specific text: a real-speech WAV
-//! fixture for an accuracy assertion is a follow-on (the captured audio in the
-//! app is the true source of speech).
-
-#![cfg(all(target_os = "macos", target_arch = "aarch64", feature = "asr"))]
-
-use fluidaudio_rs::FluidAudio;
+//! A missing model must never cause an implicit network request.
+#![cfg(speech_native)]
+use reverie_speech::{EngineState, SpeechEngine};
+use std::sync::Arc;
 
 #[test]
-#[ignore = "downloads ~500MB and compiles the model on first run"]
-fn transcribe_runs_end_to_end() {
-    let audio = FluidAudio::new().expect("create FluidAudio bridge");
-    assert!(!audio.is_intel_mac(), "this test requires Apple Silicon");
-    audio
-        .init_asr()
-        .expect("init_asr should download + compile the model");
+fn setup_requires_consent() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = SpeechEngine::new(dir.path().into(), Arc::new(|_| {}));
+    assert!(matches!(engine.state(), EngineState::NeedsSetup { bytes } if bytes > 400_000_000));
+    assert!(
+        engine
+            .handle()
+            .start_capture(Arc::new(|_| {}), false)
+            .is_err()
+    );
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+}
 
-    // One second of 16 kHz mono audio. Silence is enough to exercise the full
-    // path (new -> init -> transcribe) end to end.
-    let samples = vec![0.0f32; 16_000];
-    let result = audio
-        .transcribe_samples(&samples)
-        .expect("transcribe_samples should return a result");
-
-    // A (possibly empty) transcript came back with sane diagnostics.
-    assert!(result.confidence >= 0.0 && result.confidence <= 1.0);
-    let _ = result.text;
+#[test]
+#[ignore = "downloads the full Nano model into a temporary cache"]
+fn interrupt_resume_verify_and_reopen() {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    for install in [true, false] {
+        let (tx, rx) = channel();
+        let engine = SpeechEngine::new(
+            dir.path().into(),
+            Arc::new(move |event| {
+                let _ = tx.send(event);
+            }),
+        );
+        if install {
+            engine.provision_automatically();
+        }
+        let mut interrupted_at = None;
+        let mut resumed = false;
+        loop {
+            match rx.recv_timeout(Duration::from_secs(300)).unwrap() {
+                EngineState::Ready => {
+                    assert!(!install || resumed, "download never resumed");
+                    break;
+                }
+                EngineState::Provisioning {
+                    progress: Some(progress),
+                    ..
+                } if install => {
+                    assert!(progress.automatic);
+                    if interrupted_at.is_none() && progress.received >= 1_000_000 {
+                        interrupted_at = Some(progress.received);
+                        engine.cancel_provision(true);
+                    } else if resumed {
+                        assert!(progress.received >= interrupted_at.unwrap());
+                    }
+                }
+                EngineState::NeedsSetup { .. } if interrupted_at.is_some() && !resumed => {
+                    resumed = true;
+                    engine.provision_automatically();
+                }
+                EngineState::Provisioning { .. } => continue,
+                event => panic!("{event:?}"),
+            }
+        }
+    }
 }

@@ -3,11 +3,9 @@
 //! controller, one viewer per paired computer, and remote terminals. A viewer
 //! can accept a paired connection but never serves its own workspace.
 mod device;
-mod network;
 mod startup;
 pub(crate) mod terminal;
 
-pub(crate) use network::observe as observe_network;
 pub(crate) use startup::restore;
 
 use device_link::{Error, PairedNode};
@@ -278,4 +276,12 @@ pub(crate) async fn device_link_action(
         .perform(request)
         .await
         .map_err(|error| reverie_link::pairing::message(error).to_owned())
+}
+
+pub(crate) fn network_changed(app: AppHandle) {
+    #[cfg(debug_assertions)]
+    eprintln!("[reverie] device link network changed");
+    if let Some(links) = app.try_state::<PhoneLinks>() {
+        links.node().network_notifier()();
+    }
 }

@@ -7,6 +7,7 @@ import android.net.ConnectivityManager
 import android.net.LinkAddress
 import android.net.LinkProperties
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
@@ -20,8 +21,20 @@ import androidx.core.view.WindowInsetsCompat
 class MainActivity : TauriActivity() {
   private var multicast: WifiManager.MulticastLock? = null
 
-  // Implemented in Rust (links/network.rs).
+  // Implemented in Rust (network.rs).
   private external fun networkChanged()
+  private external fun unmeteredNetwork(available: Boolean)
+
+  private external fun microphoneResult(granted: Boolean)
+
+  private val micPermission = registerForActivityResult(
+    androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+  ) { granted -> microphoneResult(granted) }
+
+  @androidx.annotation.Keep
+  fun requestMicrophone() {
+    micPermission.launch(Manifest.permission.RECORD_AUDIO)
+  }
 
   // A network change drops the link's routes and cancels a pairing attempt
   // in progress, so report only a different network or different addresses,
@@ -29,6 +42,32 @@ class MainActivity : TauriActivity() {
   private val network = object : ConnectivityManager.NetworkCallback() {
     private var started = false
     private var seen: Pair<Network, List<LinkAddress>>? = null
+
+    private var current: Network? = null
+    private var eligible = false
+    private var blocked = false
+
+    @Synchronized override fun onAvailable(net: Network) {
+      current = net
+      eligible = false
+      blocked = false
+      unmeteredNetwork(false)
+    }
+
+    @Synchronized override fun onCapabilitiesChanged(net: Network, caps: NetworkCapabilities) {
+      if (net != current) return
+      eligible = !caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+          caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) &&
+          caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+      unmeteredNetwork(eligible && !blocked)
+    }
+
+    // Doze can block this app while the default Wi-Fi network stays validated.
+    @Synchronized override fun onBlockedStatusChanged(net: Network, isBlocked: Boolean) {
+      if (net != current) return
+      blocked = isBlocked
+      unmeteredNetwork(eligible && !blocked)
+    }
 
     @Synchronized override fun onLinkPropertiesChanged(net: Network, props: LinkProperties) {
       val now = net to props.linkAddresses
@@ -38,6 +77,10 @@ class MainActivity : TauriActivity() {
     }
 
     @Synchronized override fun onLost(net: Network) {
+      if (net == current) {
+        current = null
+        unmeteredNetwork(false)
+      }
       if (net == seen?.first) {
         seen = null
         networkChanged()

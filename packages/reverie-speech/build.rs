@@ -1,16 +1,82 @@
-// The FluidAudio Swift bridge (pulled in by the `asr` feature) uses Swift
-// Concurrency, so the linked binary references `@rpath/libswift_Concurrency.dylib`
-// (and friends). Those runtime libraries live in the OS Swift runtime directory
-// `/usr/lib/swift` (present in the dyld shared cache even though the physical
-// files are not on disk on recent macOS). Without an rpath pointing there, the
-// loader cannot resolve them and the process aborts at launch. Add the standard
-// rpath so test/bin targets of this crate load. Only needed with the Swift
-// (`asr`) feature, on macOS. `cargo:rustc-link-arg` applies to this package's own
-// binaries/tests; the desktop app adds the same rpath in its build script.
+use std::{env, path::PathBuf, process::Command};
+
 fn main() {
-    let asr_enabled = std::env::var_os("CARGO_FEATURE_ASR").is_some();
-    let is_macos = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos");
-    if asr_enabled && is_macos {
-        println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rustc-check-cfg=cfg(speech_native)");
+    if env::var_os("CARGO_FEATURE_ASR").is_none() {
+        return;
     }
+    if !matches!(
+        env::var("CARGO_CFG_TARGET_OS").unwrap().as_str(),
+        "macos" | "ios" | "windows" | "android"
+    ) {
+        return;
+    }
+    println!("cargo:rustc-cfg=speech_native");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    match env::var("CARGO_CFG_TARGET_OS").unwrap().as_str() {
+        "macos" | "ios" => apple(out.join("swift")),
+        "android" => {
+            // transcribe-cpp-sys 0.6 requests Linux library names. Bionic provides
+            // pthread in libc and the NDK provides LLVM's static C++ runtime.
+            std::fs::write(out.join("libpthread.so"), "INPUT(-lc)\n").unwrap();
+            std::fs::write(out.join("libstdc++.so"), "GROUP(-lc++_static -lc++abi)\n").unwrap();
+            println!("cargo:rustc-link-search=native={}", out.display());
+        }
+        _ => {}
+    }
+}
+
+fn xcrun(args: &[&str]) -> PathBuf {
+    let result = Command::new("xcrun").args(args).output().unwrap();
+    assert!(result.status.success());
+    PathBuf::from(String::from_utf8(result.stdout).unwrap().trim())
+}
+
+fn apple(scratch: PathBuf) {
+    println!("cargo:rerun-if-changed=apple/Sources");
+    println!("cargo:rerun-if-changed=apple/Package.swift");
+    println!("cargo:rerun-if-changed=apple/Package.resolved");
+    let target = env::var("TARGET").unwrap();
+    let (sdk, triple) = match target.as_str() {
+        "aarch64-apple-ios" => ("iphoneos", "arm64-apple-ios17.0"),
+        "aarch64-apple-ios-sim" => ("iphonesimulator", "arm64-apple-ios17.0-simulator"),
+        "x86_64-apple-ios" => ("iphonesimulator", "x86_64-apple-ios17.0-simulator"),
+        "aarch64-apple-darwin" => ("macosx", "arm64-apple-macosx14.0"),
+        _ => ("macosx", "x86_64-apple-macosx14.0"),
+    };
+    let sdk_path = xcrun(&["--sdk", sdk, "--show-sdk-path"]);
+    let mut swift = Command::new("swift");
+    // Xcode exports an iOS SDKROOT to Rust. Package.swift must execute on
+    // the Mac before --sdk can select the target SDK for the library.
+    swift.env_remove("SDKROOT").env_remove("PLATFORM_NAME");
+    swift
+        .args(["build", "--package-path", "apple", "--scratch-path"])
+        .arg(&scratch)
+        .args(["-c", "release", "--triple", triple, "--sdk"])
+        .arg(&sdk_path);
+    let status = swift.args(["--product", "ReverieNano"]).status().unwrap();
+    assert!(status.success(), "could not build the FluidAudio bridge");
+    let swift_lib = xcrun(&["--find", "swiftc"])
+        .parent()
+        .unwrap()
+        .join("../lib/swift")
+        .join(sdk);
+    let suffix = if sdk == "macosx" {
+        String::new()
+    } else {
+        format!("-{sdk}")
+    };
+    let products = scratch.join(format!("out/Products/Release{suffix}"));
+    let libs = if products.join("libReverieNano.a").exists() {
+        products
+    } else {
+        scratch.join("release")
+    };
+    for path in [libs, swift_lib, sdk_path.join("usr/lib/swift")] {
+        println!("cargo:rustc-link-search=native={}", path.display());
+    }
+    println!("cargo:rustc-link-lib=static=ReverieNano");
+    println!("cargo:rustc-link-lib=c++");
+    println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
 }
