@@ -1,0 +1,15 @@
+[package]
+name = "nano-probe"
+version = "0.1.0"
+publish = false
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+hound = "3.5"
+transcribe-cpp = { version = "=0.6.0", default-features = false }
+
+[features]
+vulkan = ["transcribe-cpp/vulkan"]
+cuda = ["transcribe-cpp/cuda"]
