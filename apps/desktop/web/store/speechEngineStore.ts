@@ -22,7 +22,7 @@ interface SpeechEngineStore {
 
 export const useSpeechEngineStore = create<SpeechEngineStore>(set => ({
   // Default until the backend reports in. Unavailable is the safe assumption (the
-  // browser harness and non-Apple-Silicon builds never leave it).
+  // browser harness has no native decoder).
   engine: { kind: 'unavailable', reason: 'speech engine not yet reported' },
   micPermission: 'undetermined',
   showSessionMic: readBool(SHOW_SESSION_MIC, true),

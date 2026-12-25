@@ -56,6 +56,12 @@ export async function invokeBrowserFixture<T>(
   args?: Record<string, unknown>,
 ): Promise<T> {
   switch (command) {
+    case 'speech_engine_status':
+      return { kind: 'unavailable', reason: 'Use the native app to test voice input.' } as T;
+    case 'speech_mic_permission_status':
+      return 'undetermined' as T;
+    case 'list_audio_input_devices':
+      return [] as T;
     case 'workspace_shell':
       return clone(fixtureShell) as T;
     case 'system_home_dir':

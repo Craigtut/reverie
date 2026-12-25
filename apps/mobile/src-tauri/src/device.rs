@@ -36,7 +36,7 @@ pub fn device_capabilities() -> DeviceCapabilities {
         platform: platform(),
         role: "viewer",
         touch: cfg!(mobile),
-        voice: cfg!(mobile),
+        voice: reverie_speech::NATIVE_SPEECH,
         keep_awake: false,
         power_status: false,
         modifier_tap: false,

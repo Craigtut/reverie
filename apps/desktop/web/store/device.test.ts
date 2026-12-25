@@ -6,10 +6,11 @@ import { DispatchOverlay } from '../components/dispatch/DispatchOverlay';
 import { EmptyState } from '../components/onboarding/EmptyState';
 import { SettingsSurface } from '../components/settings/SettingsSurface';
 import { ShortcutsPanel } from '../components/settings/ShortcutsPanel';
-import { DeviceContext } from '../services/device';
+import { DeviceContext, loadDeviceCapabilities } from '../services/device';
+import { appRuntimeMode } from '../services/runtime';
 
 // SSR renders the controls without loading a browser fixture or a native IPC bus.
-vi.mock('../services/runtime', () => ({ appRuntimeMode: () => 'tauri', invoke: vi.fn() }));
+vi.mock('../services/runtime', () => ({ appRuntimeMode: vi.fn(() => 'tauri'), invoke: vi.fn() }));
 
 const windows = {
   platform: 'windows',
@@ -79,6 +80,20 @@ describe('local device capabilities', () => {
     expect(markup).toContain('Ctrl Shift C');
     expect(markup).not.toContain('aria-label="Ctrl C"');
     expect(markup).not.toMatch(/voice|microphone|keep-awake|tap a single modifier|⌘/i);
+  });
+
+  it.each(['windows', 'phone', 'tablet'])('exposes voice on the %s preview', async device => {
+    vi.stubGlobal('window', { location: { search: `?device=${device}` } });
+    vi.mocked(appRuntimeMode).mockReturnValueOnce('browser-fixture');
+    const capabilities = await loadDeviceCapabilities();
+    vi.unstubAllGlobals();
+    expect(capabilities.voice).toBe(true);
+    if (device === 'windows') {
+      const markup = render(capabilities);
+      expect(markup).toContain('settings-voice-label');
+      expect(markup).toContain('Ctrl Shift M');
+      expect(markup).not.toContain('settings-keep-display-awake-toggle');
+    }
   });
 
   it('honors capabilities independently of the platform label', () => {

@@ -41,7 +41,7 @@ export async function loadDeviceCapabilities(): Promise<DeviceCapabilities> {
     // ?device=phone or ?device=tablet previews the viewer app.
     const preview = new URLSearchParams(window.location.search).get('device');
     if (preview === 'windows') {
-      return { ...textOnly, platform: 'windows' };
+      return { ...textOnly, platform: 'windows', voice: true };
     }
     if (preview === 'phone' || preview === 'tablet') {
       return {
@@ -49,6 +49,7 @@ export async function loadDeviceCapabilities(): Promise<DeviceCapabilities> {
         platform: preview === 'phone' ? 'android' : 'ios',
         role: 'viewer',
         touch: true,
+        voice: true,
       };
     }
     return {

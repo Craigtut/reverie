@@ -13,6 +13,10 @@ mod preview;
 
 pub use engine::{EventSink, SignalSink, SpeechEngine, SpeechHandle};
 
+/// Whether this build includes a local decoder. The engine reports runtime
+/// compatibility, permissions and installation state separately.
+pub const NATIVE_SPEECH: bool = cfg!(speech_native);
+
 /// The available microphone input device names, for the device picker. Empty in
 /// a build without the `capture` feature.
 pub fn list_input_devices() -> Vec<String> {
