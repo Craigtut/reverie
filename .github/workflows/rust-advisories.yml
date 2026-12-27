@@ -18,22 +18,42 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # Cargo needs manifests and Rust target files to resolve the app trees.
           sparse-checkout-cone-mode: false
           sparse-checkout: |
-            /Cargo.lock
-            /apps/desktop/src-tauri/Cargo.lock
-            /apps/mobile/src-tauri/Cargo.lock
+            Cargo.lock
+            Cargo.toml
+            *.rs
       - uses: dtolnay/rust-toolchain@stable
       - name: Install RustSec client
         working-directory: ${{ runner.temp }}
         run: cargo install cargo-audit --version 0.23.0 --locked
       - name: Check published RustSec notices for all lockfiles
         working-directory: ${{ runner.temp }}
+        shell: bash
         run: |
           status=0
-          for lockfile in Cargo.lock apps/desktop/src-tauri/Cargo.lock apps/mobile/src-tauri/Cargo.lock; do
+          audit_lockfile() {
+            local lockfile=$1 tree
+            shift
+            local options=()
             echo "::group::$lockfile"
-            cargo audit --file "$GITHUB_WORKSPACE/$lockfile" || status=1
+            # The opener and file picker pull in zbus on Linux/BSD. Only exempt
+            # this D-Bus advisory if zbus is absent from every shipping target.
+            if (( $# )); then
+              if ! tree=$(cargo tree --locked --all-features --prefix none --color never \
+                  --manifest-path "$GITHUB_WORKSPACE/${lockfile%.lock}.toml" "$@") || [[ -z "$tree" ]]; then
+                echo "::error::Could not verify shipping dependencies for $lockfile"
+                status=1
+              elif ! grep -q '^zbus ' <<< "$tree"; then
+                echo "RUSTSEC-2026-0724 excluded for $lockfile because no shipping target uses zbus."
+                options+=(--ignore RUSTSEC-2026-0724)
+              fi
+            fi
+            cargo audit --file "$GITHUB_WORKSPACE/$lockfile" "${options[@]}" || status=1
             echo "::endgroup::"
-          done
+          }
+          audit_lockfile Cargo.lock
+          audit_lockfile apps/desktop/src-tauri/Cargo.lock --target aarch64-apple-darwin --target x86_64-pc-windows-msvc
+          audit_lockfile apps/mobile/src-tauri/Cargo.lock --target aarch64-apple-ios --target aarch64-linux-android
           exit "$status"
