@@ -80,10 +80,10 @@ jobs:
 
   desktop:
     name: Desktop crate (macOS)
-    # macos-15 is arm64. Kept in step
-    # with the release workflow, which cannot move to macos-26 because Zig 0.15.2
-    # fails to link libghostty-vt there; see the comment in release.yml.
+    # Match the release host for Ghostty and the Swift 6.2+ speech bridge.
     runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
