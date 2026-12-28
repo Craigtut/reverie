@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { notFound } from '@tanstack/react-router';
 import { pages, readPage, reviewedFor } from 'virtual:reverie-content';
 import type { Article, CatalogPage } from '../../content/plugin';
+import { abs } from '../brand/site';
 import { REPO } from '../brand/links';
 import readerCss from '../styles/reader.css?url';
 
@@ -20,16 +21,23 @@ export async function loadArticle(pathname: string) {
 export type Reading = Awaited<ReturnType<typeof loadArticle>>;
 
 export function readerHead({ loaderData }: { loaderData?: Reading }) {
+  const url = abs(`${loaderData?.page.path ?? '/docs'}/`);
   const title = `${loaderData?.article.title ?? 'Documentation'} - Reverie`;
   const description = loaderData?.article.summary ?? 'Reverie documentation';
   return {
     meta: [
       { title },
       { name: 'description', content: description },
+      { property: 'og:url', content: url },
+      { name: 'twitter:title', content: title },
+      { name: 'twitter:description', content: description },
       { property: 'og:title', content: title },
       { property: 'og:description', content: description },
     ],
-    links: [{ rel: 'stylesheet', href: readerCss }],
+    links: [
+      { rel: 'canonical', href: url },
+      { rel: 'stylesheet', href: readerCss },
+    ],
   };
 }
 

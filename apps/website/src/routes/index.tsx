@@ -1,5 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { lazy, Suspense, useEffect, useState } from 'react';
+import { abs, jsonLd } from '../brand/site';
 import { Fallback } from '../components/Fallback';
 import { ErrorOverlay } from '../components/ErrorOverlay';
 import { useSmoothScroll } from '../canvas/useSmoothScroll';
@@ -8,6 +9,11 @@ import { totalVh } from '../sections/registry';
 import { useViewportWidth, useViewportSync } from '../canvas/useViewport';
 
 export const Route = createFileRoute('/')({
+  head: () => ({
+    meta: [{ property: 'og:url', content: abs('/') }],
+    links: [{ rel: 'canonical', href: abs('/') }],
+    scripts: [{ type: 'application/ld+json', children: jsonLd() }],
+  }),
   component: Home,
 });
 

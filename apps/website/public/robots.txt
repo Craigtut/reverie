@@ -1,4 +1,4 @@
-# https://runreverie.com
+# https://reverie.superduper.design
 
 # Search and AI crawlers are both welcome. The prerendered HTML is the full
 # page, so crawlers that don't execute JavaScript (which is all of the AI ones)
@@ -6,4 +6,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://runreverie.com/sitemap.xml
+Sitemap: https://reverie.superduper.design/sitemap.xml

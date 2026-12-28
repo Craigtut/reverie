@@ -343,7 +343,7 @@ Releases are cut by pushing a version tag, which triggers
    ```
 
 5. The [release workflow](../../.github/workflows/release.yml) builds the Mac app and Windows installer in parallel. The Mac job signs and notarizes the app and DMG and produces the signed updater archive. The Windows job builds the installer without signing secrets. The draft job signs the Windows update, assembles the shared manifest and uploads the packages before the manifest. It uses the matching changelog section for both the release body and updater notes.
-6. Review the draft and both desktop entries in `latest.json` before publishing. If Android is enabled, verify the APK and checksum in the draft and test it with the same desktop version. Android installs use the APK directly. The updater resolves the latest published release. A draft stays invisible to installed clients. Publishing also triggers the [website workflow](../../.github/workflows/website.yml), which deploys runreverie.com from the release tag.
+6. Review the draft and both desktop entries in `latest.json` before publishing. If Android is enabled, verify the APK and checksum in the draft and test it with the same desktop version. Android installs use the APK directly. The updater resolves the latest published release. A draft stays invisible to installed clients. Publishing also triggers the [website workflow](../../.github/workflows/website.yml), which deploys reverie.superduper.design from the release tag.
 
 The macOS target is Apple Silicon only. A universal or Intel build would be a
 later addition and would require building the Ghostty native library for both

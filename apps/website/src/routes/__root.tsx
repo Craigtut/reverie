@@ -1,15 +1,7 @@
 import type { ReactNode } from 'react';
 import { Outlet, createRootRoute, HeadContent, Scripts } from '@tanstack/react-router';
 import appCss from '../styles/app.css?url';
-import {
-  SITE_URL,
-  SITE_NAME,
-  TITLE,
-  DESCRIPTION,
-  OG_IMAGE,
-  OG_IMAGE_ALT,
-  jsonLd,
-} from '../brand/site';
+import { SITE_NAME, TITLE, DESCRIPTION, OG_IMAGE, OG_IMAGE_ALT } from '../brand/site';
 import { SiteHeader } from '../components/SiteHeader';
 import { usePlatformSync } from '../brand/platform';
 
@@ -48,7 +40,6 @@ export const Route = createRootRoute({
 
       { property: 'og:site_name', content: SITE_NAME },
       { property: 'og:type', content: 'website' },
-      { property: 'og:url', content: SITE_URL },
       { property: 'og:title', content: TITLE },
       { property: 'og:description', content: DESCRIPTION },
       { property: 'og:image', content: OG_IMAGE },
@@ -65,10 +56,6 @@ export const Route = createRootRoute({
     ],
     links: [
       { rel: 'stylesheet', href: appCss },
-      // Self-referencing canonical: the page is reachable with tracking params
-      // and with/without a trailing slash, and every one of those should
-      // consolidate onto the bare origin.
-      { rel: 'canonical', href: SITE_URL },
       { rel: 'icon', href: '/favicon.svg', type: 'image/svg+xml' },
       { rel: 'icon', href: '/favicon.ico', sizes: '32x32' },
       { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' },
@@ -88,12 +75,6 @@ export const Route = createRootRoute({
         as: 'font',
         type: 'font/woff2',
         crossOrigin: 'anonymous',
-      },
-    ],
-    scripts: [
-      {
-        type: 'application/ld+json',
-        children: jsonLd(),
       },
     ],
   }),

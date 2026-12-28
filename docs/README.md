@@ -30,7 +30,7 @@ Documentation for Reverie, a local-first agentic workspace. Start with the visio
 
 ## Website
 
-- [`website/`](website/README.md): the runreverie.com site in `apps/website`: how it is built and deployed, and the [per-release website update](website/release-updates.md).
+- [`website/`](website/README.md): the reverie.superduper.design site in `apps/website`: how it is built and deployed, and the [per-release website update](website/release-updates.md).
 
 ## Planning
 

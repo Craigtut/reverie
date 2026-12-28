@@ -1,6 +1,6 @@
 # Updating the website for a release
 
-The docs and changelog at runreverie.com are built from Markdown in `apps/website/content/`. Publishing a release deploys the site from the release tag (see [Deployment](README.md#deployment)), so the website update belongs in the release commit, before tagging. The release preflight fails if it is missing.
+The docs and changelog at reverie.superduper.design are built from Markdown in `apps/website/content/`. Publishing a release deploys the site from the release tag (see [Deployment](README.md#deployment)), so the website update belongs in the release commit, before tagging. The release preflight fails if it is missing.
 
 ## Where things live
 
@@ -67,6 +67,6 @@ To add a page, add the Markdown file under `content/docs/` and a catalog entry i
 
 ## Download links
 
-The header and download buttons offer the visitor's platform. `src/brand/links.ts` builds the URLs. While `STABLE_ASSETS` is `false`, every button opens the latest release page on GitHub.
+The header and download buttons offer the visitor's platform. `src/brand/links.ts` builds the URLs. The buttons use the stable installer names available since v0.9.4.
 
-`scripts/release-feed.mjs` uploads each installer a second time under a version-free name, `Reverie_aarch64.dmg` and `Reverie_x64-setup.exe`, alongside the versioned files (the Windows updater feed and signature refer to the versioned name). GitHub redirects `https://github.com/Craigtut/reverie/releases/latest/download/<name>` to the newest copy. v0.9.3 predates this, so once a published release carries both copies, set `STABLE_ASSETS` to `true`.
+`scripts/release-feed.mjs` uploads each installer a second time under a version-free name, `Reverie_aarch64.dmg` and `Reverie_x64-setup.exe`, alongside the versioned files (the Windows updater feed and signature refer to the versioned name). GitHub redirects `https://github.com/Craigtut/reverie/releases/latest/download/<name>` to the newest copy.

@@ -21,6 +21,7 @@ If you pair devices, update each of them to 0.10.0. Voice input uses a new on-de
 
 - Dispatch and session dictation share Cohere Transcribe 2 Nano. Audio and live previews stay on the recording device. Only the final text goes to a paired terminal. Voice requires macOS 14 or later on Apple silicon, iOS or iPadOS 17 or later, Windows x64 or Android arm64.
 - Mac CI and release builds use Xcode 26.3 for the Swift speech bridge.
+- Publishing a release deploys the website to GitHub Pages at [reverie.superduper.design](https://reverie.superduper.design). Download buttons now link directly to the latest installers.
 
 ### Fixed
 

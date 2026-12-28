@@ -8,7 +8,7 @@ import { HERO, FAQ } from '../content/page';
 // Override at build time with VITE_SITE_URL for preview deploys, so a staging
 // build never emits a canonical pointing at production (which would ask Google
 // to index the wrong host).
-const RAW_ORIGIN = import.meta.env?.VITE_SITE_URL || 'https://runreverie.com';
+const RAW_ORIGIN = import.meta.env?.VITE_SITE_URL || 'https://reverie.superduper.design';
 
 /** Canonical origin, no trailing slash. */
 export const SITE_URL = RAW_ORIGIN.replace(/\/+$/, '');

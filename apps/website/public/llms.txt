@@ -6,11 +6,11 @@
 > Cortex Code. Paired computers and the iPhone, iPad, and Android apps can see
 > and control every session.
 
-The marketing site at https://runreverie.com renders its visuals in a WebGL
+The marketing site at https://reverie.superduper.design renders its visuals in a WebGL
 canvas. The prerendered HTML at that URL contains the full text of the page, so
 fetching it directly gives you everything without executing JavaScript. The
-documentation (https://runreverie.com/docs) and changelog
-(https://runreverie.com/changelog) are plain HTML.
+documentation (https://reverie.superduper.design/docs) and changelog
+(https://reverie.superduper.design/changelog) are plain HTML.
 
 ## What it does
 
@@ -33,6 +33,6 @@ documentation (https://runreverie.com/docs) and changelog
 ## Links
 
 - [Download](https://github.com/Craigtut/reverie/releases/latest)
-- [Documentation](https://runreverie.com/docs)
-- [Changelog](https://runreverie.com/changelog)
+- [Documentation](https://reverie.superduper.design/docs)
+- [Changelog](https://reverie.superduper.design/changelog)
 - [Source](https://github.com/Craigtut/reverie)

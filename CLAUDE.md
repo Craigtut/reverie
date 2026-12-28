@@ -20,7 +20,7 @@ Start here, then drill down. `docs/README.md` is the full index.
 | The terminal pipeline: libghostty-vt core, the wire, the WebGL2 renderer, scrollback and reflow | [`docs/technical/terminal/`](docs/technical/terminal/README.md) |
 | Paired devices, the Iroh transport, pairing, mobile clients and their threat model | [`docs/technical/runtime/device-links.md`](docs/technical/runtime/device-links.md) |
 | What to build next + the canonical "checks to keep green" | [`docs/technical/implementation-queue.md`](docs/technical/implementation-queue.md) |
-| The runreverie.com site: canvas architecture, deployment, and the per-release website update | [`docs/website/`](docs/website/README.md) |
+| The reverie.superduper.design site: canvas architecture, deployment, and the per-release website update | [`docs/website/`](docs/website/README.md) |
 | Bundling, the Ghostty dylib/rpath story, signing, and how to cut a release | [`docs/technical/packaging-and-distribution.md`](docs/technical/packaging-and-distribution.md) |
 
 ## Repo structure
@@ -37,7 +37,7 @@ reverie/
 ├── apps/desktop/
 │   ├── src-tauri/                # Tauri v2 desktop app (Rust)
 │   └── web/                      # Vite + React frontend (WebView UI)
-├── apps/website/                 # runreverie.com (own npm package and lockfile; see docs/website/)
+├── apps/website/                 # reverie.superduper.design (own npm package and lockfile; see docs/website/)
 ├── spikes/                       # Isolated proofs (e.g. ghostty-vt-proof)
 └── docs/                         # Documentation (see map above)
 ```
@@ -171,7 +171,7 @@ refactor(core): split native session ref capture out of app_shell
 
 **Types:** `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`, `style`
 
-**Scopes:** `core` (reverie-core), `desktop` (Tauri app), `web` (React frontend), `terminal` (PTY/Ghostty/runtime/backend), `adapters` (agent CLI adapters), `website` (runreverie.com, `apps/website`), `docs`, `ci`, `release`
+**Scopes:** `core` (reverie-core), `desktop` (Tauri app), `web` (React frontend), `terminal` (PTY/Ghostty/runtime/backend), `adapters` (agent CLI adapters), `website` (reverie.superduper.design, `apps/website`), `docs`, `ci`, `release`
 
 **Rules:**
 

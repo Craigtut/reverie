@@ -1,42 +1,42 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
-    <loc>https://runreverie.com/</loc>
+    <loc>https://reverie.superduper.design/</loc>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
   </url>
   <url>
-    <loc>https://runreverie.com/docs</loc>
+    <loc>https://reverie.superduper.design/docs/</loc>
     <changefreq>weekly</changefreq>
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://runreverie.com/docs/first-session</loc>
+    <loc>https://reverie.superduper.design/docs/first-session/</loc>
     <changefreq>weekly</changefreq>
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://runreverie.com/docs/agent-messaging</loc>
+    <loc>https://reverie.superduper.design/docs/agent-messaging/</loc>
     <changefreq>weekly</changefreq>
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://runreverie.com/docs/devices</loc>
+    <loc>https://reverie.superduper.design/docs/devices/</loc>
     <changefreq>weekly</changefreq>
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://runreverie.com/docs/mobile</loc>
+    <loc>https://reverie.superduper.design/docs/mobile/</loc>
     <changefreq>weekly</changefreq>
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://runreverie.com/docs/voice</loc>
+    <loc>https://reverie.superduper.design/docs/voice/</loc>
     <changefreq>weekly</changefreq>
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://runreverie.com/changelog</loc>
+    <loc>https://reverie.superduper.design/changelog/</loc>
     <changefreq>weekly</changefreq>
     <priority>0.7</priority>
   </url>

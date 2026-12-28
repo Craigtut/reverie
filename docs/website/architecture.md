@@ -1,6 +1,6 @@
 # Website architecture
 
-How the landing page at runreverie.com is built. Read the source in [`apps/website`](../../apps/website) before changing it; this doc explains the constraints the code is shaped around.
+How the landing page at reverie.superduper.design is built. Read the source in [`apps/website`](../../apps/website) before changing it; this doc explains the constraints the code is shaped around.
 
 ## One canvas, one post pass
 
@@ -72,4 +72,4 @@ TanStack Start runs in static prerender mode (`vite.config.ts`), crawling links 
 - `keepNames`: uikit registers components by class name at runtime, and minification would collapse them onto one name and crash the canvas in production only.
 - `dedupe: ['react', 'react-dom']` and `ssr.noExternal` for the 3D stack: react-three-fiber's reconciler breaks if two React copies load.
 
-`wrangler.jsonc` deploys an assets-only Cloudflare Worker (no `main` script, so requests are not billed as Worker invocations) on the apex and `www`. Unknown paths return a real 404 rather than the homepage. `public/_headers` caches hashed assets and fonts for a year and sets security headers; Cloudflare merges matching header rules rather than picking the most specific, so `Cache-Control` is only set on paths that never overlap.
+GitHub Pages serves the prerendered `dist/client` artifact at the root of the custom domain. Each guide has its own directory with an `index.html`. Pages controls caching and response headers. See [deployment](README.md#deployment).
