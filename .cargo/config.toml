@@ -1,0 +1,5 @@
+[env]
+# Apple's arm64 linker can fail to resolve ___dso_handle in aws-lc's C
+# destructor when linking the desktop app. Register it with atexit
+# instead. Keep the flag local to this dependency and the Mac target.
+AWS_LC_SYS_CFLAGS_aarch64_apple_darwin = "-fno-use-cxa-atexit"
