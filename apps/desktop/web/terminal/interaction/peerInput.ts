@@ -13,6 +13,9 @@ import { encodeSgrWheelEvent, terminalMouseCellFromClientPoint } from './mouseEn
 import { bindTouchInteraction, type TouchSelection } from './touchInteraction';
 import { WheelReportAccumulator } from './wheelReports';
 
+// Sent by the Android app (MainActivity.kt) when the soft keyboard goes away.
+export const KEYBOARD_HIDDEN_EVENT = 'reverie:keyboard-hidden';
+
 interface Options {
   controller: TerminalController;
   canvas: HTMLCanvasElement;
@@ -123,6 +126,17 @@ export function bindPeerInput({
     { signal },
   );
   if (!onTouchSelection) canvas.addEventListener('focus', focus, { signal });
+  // Android's Back hides the keyboard without blurring the field. While the
+  // field keeps focus, the WebView reopens the keyboard on any touch, even a
+  // drag whose events we cancel. Return focus to the canvas, which still takes
+  // hardware keys, so only the composer or the keyboard button reopens it.
+  window.addEventListener(
+    KEYBOARD_HIDDEN_EVENT,
+    () => {
+      if (document.activeElement === input) canvas.focus({ preventScroll: true });
+    },
+    { signal },
+  );
   viewport.addEventListener('drop', event => event.preventDefault(), { signal });
   viewport.addEventListener(
     'scroll',

@@ -7,6 +7,10 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+### Fixed
+
+- On Android, scrolling the terminal or pressing a key on the key bar no longer reopens a keyboard you dismissed. Tap the prompt box or the keyboard button to bring it back.
+
 ## [0.9.4] - 2026-12-24
 
 If you pair devices, update each of them to 0.9.4.

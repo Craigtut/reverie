@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.View
+import android.webkit.WebView
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
@@ -20,6 +21,8 @@ import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {
   private var multicast: WifiManager.MulticastLock? = null
+  private var webView: WebView? = null
+  private var keyboardShown = false
 
   // Implemented in Rust (network.rs).
   private external fun networkChanged()
@@ -105,6 +108,9 @@ class MainActivity : TauriActivity() {
     ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
       val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
       view.setPadding(0, 0, 0, ime)
+      val shown = insets.isVisible(WindowInsetsCompat.Type.ime())
+      if (keyboardShown && !shown) keyboardHidden()
+      keyboardShown = shown
       insets
     }
     // Android 17 asks before an app reaches devices on the local network.
@@ -115,7 +121,20 @@ class MainActivity : TauriActivity() {
     getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(network)
   }
 
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    this.webView = webView
+  }
+
+  // Back hides the keyboard but leaves the page's text field focused, and the
+  // WebView then reopens it on the next touch. The page listens for this
+  // event to release the field (terminal/interaction/peerInput.ts).
+  private fun keyboardHidden() {
+    webView?.evaluateJavascript("window.dispatchEvent(new Event('reverie:keyboard-hidden'))", null)
+  }
+
   override fun onDestroy() {
+    webView = null
     runCatching {
       getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(network)
     }
