@@ -1,28 +1,41 @@
 # Voice input
 
-Speak a task instead of typing it, from anywhere on your Mac, and Reverie hands it to an agent. Speech is turned into text on your Mac itself. Your audio never leaves the device.
+Dictate a reply in a running session or start a new task with Dispatch. Reverie transcribes speech on the device you speak into. When you control a paired computer, only the finished text goes to its terminal. Audio and the live preview stay on your device.
 
-## Where voice input works
+## Dictate into a running session
 
-- **Mac with Apple Silicon**: yes. Transcription runs on the Apple Neural Engine.
-- **Windows**: no. You can still type tasks into the same popup, which opens with Ctrl-Shift-Space by default.
-- **iPhone, iPad and Android apps**: no.
+1. Open the session and check that the agent’s prompt has focus.
+2. Select the microphone in the bottom-right corner. Allow microphone access the first time you record. If setup is still running, wait for **Start dictation** and select it.
+3. Speak and watch the preview. It can change as you speak. Select Stop to paste the finished text into the terminal. On desktop you can also hold the microphone while speaking and release it to finish.
+4. Review the text, make any corrections and press Enter to send. On a phone or tablet, tap Enter on the key bar to send with the keyboard closed.
 
-Voice input is part of **Dispatch**, a small popup you open with a keyboard shortcut. Each dispatched task starts a new agent session. Voice input does not type into a session that is already running.
+Press Escape or select **Cancel dictation** to discard the recording. Stop before two minutes or Reverie discards it. Switching sessions or losing control of a paired terminal also cancels dictation.
+
+### Keyboard shortcuts
+
+Press the shortcut once to start and again to insert the text. On phones and tablets, use a hardware keyboard.
+
+- Mac, iPhone and iPad use Command+Shift+M.
+- Windows and Android use Ctrl+Shift+M.
+
+You can turn off **Show microphone in sessions** in voice settings and still use the shortcut.
 
 ## Set up voice input
 
-The first time you open Reverie on a Mac, it downloads and prepares the speech model in the background. This is a one-time download of about 460 MB. You can type tasks while it finishes.
+Open **Settings > General > Voice input** on desktop or **Settings > Voice input** on a phone or tablet. You can do this before pairing.
 
-To check progress, open **Settings > General** and find **Voice input**. When the model is ready, it says **On-device speech is ready.** If setup failed, select **Retry**.
+Reverie downloads Cohere Transcribe 2 Nano on each device. Even if you used voice in an earlier version, you’ll need the new model. After setup, transcription works offline.
 
-macOS asks for microphone access the first time you record. If you said no, turn it on in **System Settings > Privacy & Security > Microphone**.
+- Apple silicon Macs with macOS 14 or later and iPhones and iPads with iOS or iPadOS 17 or later need a 455 MB download.
+- Windows x64 and Android arm64 devices need a 528 MB download.
 
-To use a specific microphone, choose it under **Microphone** in the **Voice input** section. **System default** follows your Mac's input setting.
+By default, the download starts on an unmetered connection. Choose **Download now** to use your current connection. **Cancel download** also turns off **Download automatically**. If setup fails, select **Retry setup** to resume.
 
-## Dictate a task to an agent
+Choose **Test dictation**, say a sentence and select **Stop and preview** to check the result without sending anything to a session. On desktop, choose a **Microphone** or leave it on **System default**. If you denied access, allow Reverie to use the microphone in your device’s privacy settings.
 
-1. Press the Dispatch shortcut. By default it is Command-Shift-Space. The popup opens over whatever you are doing and starts listening.
+## Start a new session with Dispatch
+
+1. On desktop, press Command+Shift+Space on Mac or Ctrl+Shift+Space on Windows. If the popup opens ready for typing, select the microphone.
 2. Say what you want done, for example "In the website project, find our primary color palette and list where it is used."
 3. Press the shortcut again, or select the button at the end of the text field, to stop recording. Reverie transcribes what you said.
 4. Read the text and fix anything it misheard. You can type into the field like any text box.
@@ -36,16 +49,10 @@ To cancel, press Escape or click outside the popup. Any recording in progress st
 
 ## Change how Dispatch opens
 
-Open **Settings > General** and find **Dispatch**:
+Open **Settings > General > Dispatch**.
 
 - **Global shortcut** sets the key combination that opens the popup. Select it, then press a new combination. On a Mac you can also tap a single modifier key, such as right Control. This needs the macOS **Input Monitoring** permission. If Reverie asks, select **Open System Settings**, allow Reverie, then relaunch it.
 - **Start voice capture on open** begins recording as soon as the popup opens. Turn it off to open the popup ready for typing, with the microphone one click away.
-
-## If voice input is not working
-
-- **The microphone button is dimmed**: the speech model may still be setting up. Check **Settings > General > Voice input**.
-- **Microphone access is off**: allow Reverie in **System Settings > Privacy & Security > Microphone**.
-- **Speech setup failed**: select **Retry** under **Voice input**. You can still type tasks in the meantime.
 
 ## Related pages
 

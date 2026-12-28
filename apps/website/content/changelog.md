@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.10.0
+
+You can now dictate into a running session from your computer, phone or tablet. If you pair devices, update each of them to 0.10.0.
+
+### What's new
+
+- Select the microphone and watch your words appear in a live preview. Stop to insert the text, review it, then press Enter to send. Audio stays on the device you speak into.
+- Press Command+Shift+M on Apple devices or Ctrl+Shift+M on Windows and Android to start or stop dictation. You can hide the microphone and keep using the shortcut.
+- The new speech model downloads automatically on an unmetered connection. In **Voice input** settings you can test your microphone, see download progress or turn off automatic downloads.
+- On a phone or tablet, use Enter on the terminal key bar to send a prompt without opening the keyboard.
+
+### Fixes
+
+- On Android, scrolling the terminal or using the key bar keeps the keyboard closed after you dismiss it.
+
 ## 0.9.4
 
 Claude Code sessions on a Mac no longer look busy after Claude has finished, and the terminal is easier to use from a phone or tablet.

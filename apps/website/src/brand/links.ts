@@ -19,7 +19,7 @@ export const MOBILE_DOCS = '/docs/mobile';
 // installer under a stable, version-free name. Until a published release
 // carries those copies, the buttons fall back to the latest-release page, so a
 // button is never a dead link. Flip STABLE_ASSETS to true once one does.
-const STABLE_ASSETS = false;
+const STABLE_ASSETS = true;
 const LATEST_DOWNLOAD = `${REPO}/releases/latest/download`;
 
 export type DesktopPlatform = 'mac' | 'windows';

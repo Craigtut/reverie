@@ -7,6 +7,21 @@ and this project aims to follow [Semantic Versioning](https://semver.org/spec/v2
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-27
+
+If you pair devices, update each of them to 0.10.0. Voice input uses a new on-device model. By default, Reverie downloads it on an unmetered connection (455 MB on Apple devices, 528 MB on Windows and Android).
+
+### Added
+
+- Dictate into a running session on Mac, Windows, iPhone, iPad or Android. Use the microphone or press Command+Shift+M on Apple devices or Ctrl+Shift+M on Windows and Android. Watch the live preview, then stop to paste the text once. Review it before pressing Enter.
+- Test dictation in Voice input settings, hide the session microphone or manage the model download. Interrupted downloads can resume.
+- The mobile terminal key bar now includes Enter, so you can submit a prompt with the keyboard closed.
+
+### Changed
+
+- Dispatch and session dictation share Cohere Transcribe 2 Nano. Audio and live previews stay on the recording device. Only the final text goes to a paired terminal. Voice requires macOS 14 or later on Apple silicon, iOS or iPadOS 17 or later, Windows x64 or Android arm64.
+- Mac CI and release builds use Xcode 26.3 for the Swift speech bridge.
+
 ### Fixed
 
 - On Android, scrolling the terminal or pressing a key on the key bar no longer reopens a keyboard you dismissed. Tap the prompt box or the keyboard button to bring it back.
@@ -579,7 +594,9 @@ Targets macOS (Apple Silicon).
 - Pre-commit linting/formatting (Biome, rustfmt) and Conventional Commit
   validation (commitlint) via Husky.
 
-[Unreleased]: https://github.com/Craigtut/reverie/compare/v0.9.3...HEAD
+[Unreleased]: https://github.com/Craigtut/reverie/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/Craigtut/reverie/compare/v0.9.4...v0.10.0
+[0.9.4]: https://github.com/Craigtut/reverie/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/Craigtut/reverie/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/Craigtut/reverie/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/Craigtut/reverie/compare/v0.9.0...v0.9.1

@@ -22,7 +22,7 @@ documentation (https://runreverie.com/docs) and changelog
 - **Agents message each other.** With Agent messaging on, agents find each other and exchange messages across projects and CLIs. A message can wake an idle Claude Code or Codex session.
 - **Several computers.** Pair computers (Mac and Windows, on the same network or Tailscale) and start, resume, answer, or take over sessions on any of them. No account needed.
 - **Mobile.** iPhone, iPad, and Android apps show and control sessions on paired computers. They are built from source today; TestFlight and app store releases are coming.
-- **Voice.** Speak instead of type on macOS; speech is transcribed on-device.
+- **Voice.** Dictate into running sessions on Mac, Windows, iPhone, iPad and Android. Speech is transcribed on the recording device. Review the text before pressing Enter.
 - **Runs on your machine.** Agents execute on your computer against your real files, not in a rented cloud sandbox.
 
 ## Availability
