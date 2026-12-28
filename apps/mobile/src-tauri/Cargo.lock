@@ -4270,7 +4270,7 @@ dependencies = [
 
 [[package]]
 name = "reverie-link"
-version = "0.9.4"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "device-link",
@@ -4288,7 +4288,7 @@ dependencies = [
 
 [[package]]
 name = "reverie-mobile"
-version = "0.9.4"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "block2",
@@ -4313,7 +4313,7 @@ dependencies = [
 
 [[package]]
 name = "reverie-peer"
-version = "0.9.4"
+version = "0.10.0"
 dependencies = [
  "device-link",
  "semver",
@@ -4325,7 +4325,7 @@ dependencies = [
 
 [[package]]
 name = "reverie-speech"
-version = "0.9.4"
+version = "0.10.0"
 dependencies = [
  "cpal",
  "ringbuf",

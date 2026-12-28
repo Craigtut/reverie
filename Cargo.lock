@@ -4198,7 +4198,7 @@ dependencies = [
 
 [[package]]
 name = "reverie-bridge"
-version = "0.9.4"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "reverie-core",
@@ -4213,7 +4213,7 @@ dependencies = [
 
 [[package]]
 name = "reverie-core"
-version = "0.9.4"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "device-link",
@@ -4237,7 +4237,7 @@ dependencies = [
 
 [[package]]
 name = "reverie-link"
-version = "0.9.4"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "device-link",
@@ -4256,7 +4256,7 @@ dependencies = [
 
 [[package]]
 name = "reverie-peer"
-version = "0.9.4"
+version = "0.10.0"
 dependencies = [
  "device-link",
  "semver",
@@ -4268,7 +4268,7 @@ dependencies = [
 
 [[package]]
 name = "reverie-persistence"
-version = "0.9.4"
+version = "0.10.0"
 dependencies = [
  "reverie-core",
  "rusqlite",
@@ -4279,7 +4279,7 @@ dependencies = [
 
 [[package]]
 name = "reverie-speech"
-version = "0.9.4"
+version = "0.10.0"
 dependencies = [
  "cpal",
  "hound",
